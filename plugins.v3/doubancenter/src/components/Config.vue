@@ -6,16 +6,24 @@ import ConfigOverviewPane from './config/ConfigOverviewPane.vue'
 import ConfigRankPane from './config/ConfigRankPane.vue'
 import { useConfigForm } from './config/useConfigForm'
 
+import { usePluginHost } from '../host.js'
+
 const props = defineProps({
+  hostSdk: { type: Object, default: null },
   api: { type: [Object, Function], default: null },
   pluginId: { type: String, default: 'DoubanCenter' },
   initialConfig: { type: Object, default: () => ({}) },
 })
+const host = usePluginHost(props, { onBack: () => {
+    if (config.deleteDialog) { config.deleteDialog = false; return true }
+    return false
+  } })
 const emit = defineEmits(['save', 'close', 'switch'])
 
 const config = useConfigForm({
-  api: () => props.api,
-  pluginId: () => props.pluginId,
+  api: () => host.api,
+  hostSdk: () => host.sdk,
+  pluginId: () => host.pluginId,
   initialConfig: () => props.initialConfig,
   emit,
 })

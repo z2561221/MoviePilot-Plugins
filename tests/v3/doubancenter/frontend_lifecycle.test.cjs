@@ -11,6 +11,47 @@ const vue = requirePlugin('vue')
 const compiler = requirePlugin('vue/compiler-sfc')
 const ok = data => ({ success: true, message: '', data })
 const tick = async () => { await vue.nextTick(); await Promise.resolve(); await Promise.resolve() }
+function sdkWith(api, extra = {}) {
+  return {apiVersion:1,hostVersion:'test',context:{pluginId:'SdkDouban'},capabilities:['api'],
+    supports:()=>false,api,...extra}
+}
+test('SDK订阅优先，拒绝和取消都不再走旧订阅或后台订阅',async()=>{
+ for(const code of ['PERMISSION_DENIED','CANCELLED','HOST_DISPOSED','success']){
+  let old=0,opened=0,posted=0
+  const api={get:async url=>url.includes('resolve_media')?ok({title:'Lab',tmdbid:1}):ok({}),
+    post:async()=>{posted++;return ok({})}}
+  const hostSdk=sdkWith(api,{supports:cap=>cap==='subscription.create',
+    subscriptions:{create:async()=>{opened++;return code==='success'?{success:true}:{success:false,code,message:'denied'}}}})
+  const f=await mount('Dashboard.vue',vue.reactive({hostSdk,nativeSubscribe:async()=>{old++;return{success:true}}}))
+  try {
+    await f.state.showActionDialog('tv_global',{title:'Lab',tmdbid:1})
+    await f.state.doSubscribe()
+    assert.equal(opened,1);assert.equal(old,0);assert.equal(posted,0)
+    if(code==='success')assert.match(f.state.subscribeResult,/已打开/)
+    if(code==='CANCELLED'||code==='HOST_DISPOSED')assert.equal(f.state.subscribeResult,'')
+    if(code==='PERMISSION_DENIED')assert.match(f.state.subscribeResult,/denied/)
+  } finally {f.app.unmount()}
+ }
+})
+test('SDK动态API切换使仪表旧回包失效并重读当前实例',async()=>{
+ const pending=[]
+ const first={get:()=>new Promise(r=>{pending.push(r)})}
+ const owner=vue.reactive({api:first,id:'First'})
+ const sdk=sdkWith(first)
+ Object.defineProperty(sdk,'api',{get:()=>owner.api})
+ Object.defineProperty(sdk,'context',{get:()=>({pluginId:owner.id})})
+ const paths=[]
+ const f=await mount('Dashboard.vue',vue.reactive({hostSdk:sdk}),{keepAlive:true})
+ try {
+  owner.id='Second'
+  owner.api={get:async path=>{paths.push(path);return ok(path.endsWith('/rank_history')?{tv_global:[{title:'new'}]}:{})}}
+  await tick();await tick()
+  pending.forEach(finish=>finish(ok({tv_global:[{title:'old'}]})))
+  await tick()
+  assert.ok(paths.every(p=>p.includes('/Second/')))
+  assert.equal(f.state.rankHistory.tv_global[0].title,'new')
+ } finally {f.app.unmount()}
+})
 
 async function load(file) {
   const context = vm.createContext({ console, setTimeout, clearTimeout, AbortController, URLSearchParams, URL })
@@ -76,13 +117,14 @@ test('删除旧实例的回执不回写、不刷新新实例且不清除新操�
   try {
     const old = page.deleteArchive({ id: 'old' }, 0)
     id.value = 'DoubanCenterClone'
+    const readsAfterSwitch = reads.length
     const next = page.deleteArchive({ id: 'new' }, 1)
     pending[0](ok(null)); await old
-    assert.equal(reads.length, 0)
+    assert.equal(reads.length, readsAfterSwitch)
     assert.notEqual(page.actionKey, '')
     assert.equal(page.actionMessage, '')
     pending[1](ok(null)); await next
-    assert.equal(reads.length, 6)
+    assert.equal(reads.length, readsAfterSwitch + 6)
     assert.equal(page.actionKey, '')
   } finally { scope.stop() }
 })
@@ -229,7 +271,8 @@ test('请求归属失效时清理等待与延迟反馈，旧代次不因恢复�
 test('配置总览旧实例响应不得覆盖新实例或清除新 loading', async () => {
   const { useConfigForm } = await load('config/useConfigForm.js')
   const scope = vue.effectScope(), id = vue.ref('DoubanCenter'), pending = []
-  const config = scope.run(() => useConfigForm({ api: () => ({ get: () => new Promise(r => pending.push(r)) }),
+  const client = { get: () => new Promise(r => pending.push(r)) }
+  const config = scope.run(() => useConfigForm({ api: () => client,
     pluginId: () => id.value, initialConfig: () => ({}), emit() {},
   }))
   try {
@@ -247,8 +290,9 @@ test('配置总览旧实例响应不得覆盖新实例或清除新 loading', asy
 test('榜单通知默认关闭，分类按需加载且保留用户草稿', async () => {
   const { useConfigForm } = await load('config/useConfigForm.js')
   const scope = vue.effectScope(), pending = [], emitted = []
+  const client = { get: url => new Promise(resolve => pending.push({ url, resolve })) }
   const config = scope.run(() => useConfigForm({
-    api: () => ({ get: url => new Promise(resolve => pending.push({ url, resolve })) }),
+    api: () => client,
     pluginId: () => 'DoubanCenter', initialConfig: () => ({}), emit: (...args) => emitted.push(args),
   }))
   try {
@@ -273,7 +317,8 @@ test('榜单通知默认关闭，分类按需加载且保留用户草稿', async
 test('通知分类旧请求不能覆盖新实例，失败保持安全默认项', async () => {
   const { useConfigForm } = await load('config/useConfigForm.js')
   const scope = vue.effectScope(), id = vue.ref('DoubanCenter'), pending = []
-  const config = scope.run(() => useConfigForm({ api: () => ({ get: () => new Promise(r => pending.push(r)) }),
+  const client = { get: () => new Promise(r => pending.push(r)) }
+  const config = scope.run(() => useConfigForm({ api: () => client,
     pluginId: () => id.value, initialConfig: () => ({}), emit() {},
   }))
   try {

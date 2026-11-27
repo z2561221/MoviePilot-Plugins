@@ -1,7 +1,7 @@
 import { useManagementPermissions } from '../useManagementPermissions'
 import { rankNames, rankIconColors } from '../rankDisplay'
 import { ref, computed, onMounted } from 'vue'
-import { getPluginApi, postPluginApi, toPosterThumbnail, openNativeSubscription } from '../api'
+import { getPluginApi, postPluginApi, toPosterThumbnail, openNativeSubscription, isApiRequestCancellation } from '../api'
 import { sourceDescriptor } from '../source'
 import { useRankMediaActions } from '../useRankMediaActions'
 import { useRankDialog } from '../useRankDialog'
@@ -35,7 +35,7 @@ export function useDashboardRuntime(props) {
   let rankEpoch = 0
   let refreshEpoch = 0
   let subscribeEpoch = 0
-  const requestScope = useRequestScope(() => dashboardPluginId.value, () => {
+  const requestScope = useRequestScope(() => [dashboardPluginId.value, props.api, props.hostSdk], () => {
     loadEpoch += 1
     refreshEpoch += 1
     subscribeEpoch += 1
@@ -47,7 +47,10 @@ export function useDashboardRuntime(props) {
     showDialog.value = false
     subscribeResult.value = ''
     refreshResult.value = ''
-  })
+    config.value = {}
+    rankHistory.value = {}
+    folioData.value = {}
+  }, load)
 
   const TIMELINE_MONTH_LIMIT = 3
   const TIMELINE_ITEM_LIMIT = 50
@@ -224,7 +227,7 @@ export function useDashboardRuntime(props) {
       if (props.nativeSubscribe) await subscribeViaNativeDialog(rk, item, current)
       else await subscribeRankItem(rk, item, current)
     } catch (e) {
-      if (!current()) return
+      if (!current() || isApiRequestCancellation(e)) return
       subscribeResult.value = `订阅失败: ${e?.message || e}`
     }
     if (current()) requestScope.later(() => { if (current()) subscribeResult.value = '' }, 3000)

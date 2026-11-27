@@ -5,7 +5,10 @@ import PageActionDialog from './page/PageActionDialog.vue'
 import PageContent from './page/PageContent.vue'
 import { usePageRuntime } from './page/usePageRuntime'
 
+import { usePluginHost } from '../host.js'
+
 const props = defineProps({
+  hostSdk: { type: Object, default: null },
   api: { type: [Object, Function], default: null },
   pluginId: { type: String, default: 'DoubanCenter' },
   nativeSubscribe: { type: Function, default: null },
@@ -13,14 +16,20 @@ const props = defineProps({
   showSettings: { type: Boolean, default: false },
   show_switch: { type: Boolean, default: true },
 })
-const { canManage, permissionError } = useManagementPermissions(() => props.api, () => props.pluginId || 'DoubanCenter')
+const host = usePluginHost(props, { onBack: () => {
+    if (page.showDialog) { page.showDialog = false; return true }
+    if (page.archivePage) { page.closeArchivePage(); return true }
+    return false
+  } })
+const { canManage, permissionError } = useManagementPermissions(() => host.api, () => host.pluginId || 'DoubanCenter')
 
 const emit = defineEmits(['close', 'switch'])
 
 const page = usePageRuntime({
-  api: () => props.api,
-  pluginId: () => props.pluginId,
-  nativeSubscribe: () => props.nativeSubscribe,
+  api: () => host.api,
+  hostSdk: () => host.sdk,
+  pluginId: () => host.pluginId,
+  nativeSubscribe: () => host.nativeSubscribe,
 })
 
 onMounted(page.loadAll)
@@ -45,7 +54,7 @@ onMounted(page.loadAll)
         <VBtn v-if="props.show_switch && (props.showSettings || !props.appPage)" variant="text" size="small" class="text-none dc-toolbar-action" title="设置" aria-label="设置" :disabled="!canManage" @click="emit('switch')">
           <VIcon icon="mdi-cog-outline" size="18" class="dc-toolbar-icon" /><span class="dc-toolbar-label">设置</span>
         </VBtn>
-        <VBtn v-if="!props.appPage" icon variant="text" size="small" class="dc-toolbar-action" title="关闭" aria-label="关闭" @click="emit('close')"><VIcon icon="mdi-close" size="18" class="dc-toolbar-icon" /></VBtn>
+        <VBtn v-if="!props.appPage" icon variant="text" size="small" class="dc-toolbar-action" title="关闭" aria-label="关闭" @click="host.close(() => emit('close'))"><VIcon icon="mdi-close" size="18" class="dc-toolbar-icon" /></VBtn>
       </div>
     </VToolbar>
     <VDivider />
