@@ -6,6 +6,7 @@ import SyncDeletePane from './SyncDeletePane.vue'
 import AutoDeletePane from './AutoDeletePane.vue'
 
 const props = defineProps({
+  hostSdk: { type: Object, default: null },
   api: { type: [Object, Function], default: null },
   initialConfig: { type: Object, default: () => ({}) },
   pluginId: { type: String, default: 'DownloadManagerLocal' },
@@ -1319,6 +1320,15 @@ async function loadPermissions(refresh = false) {
 }
 watch(() => [props.api, props.pluginId], loadPermissions, { immediate: true, flush: 'sync' })
 onBeforeUnmount(() => permissionController?.abort())
+function handleBack() {
+  if (reviewPane.value?.handleBack?.() === true || autoDeletePane.value?.handleBack?.() === true) return true
+  if (saving.value || cleanupExecuting.value || completionExecuting.value || uploadActionRunning.value) return false
+  for (const dialog of [uploadRestoreDialog, completionDialog, cleanupDialog, reviewDialog]) {
+    if (dialog.value) { dialog.value = false; return true }
+  }
+  return false
+}
+defineExpose({ handleBack })
 </script>
 <template>
   <div class="dm-config">

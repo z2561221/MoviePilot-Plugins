@@ -28,7 +28,7 @@ export function unwrapResponse(response) {
 }
 export function isApiRequestCancellation(reason) {
   if (!reason || typeof reason !== 'object') return false
-  return Boolean(reason.__CANCEL__) || reason.code === 'ERR_CANCELED'
+  return Boolean(reason.__CANCEL__) || ['ERR_CANCELED', 'CANCELLED', 'HOST_DISPOSED'].includes(reason.code)
     || reason.name === 'AbortError' || reason.name === 'CanceledError'
 }
 export async function postPluginApi(api, pluginId, path, payload = {}, options = {}) {

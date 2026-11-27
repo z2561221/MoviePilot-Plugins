@@ -187,7 +187,11 @@ watch(() => [props.pluginId, props.mode, props.api], () => {
   load()
 }, { immediate: true, flush: 'sync' })
 onBeforeUnmount(() => { disposed = true; revision++ })
-defineExpose({ refresh: load, busy: computed(() => Boolean(retryId.value)) })
+function handleBack() {
+  if (actionDialog.value && !retryId.value) { actionDialog.value = false; return true }
+  return false
+}
+defineExpose({ refresh: load, busy: computed(() => Boolean(retryId.value)), handleBack })
 </script>
 
 <template>

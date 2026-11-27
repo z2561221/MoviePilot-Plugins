@@ -7,6 +7,7 @@ import SyncDeletePane from './SyncDeletePane.vue'
 import AutoDeletePane from './AutoDeletePane.vue'
 
 const props = defineProps({
+  hostSdk: { type: Object, default: null },
   api: { type: [Object, Function], default: null },
   pluginId: { type: String, default: 'DownloadManagerLocal' },
   sourcePluginId: { type: String, default: 'DownloadManagerLocal' },
@@ -630,6 +631,10 @@ async function loadPermissions(refresh = false) {
 }
 watch(() => [props.api, props.pluginId], loadPermissions, { immediate: true, flush: 'sync' })
 onBeforeUnmount(() => permissionController?.abort())
+function handleBack() {
+  return syncDeletePane.value?.handleBack?.() === true || autoDeletePane.value?.handleBack?.() === true
+}
+defineExpose({ handleBack })
 </script>
 
 <template>
