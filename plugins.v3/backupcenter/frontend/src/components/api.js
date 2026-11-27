@@ -1,3 +1,8 @@
+export function isRequestCancellation(error) {
+  return Boolean(error && (error.__CANCEL__ || ['ERR_CANCELED', 'CANCELLED', 'HOST_DISPOSED'].includes(error.code)
+    || error.name === 'AbortError' || error.name === 'CanceledError'))
+}
+
 const RESPONSE_ENVELOPE_KEYS = ['data', 'message', 'success']
 
 function resolvePluginId(pluginId, fallback = 'BackupCenter') {
@@ -26,6 +31,7 @@ export function readEnvelopeData(response, fallback = '备份中心请求失败'
 }
 
 export function normalizeApiError(error, fallback = '备份中心请求失败') {
+  if (isRequestCancellation(error)) return error
   const payload = error?.payload || error?.response?.data
   return new Error(payload?.message || error?.message || fallback)
 }
@@ -78,13 +84,14 @@ export async function savePluginConfig(api, pluginId, payload = {}) {
   }
 }
 
-export async function downloadBackup(api, pluginId, backupId, downloadName = '') {
+export async function downloadBackup(api, pluginId, backupId, downloadName = '', isCurrent = () => true) {
   if (!api?.get) throw new Error('MoviePilot 插件 API 未就绪')
   try {
     const response = await api.get(pluginApiPath(pluginId, `backups/${backupId}/export`), {
       responseType: 'blob',
       feedback: 'silent',
     })
+    if (!isCurrent()) return
     const blob = response instanceof Blob ? response : new Blob([response])
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement('a')

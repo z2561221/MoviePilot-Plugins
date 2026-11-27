@@ -3,6 +3,45 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import vm from 'node:vm'
+import { usePluginHost } from '../../../plugins.v3/backupcenter/frontend/src/host.js'
+import { isRequestCancellation } from '../../../plugins.v3/backupcenter/frontend/src/components/api.js'
+function sdkWith(api, extra = {}) {
+  return { apiVersion:1, hostVersion:'test', context:{pluginId:'SdkBackup'}, capabilities:['api'],
+    supports:()=>false, api, ...extra }
+}
+test('SDK确认必须明确同意，取消、拒绝及实例变化都不能删除备份', async () => {
+  for (const choice of [false, undefined, 'yes', 'reject', 'switch', true]) {
+    const confirmation=deferred()
+    let confirms=0
+    const sdk=sdkWith({get:async()=>({})}, {supports:cap=>cap==='ui.confirm',
+      ui:{confirm:()=>{confirms++;return confirmation.promise}}})
+    const page=fixture(null,{hostSdk:sdk})
+    try {
+      const action=page.deleteBackup('lab')
+      if(choice==='reject') confirmation.reject(Object.assign(new Error('denied'),{code:'PERMISSION_DENIED'}))
+      else if(choice==='switch') {
+        page.props.hostSdk=sdkWith({get:async()=>({})},{context:{pluginId:'Other'}})
+        confirmation.resolve(true)
+      } else confirmation.resolve(choice)
+      await action
+      assert.equal(confirms,1)
+      assert.equal(page.posts.length,choice===true?1:0)
+      if(choice===true) assert.equal(page.posts[0].pluginId,'SdkBackup')
+    } finally {page.unmount()}
+  }
+})
+test('有效SDK切换使原恢复预览失效，不能复用旧实例确认', async () => {
+  const page=fixture(null,{hostSdk:sdkWith({get(){}})})
+  try {
+    const action=page.prepareRestore('backup-A')
+    page.requests[0].resolve(preview('backup-A'))
+    await action
+    page.props.hostSdk=sdkWith({get(){}},{context:{pluginId:'Other'}})
+    await page.restoreLogical()
+    assert.equal(page.posts.length,0)
+    assert.equal(page.restoreDialog.value,false)
+  } finally {page.unmount()}
+})
 
 const frontend = new URL('../../../plugins.v3/backupcenter/frontend/', import.meta.url)
 const vue = createRequire(new URL('package.json', frontend))('vue')
@@ -22,12 +61,12 @@ function preview(backupId) {
   }
 }
 
-function fixture(postResult = null) {
+function fixture(postResult = null, overrides = {}) {
   const requests = [], posts = [], unmount = []
-  const props = vue.shallowReactive({ api: {}, pluginId: 'BackupCenter' })
+  const props = vue.shallowReactive({ api: {}, pluginId: 'BackupCenter', ...overrides })
   const scope = vue.effectScope()
   const context = vm.createContext({
-    ...vue, console,
+    ...vue, console, usePluginHost, isRequestCancellation,
     defineProps: () => props, defineEmits: () => () => {},
     onMounted: () => {}, onBeforeUnmount: fn => unmount.push(fn),
     getPluginApi: (_api, _pluginId, path) => {
@@ -41,13 +80,22 @@ function fixture(postResult = null) {
       return postResult || { emergency_backup_id: 'lab-only' }
     },
   })
+  const renderer = vue.createRenderer({
+    createElement: () => ({}), createText: () => ({}), createComment: () => ({}),
+    insert() {}, remove() {}, setText() {}, setElementText() {}, patchProp() {},
+    parentNode: () => null, nextSibling: () => null,
+  })
+  const app = renderer.createApp({ setup() {
   scope.run(() => vm.runInContext(`${source}\nglobalThis.state = {
     prepareRestore, restoreLogical, preview, selectedBackupId, restoreDialog,
-    restoreForm, actionLoading, feedback, restorePluginOptions,
+    restoreForm, actionLoading, feedback, restorePluginOptions, deleteBackup,
   }`, context))
+    return () => null
+  } })
+  app.mount({})
   return {
     ...context.state, props, requests, posts,
-    unmount() { unmount.forEach(fn => fn()); scope.stop() },
+    unmount() { app.unmount(); unmount.forEach(fn => fn()); scope.stop() },
   }
 }
 
