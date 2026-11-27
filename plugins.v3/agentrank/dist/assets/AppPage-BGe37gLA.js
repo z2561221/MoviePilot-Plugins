@@ -1,7 +1,7 @@
 import { importShared } from './__federation_fn_import-JrT3xvdd.js';
-import { _ as _export_sfc, s as savePluginConfig, i as isApiRequestCancellation } from './_plugin-vue_export-helper-DPNHBQV0.js';
-import Config from './__federation_expose_Config-DhJBe1MO.js';
-import Page from './__federation_expose_Page-D-fgdn90.js';
+import { _ as _export_sfc, s as savePluginConfig, i as isApiRequestCancellation } from './hostEntry-CTAN-_CG.js';
+import _sfc_main$2 from './__federation_expose_Config-B_WN5qeD.js';
+import _sfc_main$1 from './__federation_expose_Page-BVn1Rt5N.js';
 
 const {openBlock:_openBlock,createBlock:_createBlock,createVNode:_createVNode,resolveComponent:_resolveComponent,withCtx:_withCtx,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,createElementBlock:_createElementBlock} = await importShared('vue');
 
@@ -14,13 +14,14 @@ const hostScrollLockClass = 'ar-app-page-host-lock';
 const _sfc_main = {
   __name: 'AppPage',
   props: {
+  hostSdk: { type: Object, default: null },
   api: { type: [Object, Function], default: null },
   nativeSubscribe: { type: Function, default: null },
   navKey: { type: String, default: 'main' },
   pluginId: { type: String, default: '' },
   sourcePluginId: { type: String, default: '' },
 },
-  setup(__props) {
+  setup(__props, { expose: __expose }) {
 
 const props = __props;
 
@@ -83,6 +84,14 @@ async function saveSettings(config) {
     savingSettings.value = false;
   }
 }
+function handleBack() {
+  if (settingsDialog.value && !savingSettings.value) {
+    settingsDialog.value = false;
+    return true
+  }
+  return false
+}
+__expose({ handleBack });
 
 return (_ctx, _cache) => {
   const _component_VDialog = _resolveComponent("VDialog");
@@ -93,15 +102,16 @@ return (_ctx, _cache) => {
     "data-nav-key": __props.navKey,
     "data-plugin-id": __props.pluginId
   }, [
-    (_openBlock(), _createBlock(Page, {
+    (_openBlock(), _createBlock(_sfc_main$1, {
       key: pageKey.value,
+      "host-sdk": __props.hostSdk,
       api: __props.api,
       "native-subscribe": __props.nativeSubscribe,
       "plugin-id": __props.pluginId,
       "source-plugin-id": __props.sourcePluginId,
       "show-close": false,
       onSwitch: openSettings
-    }, null, 8, ["api", "native-subscribe", "plugin-id", "source-plugin-id"])),
+    }, null, 8, ["host-sdk", "api", "native-subscribe", "plugin-id", "source-plugin-id"])),
     _createVNode(_component_VDialog, {
       modelValue: settingsDialog.value,
       "onUpdate:modelValue": _cache[1] || (_cache[1] = $event => ((settingsDialog).value = $event)),
@@ -109,14 +119,15 @@ return (_ctx, _cache) => {
       persistent: savingSettings.value
     }, {
       default: _withCtx(() => [
-        _createVNode(Config, {
+        _createVNode(_sfc_main$2, {
+          "host-sdk": __props.hostSdk,
           api: __props.api,
           "plugin-id": __props.pluginId,
           "source-plugin-id": __props.sourcePluginId,
           "initial-config": settingsConfig.value,
           onSave: saveSettings,
           onClose: _cache[0] || (_cache[0] = $event => (settingsDialog.value = false))
-        }, null, 8, ["api", "plugin-id", "source-plugin-id", "initial-config"])
+        }, null, 8, ["host-sdk", "api", "plugin-id", "source-plugin-id", "initial-config"])
       ]),
       _: 1
     }, 8, ["modelValue", "persistent"]),
@@ -136,6 +147,6 @@ return (_ctx, _cache) => {
 }
 
 };
-const AppPage = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-834a617d"]]);
+const Component = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-ae9dd033"]]);
 
-export { AppPage as default };
+export { Component as C };

@@ -33,10 +33,10 @@ export default defineConfig({
       name: 'AgentRank',
       filename: 'remoteEntry.js',
       exposes: {
-        './Config': './src/components/Config.vue',
-        './Dashboard': './src/components/Dashboard.vue',
-        './Page': './src/components/Page.vue',
-        './AppPage': './src/components/AppPage.vue',
+        './Config': './src/components/HostConfig.vue',
+        './Dashboard': './src/components/HostDashboard.vue',
+        './Page': './src/components/HostPage.vue',
+        './AppPage': './src/components/HostAppPage.vue',
       },
       shared: {
         vue: { requiredVersion: false, generate: false },

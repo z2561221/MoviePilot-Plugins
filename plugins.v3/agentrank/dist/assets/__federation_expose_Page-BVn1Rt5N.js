@@ -1,6 +1,6 @@
 import { importShared } from './__federation_fn_import-JrT3xvdd.js';
-import { _ as _export_sfc, i as isApiRequestCancellation } from './_plugin-vue_export-helper-DPNHBQV0.js';
-import { u as useAgentRankState, R as RecommendationActions } from './RecommendationActions-MkeIBWMS.js';
+import { _ as _export_sfc, i as isApiRequestCancellation, c as createHostEntry } from './hostEntry-CTAN-_CG.js';
+import { u as useAgentRankState, R as RecommendationActions } from './RecommendationActions-CqoZZMZq.js';
 
 const {unref:_unref$4,resolveComponent:_resolveComponent$4,createVNode:_createVNode$4,createElementVNode:_createElementVNode$4,toDisplayString:_toDisplayString$4,createTextVNode:_createTextVNode$4,mergeProps:_mergeProps$1,withCtx:_withCtx$4,openBlock:_openBlock$4,createBlock:_createBlock$4,createCommentVNode:_createCommentVNode$4,createElementBlock:_createElementBlock$3,withModifiers:_withModifiers$2,renderList:_renderList$3,Fragment:_Fragment$3} = await importShared('vue');
 
@@ -61,7 +61,7 @@ const {useDisplay: useDisplay$3} = await importShared('vuetify');
 
 
 
-const _sfc_main$4 = {
+const _sfc_main$5 = {
   __name: 'AgentAnalysisDialog',
   props: {
   modelValue: { type: Boolean, default: false },
@@ -405,7 +405,7 @@ return (_ctx, _cache) => {
 }
 
 };
-const AgentAnalysisDialog = /*#__PURE__*/_export_sfc(_sfc_main$4, [['__scopeId',"data-v-386311a9"]]);
+const AgentAnalysisDialog = /*#__PURE__*/_export_sfc(_sfc_main$5, [['__scopeId',"data-v-386311a9"]]);
 
 const {unref:_unref$3,resolveComponent:_resolveComponent$3,createVNode:_createVNode$3,withCtx:_withCtx$3,toDisplayString:_toDisplayString$3,createElementVNode:_createElementVNode$3,openBlock:_openBlock$3,createBlock:_createBlock$3,createCommentVNode:_createCommentVNode$3,createTextVNode:_createTextVNode$3,createElementBlock:_createElementBlock$2,renderList:_renderList$2,Fragment:_Fragment$2,normalizeClass:_normalizeClass$1,withModifiers:_withModifiers$1,withKeys:_withKeys$2} = await importShared('vue');
 
@@ -438,7 +438,7 @@ const {useDisplay: useDisplay$2} = await importShared('vuetify');
 
 
 
-const _sfc_main$3 = {
+const _sfc_main$4 = {
   __name: 'CriticChatDialog',
   props: {
   modelValue: { type: Boolean, default: false },
@@ -809,7 +809,7 @@ return (_ctx, _cache) => {
 }
 
 };
-const CriticChatDialog = /*#__PURE__*/_export_sfc(_sfc_main$3, [['__scopeId',"data-v-8df760c2"]]);
+const CriticChatDialog = /*#__PURE__*/_export_sfc(_sfc_main$4, [['__scopeId',"data-v-8df760c2"]]);
 
 const {unref:_unref$2,resolveComponent:_resolveComponent$2,createVNode:_createVNode$2,createElementVNode:_createElementVNode$2,toDisplayString:_toDisplayString$2,withCtx:_withCtx$2,withModifiers:_withModifiers,withKeys:_withKeys$1,createTextVNode:_createTextVNode$2,openBlock:_openBlock$2,createBlock:_createBlock$2,createCommentVNode:_createCommentVNode$2} = await importShared('vue');
 
@@ -824,7 +824,7 @@ const {useDisplay: useDisplay$1} = await importShared('vuetify');
 
 
 
-const _sfc_main$2 = {
+const _sfc_main$3 = {
   __name: 'FeedbackCommentDialog',
   props: {
   modelValue: { type: Boolean, default: false },
@@ -997,7 +997,7 @@ return (_ctx, _cache) => {
 }
 
 };
-const FeedbackCommentDialog = /*#__PURE__*/_export_sfc(_sfc_main$2, [['__scopeId',"data-v-bb99e044"]]);
+const FeedbackCommentDialog = /*#__PURE__*/_export_sfc(_sfc_main$3, [['__scopeId',"data-v-bb99e044"]]);
 
 const {unref:_unref$1,resolveComponent:_resolveComponent$1,createVNode:_createVNode$1,createElementVNode:_createElementVNode$1,toDisplayString:_toDisplayString$1,withCtx:_withCtx$1,createTextVNode:_createTextVNode$1,openBlock:_openBlock$1,createBlock:_createBlock$1,createCommentVNode:_createCommentVNode$1,createElementBlock:_createElementBlock$1,renderList:_renderList$1,Fragment:_Fragment$1} = await importShared('vue');
 
@@ -1030,7 +1030,7 @@ const {useDisplay} = await importShared('vuetify');
 
 
 
-const _sfc_main$1 = {
+const _sfc_main$2 = {
   __name: 'PendingConfirmations',
   props: {
   modelValue: { type: Boolean, default: false },
@@ -1484,7 +1484,7 @@ return (_ctx, _cache) => {
 }
 
 };
-const PendingConfirmations = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-7f35b588"]]);
+const PendingConfirmations = /*#__PURE__*/_export_sfc(_sfc_main$2, [['__scopeId',"data-v-7f35b588"]]);
 
 const {resolveComponent:_resolveComponent,createVNode:_createVNode,withCtx:_withCtx,createElementVNode:_createElementVNode,unref:_unref,openBlock:_openBlock,createBlock:_createBlock,createCommentVNode:_createCommentVNode,renderList:_renderList,Fragment:_Fragment,createElementBlock:_createElementBlock,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,normalizeClass:_normalizeClass,mergeProps:_mergeProps,vShow:_vShow,withDirectives:_withDirectives,withKeys:_withKeys} = await importShared('vue');
 
@@ -1634,9 +1634,10 @@ const {computed,nextTick,onBeforeUnmount,onMounted,reactive,ref,watch} = await i
 const historyPageSize = 10;
 const boardHistoryPageSize = 10;
 
-const _sfc_main = {
+const _sfc_main$1 = {
   __name: 'Page',
   props: {
+  hostSdk: { type: Object, default: null },
   api: { type: [Object, Function], default: null },
   nativeSubscribe: { type: Function, default: null },
   pluginId: { type: String, default: '' },
@@ -1645,7 +1646,7 @@ const _sfc_main = {
   show_switch: { type: Boolean, default: true },
 },
   emits: ['switch', 'close'],
-  setup(__props, { emit: __emit }) {
+  setup(__props, { expose: __expose, emit: __emit }) {
 
 const props = __props;
 const emit = __emit;
@@ -2358,6 +2359,13 @@ onBeforeUnmount(() => {
   stopRunProgressPoll();
   stopExposureObserver();
 });
+function handleBack() {
+  for (const dialog of [commentDialog, criticDialog, analysisDialog, pendingDialog]) {
+    if (dialog.value) { dialog.value = false; return true }
+  }
+  return false
+}
+__expose({ handleBack });
 
 return (_ctx, _cache) => {
   const _component_VIcon = _resolveComponent("VIcon");
@@ -3736,6 +3744,8 @@ return (_ctx, _cache) => {
 }
 
 };
-const Page = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-6aa71337"]]);
+const Component = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-6c82867a"]]);
 
-export { Page as default };
+const _sfc_main = createHostEntry(Component, { closeContainer: true });
+
+export { _sfc_main as default };

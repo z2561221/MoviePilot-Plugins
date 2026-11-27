@@ -15,7 +15,7 @@ function component(name, props, exports, extra = {}) {
   const scope = vue.effectScope()
   const context = {
     ...vue, structuredClone, console, isApiRequestCancellation,
-    defineProps: () => props, defineEmits: () => (...args) => events.push(args),
+    defineProps: () => props, defineEmits: () => (...args) => events.push(args), defineExpose() {},
     inject: () => null, onMounted: fn => mounted.push(fn),
     onBeforeUnmount: fn => unmounted.push(fn), ...extra,
   }

@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { getPluginApi, postPluginApi } from './api'
 
 const props = defineProps({
+  hostSdk: { type: Object, default: null },
   api: { type: [Object, Function], default: null },
   pluginId: { type: String, default: '' },
   sourcePluginId: { type: String, default: '' },
@@ -649,6 +650,13 @@ async function confirmClearProfile() {
 }
 
 onMounted(loadRuntime)
+function handleBack() {
+  for (const dialog of [fullResetDialog, learningResetDialog, clearProfileDialog]) {
+    if (dialog.value) { dialog.value = false; return true }
+  }
+  return false
+}
+defineExpose({ handleBack })
 </script>
 
 <template>

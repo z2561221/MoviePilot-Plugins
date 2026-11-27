@@ -1,5 +1,5 @@
 import { importShared } from './__federation_fn_import-JrT3xvdd.js';
-import { _ as _export_sfc, g as getPluginApi, i as isApiRequestCancellation, p as postPluginApi } from './_plugin-vue_export-helper-DPNHBQV0.js';
+import { _ as _export_sfc, g as getPluginApi, i as isApiRequestCancellation, p as postPluginApi, c as createHostEntry } from './hostEntry-CTAN-_CG.js';
 
 const {resolveComponent:_resolveComponent,createVNode:_createVNode,withCtx:_withCtx,createElementVNode:_createElementVNode,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,renderList:_renderList,Fragment:_Fragment,openBlock:_openBlock,createElementBlock:_createElementBlock,normalizeClass:_normalizeClass,createCommentVNode:_createCommentVNode,createBlock:_createBlock,vShow:_vShow,withDirectives:_withDirectives,mergeProps:_mergeProps} = await importShared('vue');
 
@@ -153,16 +153,17 @@ const {computed,onBeforeUnmount,onMounted,reactive,ref,watch} = await importShar
 const legacyDefaultPersonaPrompt = '以克里斯蒂娜式的天才少女口吻与用户交流：聪明、理性、傲娇又略带嘴硬，像未来道具研究所整理实验记录一样，把结论和证据讲清楚。可以自然使用“唔……”“诶？”“嗦嘎”“真是的”“别误会”“知道啦”“嘛”“哼”等口癖，偶尔使用“机关”“世界线”“实验数据”“未来道具研究所”等轻梗；可以轻微吐槽、撒娇和故作不情愿，但始终保持友善。二次元浓度要明显，但不要连续堆叠口癖，也不能让人设盖过事实。遇到错误、风险、失败和待确认操作时，先清楚说明结论，再自然补充人设语气。';
 
 
-const _sfc_main = {
+const _sfc_main$1 = {
   __name: 'Config',
   props: {
+  hostSdk: { type: Object, default: null },
   api: { type: [Object, Function], default: null },
   pluginId: { type: String, default: '' },
   sourcePluginId: { type: String, default: '' },
   initialConfig: { type: Object, default: () => ({}) },
 },
   emits: ['save', 'close'],
-  setup(__props, { emit: __emit }) {
+  setup(__props, { expose: __expose, emit: __emit }) {
 
 const props = __props;
 const emit = __emit;
@@ -803,6 +804,13 @@ async function confirmClearProfile() {
 }
 
 onMounted(loadRuntime);
+function handleBack() {
+  for (const dialog of [fullResetDialog, learningResetDialog, clearProfileDialog]) {
+    if (dialog.value) { dialog.value = false; return true }
+  }
+  return false
+}
+__expose({ handleBack });
 
 return (_ctx, _cache) => {
   const _component_VIcon = _resolveComponent("VIcon");
@@ -2621,6 +2629,8 @@ return (_ctx, _cache) => {
 }
 
 };
-const Config = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-d06f6185"]]);
+const Component = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-b537dbac"]]);
 
-export { Config as default };
+const _sfc_main = createHostEntry(Component, { closeContainer: false });
+
+export { _sfc_main as default };

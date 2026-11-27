@@ -20,6 +20,7 @@ function createSharedCache() {
 }
 
 function sharedCacheFor(api, pluginId) {
+  api = api?.[Symbol.for('agentrank:api-cache-source')] || api
   const instanceId = String(pluginId || '').trim()
   if (!api || !['object', 'function'].includes(typeof api)) {
     if (!fallbackCacheByPlugin.has(instanceId)) {

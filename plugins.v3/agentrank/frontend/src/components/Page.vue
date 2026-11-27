@@ -9,6 +9,7 @@ import PendingConfirmations from './PendingConfirmations.vue'
 import RecommendationActions from './RecommendationActions.vue'
 
 const props = defineProps({
+  hostSdk: { type: Object, default: null },
   api: { type: [Object, Function], default: null },
   nativeSubscribe: { type: Function, default: null },
   pluginId: { type: String, default: '' },
@@ -728,6 +729,13 @@ onBeforeUnmount(() => {
   stopRunProgressPoll()
   stopExposureObserver()
 })
+function handleBack() {
+  for (const dialog of [commentDialog, criticDialog, analysisDialog, pendingDialog]) {
+    if (dialog.value) { dialog.value = false; return true }
+  }
+  return false
+}
+defineExpose({ handleBack })
 </script>
 
 <template>
