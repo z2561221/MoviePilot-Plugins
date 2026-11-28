@@ -60,8 +60,6 @@ test('页面刷新只读取结果并保留当前记录分页；不会生成新�
       assert.equal(view.pageRefreshing.value, false)
       assert.ok(remote.calls.every(call => call.method === 'GET'))
       for (const endpoint of ['options', 'overview', 'run-progress', 'pending', 'conversation/status']) {
-  
-
         assert.ok(remote.calls.some(call => call.path.endsWith('/' + endpoint)), endpoint)
       }
       if (tab === 'history') assert.ok(remote.calls.some(call => call.path.endsWith('/run-history') && call.options.params.page === 2))
