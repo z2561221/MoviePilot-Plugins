@@ -283,6 +283,16 @@ class DownloadManagerLocal(_PluginBase):
 
         return service
 
+    def get_widgets(self):
+        """返回只读桌面小组件目录。"""
+        from .widgets import get_widgets
+        return get_widgets()
+
+    def get_widget_data(self, key="", **kwargs):
+        """返回已有状态快照，不启动后台业务。"""
+        from .widgets import get_widget_data
+        return get_widget_data(self, key)
+
     def get_state(self):
         """返回插件当前是否具备可运行能力。"""; return is_plugin_active(self)
 
