@@ -2,8 +2,8 @@ const currentImports = {};
       const exportSet = new Set(['Module', '__esModule', 'default', '_export_sfc']);
       let moduleMap = {
 "./Config":()=>{
-      dynamicLoadingCss(["__federation_expose_Config-C3KpwMgZ.css"], false, './Config');
-      return __federation_import('./__federation_expose_Config-B_WN5qeD.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
+      dynamicLoadingCss(["__federation_expose_Config-DIzxVZLY.css"], false, './Config');
+      return __federation_import('./__federation_expose_Config-K6Am02sX.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
 "./Dashboard":()=>{
       dynamicLoadingCss(["__federation_expose_Dashboard-ChGUJ_Ej.css","RecommendationActions-DzsaYDvG.css"], false, './Dashboard');
       return __federation_import('./__federation_expose_Dashboard-C07iHfml.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
@@ -11,8 +11,8 @@ const currentImports = {};
       dynamicLoadingCss(["__federation_expose_Page-CMvaPJ3s.css","RecommendationActions-DzsaYDvG.css"], false, './Page');
       return __federation_import('./__federation_expose_Page-BVn1Rt5N.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
 "./AppPage":()=>{
-      dynamicLoadingCss(["AppPage-QH1W0Ivj.css","__federation_expose_Config-C3KpwMgZ.css","__federation_expose_Page-CMvaPJ3s.css","RecommendationActions-DzsaYDvG.css"], false, './AppPage');
-      return __federation_import('./__federation_expose_AppPage-BQx9darI.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},};
+      dynamicLoadingCss(["AppPage-QH1W0Ivj.css","__federation_expose_Config-DIzxVZLY.css","__federation_expose_Page-CMvaPJ3s.css","RecommendationActions-DzsaYDvG.css"], false, './AppPage');
+      return __federation_import('./__federation_expose_AppPage-BmfTCiEe.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},};
       const seen = {};
       const dynamicLoadingCss = (cssFilePaths, dontAppendStylesToHead, exposeItemName) => {
         const metaUrl = import.meta.url;

@@ -1,6 +1,61 @@
 import { importShared } from './__federation_fn_import-JrT3xvdd.js';
 import { _ as _export_sfc, g as getPluginApi, i as isApiRequestCancellation, p as postPluginApi, c as createHostEntry } from './hostEntry-CTAN-_CG.js';
 
+const MAX_NATIVE_FILE_BYTES = 15 * 1024 * 1024;
+
+function fileBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const data = String(reader.result || '');
+      const comma = data.indexOf(',');
+      if (comma < 0) reject(new Error('文件读取失败'));
+      else resolve(data.slice(comma + 1));
+    };
+    reader.onerror = () => reject(new Error('文件读取失败'));
+    reader.onabort = () => reject(Object.assign(new Error('已取消'), { code: 'CANCELLED' }));
+    reader.readAsDataURL(blob);
+  })
+}
+
+/** Native sharing returns an actual completion/cancellation; Web only starts a download. */
+async function deliverFile(blob, fileName, sdk, isCurrent = () => true) {
+  if (!isCurrent()) return 'stale'
+  const safeName = String(fileName || 'export.bin').replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_');
+  if (sdk?.supports('native.device') && sdk.native?.device) {
+    const device = sdk.native.device;
+    if (typeof device.share !== 'function') throw new Error('当前客户端不支持文件分享，请使用网页下载')
+    if (blob.size > MAX_NATIVE_FILE_BYTES) {
+      throw new Error('文件超过当前 App 的 15 MiB 分享上限，请在网页下载；原文件不会被删除')
+    }
+    if (typeof device.getCapabilities === 'function') {
+      const capabilities = await device.getCapabilities();
+      if (!isCurrent()) return 'stale'
+      if (!capabilities?.capabilities?.includes('device.share')) {
+        throw new Error('当前客户端不支持文件分享，请使用网页下载')
+      }
+    }
+    const base64 = await fileBase64(blob);
+    if (!isCurrent()) return 'stale'
+    const result = await device.share({ base64, fileName: safeName, mimeType: blob.type || 'application/octet-stream' });
+    if (!isCurrent()) return 'stale'
+    if (result?.cancelled === true || result?.completed === false) return 'cancelled'
+    if (result?.completed !== true) throw new Error('未收到文件分享完成回执，请核对保存结果')
+    return 'shared'
+  }
+  const href = URL.createObjectURL(blob);
+  try {
+    const anchor = document.createElement('a');
+    anchor.href = href;
+    anchor.download = safeName;
+    document.body.appendChild(anchor);
+    try { anchor.click(); } finally { anchor.remove(); }
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(href), 1000);
+  }
+  return 'downloaded'
+}
+
 const {resolveComponent:_resolveComponent,createVNode:_createVNode,withCtx:_withCtx,createElementVNode:_createElementVNode,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,renderList:_renderList,Fragment:_Fragment,openBlock:_openBlock,createElementBlock:_createElementBlock,normalizeClass:_normalizeClass,createCommentVNode:_createCommentVNode,createBlock:_createBlock,vShow:_vShow,withDirectives:_withDirectives,mergeProps:_mergeProps} = await importShared('vue');
 
 
@@ -326,6 +381,8 @@ const currentSubTabs = computed(() => (
 ));
 const activePromptDefinition = computed(() => promptDefinitions.find(item => item.key === promptEditor.key) || promptDefinitions[0]);
 const selectedProfileId = computed(() => form.default_profile_id || form.emby_identities[0]?.profile_id || '');
+let exportRevision = 0;
+watch(selectedProfileId, () => { exportRevision += 1; }, { flush: 'sync' });
 const selectedIdentity = computed(() => form.emby_identities.find(identity => identity.profile_id === selectedProfileId.value) || null);
 const profileUpdateMode = computed({
   get: () => (!form.profile_cache_enabled || form.rebuild_profile_each_run ? 'rebuild' : 'smart'),
@@ -607,26 +664,24 @@ function showActionFeedback(color, message) {
 
 async function exportProfileData() {
   if (!selectedProfileId.value || dataActionLoading.value) return
+  const owner = { api: props.api, id: props.pluginId, sdk: props.hostSdk, profile: selectedProfileId.value, revision: exportRevision };
+  const current = () => !disposed && owner.api === props.api && owner.id === props.pluginId
+    && owner.sdk === props.hostSdk && owner.profile === selectedProfileId.value && owner.revision === exportRevision;
+  const label = String(selectedIdentity.value?.username || owner.profile).replace(/[^A-Za-z0-9._-]+/g, '_');
   dataActionLoading.value = 'export';
   try {
-    const data = await getApi('data/export', { profile_id: selectedProfileId.value });
+    const data = await getApi('data/export', { profile_id: owner.profile });
+    if (!current()) return
     const content = JSON.stringify(data, null, 2);
     const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
-    const href = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    const label = String(selectedIdentity.value?.username || selectedProfileId.value).replace(/[^A-Za-z0-9._-]+/g, '_');
-    anchor.href = href;
-    anchor.download = `agentrank-${label || 'profile'}-${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    URL.revokeObjectURL(href);
-    showActionFeedback('success', '脱敏数据已导出');
+    const outcome = await deliverFile(blob, `agentrank-${label || 'profile'}-${new Date().toISOString().slice(0, 10)}.json`, owner.sdk, current);
+    if (!current() || outcome === 'cancelled' || outcome === 'stale') return
+    showActionFeedback('success', outcome === 'shared' ? '脱敏数据已交给所选保存或分享目标' : '脱敏数据下载已开始');
   } catch (error) {
-    if (isApiRequestCancellation(error)) return
+    if (!current() || isApiRequestCancellation(error)) return
     showActionFeedback('error', error?.message || '数据导出失败');
   } finally {
-    dataActionLoading.value = '';
+    if (!disposed && owner.api === props.api) dataActionLoading.value = '';
   }
 }
 
@@ -2629,7 +2684,7 @@ return (_ctx, _cache) => {
 }
 
 };
-const Component = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-b537dbac"]]);
+const Component = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-5b1aae19"]]);
 
 const _sfc_main = createHostEntry(Component, { closeContainer: false });
 
