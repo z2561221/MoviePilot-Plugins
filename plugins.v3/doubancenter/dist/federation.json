@@ -1,19 +1,19 @@
 {
   "schema_version": 1,
-  "revision": "19417d3bc0df3b21c0958e9cb262f68161a52408a35ef0455f0a7554cfd6c592",
-  "path": "dist/assets/r19417d3bc0df3b21c0958e9cb262f68161a52408a35ef0455f0a7554cfd6c592",
+  "revision": "a36623371752e42c9af82634a8e65fe16ea6feee9b3ed1e9709b2fe9ffc85b34",
+  "path": "dist/assets/ra36623371752e42c9af82634a8e65fe16ea6feee9b3ed1e9709b2fe9ffc85b34",
   "files": {
+    "__federation_expose_AppPage-BcHdaX3S.js": "7ba20eeeb9e15f114230e9048a002ee384fdb97c12cdc1f4dc2d13c610bafae6",
     "__federation_expose_AppPage-D_-qCOjo.css": "9893043761dd3a6aae40e7783575acc8aa9cf988f0fbad5e1a3ca36a29a02145",
-    "__federation_expose_AppPage-DlYFHJSX.js": "194b72a45437145da5f0ac318244c7fa8acbda27c4020961af44487db5b4e141",
     "__federation_expose_Config-B9QrMA0Q.css": "c1d95093a50243dcec416ab2a48296e5a1df599ec0da29e9af21bd3e09028fc3",
     "__federation_expose_Config-BdIbqwmz.js": "af2f77539e11a83affb47e405a2d4ff1aba76fc2f097b4fcd81cd69f4083331a",
     "__federation_expose_Dashboard-2137iSia.css": "c3eb5e8dfb88762dc624e268f995e06344ae466fa3e71103221da0c24e374502",
     "__federation_expose_Dashboard-Dv8oGctv.js": "3af68172e55f4a903913267fa7e6a76823027703ea4753900462dffb361190e8",
-    "__federation_expose_Page-CEYPUOv5.js": "ea3c3c5439d0a28d78d22d1ea90b411e4e408717c7361c32d81ea72cf2f347a7",
-    "__federation_expose_Page-D-Yev99F.css": "3e922fd95218e367894c292264ae7ad8455873e907ebd329fb0cf3943e945efc",
+    "__federation_expose_Page-Bl_GsExs.css": "e6dc9ac78348275fcf2aecc43007d4f1e72e42ad19d11fbe04bac7061cb3740c",
+    "__federation_expose_Page-CAz_xUpS.js": "7769951ee571aeaf85df15e4cb47272791487c88c18aa666aa0f425f3fa84747",
     "__federation_fn_import-JrT3xvdd.js": "4776b5a84c2055e4a6907ebf7377f6abd86f26b7d520d685a13b40d5aa8538aa",
     "host-DDyS4xeN.js": "9150c583c010f43a0442cce58f3ff3245ffd3146a1dfcacc60d01cb1cbb42d46",
-    "remoteEntry.js": "5afa0705b384351b75e52ddad785ff4d357539173bd04cbcfb0af9e99b562cf1",
+    "remoteEntry.js": "1249775eadcdfd139b4cc8b9bf0418cde59cabea4da6a5f1583005c452fc5626",
     "useRankDialog-CpOoIK3m.js": "cf0566be512e8029c0d43c7ea7c315284ebfd7403903884651851d41aee08ec8"
   }
 }

@@ -38,23 +38,17 @@ onMounted(page.loadAll)
 <template>
   <VCard flat class="dc-page" :class="{ 'dc-page--app': props.appPage, 'dc-page--archive': page.archivePage }">
     <VToolbar density="comfortable" class="dc-page-toolbar">
-      <VAvatar color="primary" variant="tonal" rounded="lg" class="ms-3 me-2 dc-page-avatar" style="display: flex !important; width: 32px; height: 32px; min-width: 32px;"><VIcon icon="mdi-book-open-page-variant-outline" /></VAvatar>
+      <VAvatar color="primary" variant="tonal" rounded="lg" class="ms-3 me-2 dc-page-avatar" size="32"><VIcon icon="mdi-book-open-page-variant-outline" /></VAvatar>
       <div class="dc-page-heading">
         <div class="text-h6">{{ page.archivePage ? '豆瓣中心 · 归档记录' : '豆瓣中心 · 运行详情' }}</div>
         <div class="text-caption text-medium-emphasis">{{ page.archivePage ? '删除进入归档，支持恢复或彻底删除' : '榜单刷新 -> 黑名筛选 -> 观察队列 -> 订阅记录' }}</div>
       </div>
       <VSpacer />
       <div class="dc-page-toolbar-actions">
-        <VBtn variant="text" size="small" class="text-none dc-toolbar-action" title="刷新" aria-label="刷新" :loading="page.loading" @click="page.archivePage ? page.loadArchive() : page.loadAll()">
-          <VIcon icon="mdi-refresh" size="18" class="dc-toolbar-icon" /><span class="dc-toolbar-label">刷新</span>
-        </VBtn>
-        <VBtn variant="text" size="small" class="text-none dc-toolbar-action" :title="page.archivePage ? '返回' : '归档'" :aria-label="page.archivePage ? '返回' : '归档'" :color="page.archivePage ? 'primary' : undefined" @click="page.archivePage ? page.closeArchivePage() : page.openArchivePage()">
-          <VIcon :icon="page.archivePage ? 'mdi-arrow-left' : 'mdi-archive-outline'" size="18" class="dc-toolbar-icon" /><span class="dc-toolbar-label">{{ page.archivePage ? '返回' : '归档' }}</span>
-        </VBtn>
-        <VBtn v-if="props.show_switch && (props.showSettings || !props.appPage)" variant="text" size="small" class="text-none dc-toolbar-action" title="设置" aria-label="设置" :disabled="!canManage" @click="emit('switch')">
-          <VIcon icon="mdi-cog-outline" size="18" class="dc-toolbar-icon" /><span class="dc-toolbar-label">设置</span>
-        </VBtn>
-        <VBtn v-if="!props.appPage" icon variant="text" size="small" class="dc-toolbar-action" title="关闭" aria-label="关闭" @click="host.close(() => emit('close'))"><VIcon icon="mdi-close" size="18" class="dc-toolbar-icon" /></VBtn>
+        <VBtn :icon="page.archivePage ? 'mdi-arrow-left' : 'mdi-archive-outline'" variant="text" size="40" class="dc-toolbar-action" :title="page.archivePage ? '返回' : '归档'" :aria-label="page.archivePage ? '返回' : '归档'" :color="page.archivePage ? 'primary' : undefined" @click="page.archivePage ? page.closeArchivePage() : page.openArchivePage()" />
+        <VBtn icon="mdi-refresh" variant="text" size="40" class="dc-toolbar-action" title="刷新" aria-label="刷新" :loading="page.loading" @click="page.archivePage ? page.loadArchive() : page.loadAll()" />
+        <VBtn v-if="props.show_switch && (props.showSettings || !props.appPage)" icon="mdi-cog-outline" variant="text" size="40" class="dc-toolbar-action" title="设置" aria-label="设置" :disabled="!canManage" @click="emit('switch')" />
+        <VBtn v-if="!props.appPage" icon="mdi-close" variant="text" size="40" class="dc-toolbar-action" title="关闭" aria-label="关闭" @click="host.close(() => emit('close'))" />
       </div>
     </VToolbar>
     <VDivider />
@@ -78,9 +72,9 @@ onMounted(page.loadAll)
 .dc-page--app.dc-page--archive { height: calc(100dvh - 104px); max-height: none; min-height: 0; }
 .dc-page-toolbar { background: transparent; padding-right: 8px; }
 .dc-page-heading { min-width: 0; }
-.dc-page-toolbar-actions { display: flex; align-items: center; flex: 0 0 auto; gap: 2px; }
-.dc-toolbar-icon { flex: 0 0 auto; }
-.dc-toolbar-label { white-space: nowrap; }
+.dc-page-toolbar-actions { display: flex; align-items: center; flex: 0 0 auto; flex-wrap: nowrap; gap: 4px; }
+.dc-page-toolbar :deep(.v-toolbar__content) { flex-wrap: nowrap; gap: 8px; }
+.dc-toolbar-action { flex: 0 0 40px; width: 40px; min-width: 40px; height: 40px; }
 .dc-page-heading .text-h6, .dc-page-heading .text-caption { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dc-flow { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .dc-page--archive .dc-flow { flex: 1 1 auto; min-height: 0; overflow-y: auto; align-content: start; }
@@ -90,13 +84,10 @@ onMounted(page.loadAll)
 .dc-load-alert__content span { min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 760px) {
   .dc-page-toolbar { min-height: 56px; padding-inline: 4px; }
-  .dc-page-avatar { display: flex !important; flex: 0 0 32px; width: 32px !important; height: 32px !important; min-width: 32px; margin-inline: 4px !important; }
+  .dc-page-avatar { display: none; }
   .dc-page-heading { flex: 1 1 auto; max-width: none; }
   .dc-page-heading .text-h6 { font-size: 15px !important; }
   .dc-page-heading .text-caption { display: none; }
-  .dc-page-toolbar-actions { gap: 0; }
-  .dc-toolbar-action { flex: 0 0 34px; min-width: 34px !important; width: 34px; padding-inline: 0 !important; }
-  .dc-toolbar-label { display: none; }
   .dc-flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 360px) {
