@@ -1,3 +1,4 @@
+import { packageFederationAssets } from './scripts/federationArtifacts.js'
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import federation from '@originjs/vite-plugin-federation'
@@ -6,10 +7,14 @@ import { resolve } from 'node:path'
 
 function cleanFederationArtifacts() {
   let outputDir
+  let emittedNames = []
   return {
     name: 'clean-federation-artifacts',
     configResolved(config) {
       outputDir = resolve(config.root, config.build.outDir)
+    },
+    writeBundle(_options, bundle) {
+      emittedNames = Object.keys(bundle)
     },
     closeBundle() {
       if (!outputDir) return
@@ -22,6 +27,7 @@ function cleanFederationArtifacts() {
         const remoteEntry = readFileSync(remoteEntryPath, 'utf8').replace(/[ \t]+(?=\r?$)/gm, '')
         writeFileSync(remoteEntryPath, remoteEntry, 'utf8')
       }
+      packageFederationAssets(outputDir, emittedNames)
     },
   }
 }
@@ -56,7 +62,7 @@ export default defineConfig({
     minify: false,
     cssCodeSplit: true,
     outDir: '../dist',
-    emptyOutDir: true,
+    emptyOutDir: false,
   },
   css: {
     postcss: {

@@ -1,5 +1,6 @@
 """Agent榜单中心插件入口。"""
 
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Type
 
 from app.plugins import _PluginBase
@@ -8,6 +9,7 @@ from app.sdk.events import Event, eventmanager
 
 from .controller.api import build_api_routes, config_response, status_response
 from .model.config import default_config
+from .model.frontend_assets import federation_assets_path
 from .service.lifecycle import build_services, initialize_plugin, stop_plugin
 
 
@@ -86,7 +88,7 @@ class AgentRank(_PluginBase):
     @staticmethod
     def get_render_mode() -> Tuple[str, str]:
         """声明插件使用 Vue 联邦组件渲染。"""
-        return "vue", "dist/assets"
+        return "vue", federation_assets_path(Path(__file__).resolve().parent)
 
     def get_sidebar_nav(self) -> List[Dict[str, Any]]:
         """返回主界面发现分区的全页入口。"""
