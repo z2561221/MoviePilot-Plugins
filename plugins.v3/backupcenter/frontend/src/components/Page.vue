@@ -530,7 +530,7 @@ onDeactivated(() => {
 <template>
   <div ref="pageRoot" class="bc-page">
     <VToolbar density="comfortable" class="bc-toolbar">
-      <VIcon icon="mdi-shield-sync-outline" class="ms-3 me-2" color="primary" />
+      <VIcon icon="mdi-shield-sync-outline" class="bc-toolbar-brand ms-3 me-2" color="primary" />
       <div class="bc-toolbar-copy">
         <div class="text-h6">备份中心</div>
         <div class="text-caption text-medium-emphasis bc-toolbar-subtitle">
@@ -538,15 +538,11 @@ onDeactivated(() => {
         </div>
       </div>
       <VSpacer />
-      <VBtn v-if="settingsShortcutVisible" icon="mdi-cog-outline" variant="text" aria-label="打开配置" @click="emit('switch')">
-        <VTooltip activator="parent">打开配置</VTooltip>
-      </VBtn>
-      <VBtn icon="mdi-refresh" variant="text" aria-label="刷新" :loading="loading || logsLoading" @click="refreshAll">
-        <VTooltip activator="parent">刷新</VTooltip>
-      </VBtn>
-      <VBtn v-if="showClose" icon="mdi-close" variant="text" aria-label="关闭" @click="host.close(() => emit('close'))">
-        <VTooltip activator="parent">关闭</VTooltip>
-      </VBtn>
+      <div class="bc-toolbar-actions">
+        <VBtn icon="mdi-refresh" variant="text" size="40" title="刷新" aria-label="刷新" :loading="loading || logsLoading" @click="refreshAll" />
+        <VBtn v-if="settingsShortcutVisible" icon="mdi-cog-outline" variant="text" size="40" title="设置" aria-label="设置" @click="emit('switch')" />
+        <VBtn v-if="showClose" icon="mdi-close" variant="text" size="40" title="关闭" aria-label="关闭" @click="host.close(() => emit('close'))" />
+      </div>
     </VToolbar>
     <VDivider />
 
@@ -1053,5 +1049,16 @@ onDeactivated(() => {
   .bc-dialog-subtitle { max-width: 58vw; }
   .bc-guide-layout { grid-template-columns: 1fr; overflow-y: auto; }
   .bc-guide-layout section { min-height: 320px; }
+}
+
+.bc-toolbar :deep(.v-toolbar__content) { flex-wrap: nowrap; gap: 8px; padding-right: 8px; }
+.bc-toolbar-copy { flex: 0 1 auto; }
+.bc-toolbar-copy .text-h6 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bc-toolbar-actions { display: flex; flex: 0 0 auto; flex-wrap: nowrap; gap: 4px; align-items: center; }
+.bc-toolbar-actions > :deep(.v-btn) { flex: 0 0 40px; width: 40px; min-width: 40px; height: 40px; }
+@media (max-width: 760px) {
+  .bc-toolbar-brand { display: none; }
+  .bc-toolbar-copy { margin-left: 12px; }
+  .bc-toolbar-copy .text-h6 { font-size: 16px !important; }
 }
 </style>
