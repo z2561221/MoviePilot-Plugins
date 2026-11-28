@@ -209,6 +209,16 @@ class DoubanCenter(RuntimeOwner, _PluginBase):
     def __update_config(self):
         self.update_config(self.__current_config())
 
+    def get_widgets(self):
+        """返回只读桌面小组件目录。"""
+        from .widgets import get_widgets
+        return get_widgets()
+
+    def get_widget_data(self, key="", **kwargs):
+        """返回已有状态快照，不启动后台业务。"""
+        from .widgets import get_widget_data
+        return get_widget_data(self, key)
+
     def get_state(self) -> bool:
         """返回插件当前启用状态。"""
         return self._enabled
