@@ -1,3 +1,5 @@
+import { deliverFile } from '../deliverFile.js'
+
 export function isRequestCancellation(error) {
   return Boolean(error && (error.__CANCEL__ || ['ERR_CANCELED', 'CANCELLED', 'HOST_DISPOSED'].includes(error.code)
     || error.name === 'AbortError' || error.name === 'CanceledError'))
@@ -84,7 +86,7 @@ export async function savePluginConfig(api, pluginId, payload = {}) {
   }
 }
 
-export async function downloadBackup(api, pluginId, backupId, downloadName = '', isCurrent = () => true) {
+export async function downloadBackup(api, pluginId, backupId, downloadName = '', isCurrent = () => true, sdk = null) {
   if (!api?.get) throw new Error('MoviePilot 插件 API 未就绪')
   try {
     const response = await api.get(pluginApiPath(pluginId, `backups/${backupId}/export`), {
@@ -93,18 +95,11 @@ export async function downloadBackup(api, pluginId, backupId, downloadName = '',
     })
     if (!isCurrent()) return
     const blob = response instanceof Blob ? response : new Blob([response])
-    const url = URL.createObjectURL(blob)
-    const anchor = document.createElement('a')
-    anchor.href = url
     const safeName = String(downloadName || '')
       .replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim()
-    anchor.download = `${safeName || `BackupCenter-${backupId}`}.zip`
-    document.body.appendChild(anchor)
-    anchor.click()
-    anchor.remove()
-    URL.revokeObjectURL(url)
+    return await deliverFile(blob, `${safeName || `BackupCenter-${backupId}`}.zip`, sdk, isCurrent)
   } catch (error) {
     throw normalizeApiError(error, '备份包下载失败')
   }

@@ -1,5 +1,5 @@
 import { importShared } from './__federation_fn_import-JrT3xvdd.js';
-import { _ as _export_sfc, u as usePluginHost, a as getPluginApi, i as isRequestCancellation, p as postPluginApi } from './_plugin-vue_export-helper-WtJTnX2x.js';
+import { _ as _export_sfc, u as usePluginHost, a as getPluginApi, i as isRequestCancellation, p as postPluginApi } from './_plugin-vue_export-helper-DUhoRlXx.js';
 
 const {resolveComponent:_resolveComponent,createVNode:_createVNode,withCtx:_withCtx,createTextVNode:_createTextVNode,toDisplayString:_toDisplayString,renderList:_renderList,Fragment:_Fragment,openBlock:_openBlock,createElementBlock:_createElementBlock,createElementVNode:_createElementVNode,normalizeClass:_normalizeClass,vShow:_vShow,withDirectives:_withDirectives,createBlock:_createBlock,createCommentVNode:_createCommentVNode} = await importShared('vue');
 

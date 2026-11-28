@@ -361,15 +361,17 @@ async function exportBackup(backupId) {
   actionLoading.value = `export:${backupId}`
   try {
     const item = backups.value.find(backup => backup.backup_id === backupId)
-    await downloadBackup(
+    const outcome = await downloadBackup(
       owner.api,
       owner.pluginId,
       encodeURIComponent(backupId),
       backupDownloadName(item || { backup_id: backupId }),
       current,
+      owner.sdk,
     )
     if (!current()) return
-    notify('备份包下载已开始')
+    if (outcome === 'cancelled' || outcome === 'stale') return
+    notify(outcome === 'shared' ? '备份包已交给所选保存或分享目标' : '备份包下载已开始')
   } catch (error) {
     if (!current() || isRequestCancellation(error)) return
     notify(error.message || '备份包下载失败', 'error')

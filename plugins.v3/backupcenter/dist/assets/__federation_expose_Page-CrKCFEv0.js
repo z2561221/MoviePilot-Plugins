@@ -1,5 +1,5 @@
 import { importShared } from './__federation_fn_import-JrT3xvdd.js';
-import { _ as _export_sfc, u as usePluginHost, a as getPluginApi, i as isRequestCancellation, d as downloadBackup, p as postPluginApi } from './_plugin-vue_export-helper-WtJTnX2x.js';
+import { _ as _export_sfc, u as usePluginHost, a as getPluginApi, i as isRequestCancellation, d as downloadBackup, p as postPluginApi } from './_plugin-vue_export-helper-DUhoRlXx.js';
 
 const {resolveComponent:_resolveComponent,createVNode:_createVNode,createElementVNode:_createElementVNode,createTextVNode:_createTextVNode,withCtx:_withCtx,openBlock:_openBlock,createBlock:_createBlock,createCommentVNode:_createCommentVNode,unref:_unref,renderList:_renderList,Fragment:_Fragment,createElementBlock:_createElementBlock,toDisplayString:_toDisplayString,normalizeClass:_normalizeClass} = await importShared('vue');
 
@@ -481,15 +481,17 @@ async function exportBackup(backupId) {
   actionLoading.value = `export:${backupId}`;
   try {
     const item = backups.value.find(backup => backup.backup_id === backupId);
-    await downloadBackup(
+    const outcome = await downloadBackup(
       owner.api,
       owner.pluginId,
       encodeURIComponent(backupId),
       backupDownloadName(item || { backup_id: backupId }),
       current,
+      owner.sdk,
     );
     if (!current()) return
-    notify('备份包下载已开始');
+    if (outcome === 'cancelled' || outcome === 'stale') return
+    notify(outcome === 'shared' ? '备份包已交给所选保存或分享目标' : '备份包下载已开始');
   } catch (error) {
     if (!current() || isRequestCancellation(error)) return
     notify(error.message || '备份包下载失败', 'error');
@@ -1779,6 +1781,6 @@ return (_ctx, _cache) => {
 }
 
 };
-const Page = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-a7390232"]]);
+const Page = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-9c8b47a6"]]);
 
 export { Page as default };

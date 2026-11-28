@@ -1,5 +1,60 @@
 import { importShared } from './__federation_fn_import-JrT3xvdd.js';
 
+const MAX_NATIVE_FILE_BYTES = 15 * 1024 * 1024;
+
+function fileBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const data = String(reader.result || '');
+      const comma = data.indexOf(',');
+      if (comma < 0) reject(new Error('文件读取失败'));
+      else resolve(data.slice(comma + 1));
+    };
+    reader.onerror = () => reject(new Error('文件读取失败'));
+    reader.onabort = () => reject(Object.assign(new Error('已取消'), { code: 'CANCELLED' }));
+    reader.readAsDataURL(blob);
+  })
+}
+
+/** Native sharing returns an actual completion/cancellation; Web only starts a download. */
+async function deliverFile(blob, fileName, sdk, isCurrent = () => true) {
+  if (!isCurrent()) return 'stale'
+  const safeName = String(fileName || 'export.bin').replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_');
+  if (sdk?.supports('native.device') && sdk.native?.device) {
+    const device = sdk.native.device;
+    if (typeof device.share !== 'function') throw new Error('当前客户端不支持文件分享，请使用网页下载')
+    if (blob.size > MAX_NATIVE_FILE_BYTES) {
+      throw new Error('文件超过当前 App 的 15 MiB 分享上限，请在网页下载；原文件不会被删除')
+    }
+    if (typeof device.getCapabilities === 'function') {
+      const capabilities = await device.getCapabilities();
+      if (!isCurrent()) return 'stale'
+      if (!capabilities?.capabilities?.includes('device.share')) {
+        throw new Error('当前客户端不支持文件分享，请使用网页下载')
+      }
+    }
+    const base64 = await fileBase64(blob);
+    if (!isCurrent()) return 'stale'
+    const result = await device.share({ base64, fileName: safeName, mimeType: blob.type || 'application/octet-stream' });
+    if (!isCurrent()) return 'stale'
+    if (result?.cancelled === true || result?.completed === false) return 'cancelled'
+    if (result?.completed !== true) throw new Error('未收到文件分享完成回执，请核对保存结果')
+    return 'shared'
+  }
+  const href = URL.createObjectURL(blob);
+  try {
+    const anchor = document.createElement('a');
+    anchor.href = href;
+    anchor.download = safeName;
+    document.body.appendChild(anchor);
+    try { anchor.click(); } finally { anchor.remove(); }
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(href), 1000);
+  }
+  return 'downloaded'
+}
+
 function isRequestCancellation(error) {
   return Boolean(error && (error.__CANCEL__ || ['ERR_CANCELED', 'CANCELLED', 'HOST_DISPOSED'].includes(error.code)
     || error.name === 'AbortError' || error.name === 'CanceledError'))
@@ -86,7 +141,7 @@ async function savePluginConfig(api, pluginId, payload = {}) {
   }
 }
 
-async function downloadBackup(api, pluginId, backupId, downloadName = '', isCurrent = () => true) {
+async function downloadBackup(api, pluginId, backupId, downloadName = '', isCurrent = () => true, sdk = null) {
   if (!api?.get) throw new Error('MoviePilot 插件 API 未就绪')
   try {
     const response = await api.get(pluginApiPath(pluginId, `backups/${backupId}/export`), {
@@ -95,18 +150,11 @@ async function downloadBackup(api, pluginId, backupId, downloadName = '', isCurr
     });
     if (!isCurrent()) return
     const blob = response instanceof Blob ? response : new Blob([response]);
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
     const safeName = String(downloadName || '')
       .replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-    anchor.download = `${safeName || `BackupCenter-${backupId}`}.zip`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    URL.revokeObjectURL(url);
+    return await deliverFile(blob, `${safeName || `BackupCenter-${backupId}`}.zip`, sdk, isCurrent)
   } catch (error) {
     throw normalizeApiError(error, '备份包下载失败')
   }

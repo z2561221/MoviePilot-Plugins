@@ -18,7 +18,9 @@ test('Blob原样导出，页面失效后的下载结果不能触发保存', asyn
   try {
     const api={get:async(_path,options)=>{assert.equal(options.responseType,'blob');return blob}}
     await downloadBackup(api,'Clone','id','archive')
-    assert.equal(clicks,1);assert.equal(created,1);assert.equal(revoked,1)
+    assert.equal(clicks,1);assert.equal(created,1)
+    await new Promise(resolve => setTimeout(resolve, 1050))
+    assert.equal(revoked,1)
     await downloadBackup(api,'Clone','id','archive',()=>false)
     assert.equal(clicks,1)
   } finally {globalThis.document=doc;URL.createObjectURL=create;URL.revokeObjectURL=revoke}
