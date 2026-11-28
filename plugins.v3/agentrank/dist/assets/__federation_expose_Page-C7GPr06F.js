@@ -1486,149 +1486,151 @@ return (_ctx, _cache) => {
 };
 const PendingConfirmations = /*#__PURE__*/_export_sfc(_sfc_main$2, [['__scopeId',"data-v-7f35b588"]]);
 
-const {resolveComponent:_resolveComponent,createVNode:_createVNode,withCtx:_withCtx,createElementVNode:_createElementVNode,unref:_unref,openBlock:_openBlock,createBlock:_createBlock,createCommentVNode:_createCommentVNode,renderList:_renderList,Fragment:_Fragment,createElementBlock:_createElementBlock,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,normalizeClass:_normalizeClass,mergeProps:_mergeProps,vShow:_vShow,withDirectives:_withDirectives,withKeys:_withKeys} = await importShared('vue');
+const {resolveComponent:_resolveComponent,createVNode:_createVNode,withCtx:_withCtx,createElementVNode:_createElementVNode,unref:_unref,mergeProps:_mergeProps,renderList:_renderList,Fragment:_Fragment,openBlock:_openBlock,createElementBlock:_createElementBlock,createBlock:_createBlock,createCommentVNode:_createCommentVNode,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,normalizeClass:_normalizeClass,vShow:_vShow,withDirectives:_withDirectives,withKeys:_withKeys} = await importShared('vue');
 
 
-const _hoisted_1 = { class: "ar-page__summary-bar" };
-const _hoisted_2 = { class: "ar-page__stat-value" };
-const _hoisted_3 = { class: "ar-page__stat-label" };
-const _hoisted_4 = { class: "ar-page__progress-copy" };
-const _hoisted_5 = { class: "ar-page__progress-title" };
-const _hoisted_6 = { class: "ar-page__progress-message" };
-const _hoisted_7 = {
+const _hoisted_1 = { class: "ar-page__toolbar-actions" };
+const _hoisted_2 = ["title"];
+const _hoisted_3 = { class: "ar-page__summary-bar" };
+const _hoisted_4 = { class: "ar-page__stat-value" };
+const _hoisted_5 = { class: "ar-page__stat-label" };
+const _hoisted_6 = { class: "ar-page__progress-copy" };
+const _hoisted_7 = { class: "ar-page__progress-title" };
+const _hoisted_8 = { class: "ar-page__progress-message" };
+const _hoisted_9 = {
   class: "ar-page__tabs",
   "aria-label": "详情视图"
 };
-const _hoisted_8 = { class: "ar-page__content" };
-const _hoisted_9 = { class: "ar-page__pane" };
-const _hoisted_10 = { class: "ar-page__section-head" };
-const _hoisted_11 = {
+const _hoisted_10 = { class: "ar-page__content" };
+const _hoisted_11 = { class: "ar-page__pane" };
+const _hoisted_12 = { class: "ar-page__section-head" };
+const _hoisted_13 = {
   key: 1,
   class: "ar-page__ranking"
 };
-const _hoisted_12 = { class: "ar-page__poster" };
-const _hoisted_13 = { class: "ar-page__poster-error" };
-const _hoisted_14 = { class: "ar-page__rank-main" };
-const _hoisted_15 = { class: "ar-page__title-row" };
-const _hoisted_16 = { class: "ar-page__media-title" };
-const _hoisted_17 = { class: "ar-page__meta-row" };
-const _hoisted_18 = { class: "ar-page__rank-copy" };
-const _hoisted_19 = { class: "ar-page__copy-text ar-page__copy-text--reason" };
-const _hoisted_20 = { class: "ar-page__rank-copy ar-page__rank-copy--muted" };
-const _hoisted_21 = { class: "ar-page__copy-text ar-page__copy-text--intro" };
-const _hoisted_22 = {
+const _hoisted_14 = { class: "ar-page__poster" };
+const _hoisted_15 = { class: "ar-page__poster-error" };
+const _hoisted_16 = { class: "ar-page__rank-main" };
+const _hoisted_17 = { class: "ar-page__title-row" };
+const _hoisted_18 = { class: "ar-page__media-title" };
+const _hoisted_19 = { class: "ar-page__meta-row" };
+const _hoisted_20 = { class: "ar-page__rank-copy" };
+const _hoisted_21 = { class: "ar-page__copy-text ar-page__copy-text--reason" };
+const _hoisted_22 = { class: "ar-page__rank-copy ar-page__rank-copy--muted" };
+const _hoisted_23 = { class: "ar-page__copy-text ar-page__copy-text--intro" };
+const _hoisted_24 = {
   key: 0,
   class: "ar-page__match-tags"
 };
-const _hoisted_23 = { class: "ar-page__rank-actions" };
-const _hoisted_24 = { class: "ar-page__analysis-score" };
-const _hoisted_25 = { class: "ar-page__pane" };
-const _hoisted_26 = { class: "ar-page__section-head" };
-const _hoisted_27 = { class: "d-flex align-center ga-2 flex-wrap justify-end" };
-const _hoisted_28 = { class: "ar-page__profile-summary-panel" };
-const _hoisted_29 = { class: "ar-page__profile-label" };
-const _hoisted_30 = { class: "ar-page__profile-summary" };
-const _hoisted_31 = { class: "ar-page__profile-metrics" };
-const _hoisted_32 = { class: "ar-page__learning-health" };
-const _hoisted_33 = { class: "ar-page__profile-label" };
-const _hoisted_34 = { class: "ar-page__health-grid" };
-const _hoisted_35 = { class: "ar-page__health-footer" };
-const _hoisted_36 = { key: 0 };
-const _hoisted_37 = { class: "ar-page__profile-groups" };
-const _hoisted_38 = { class: "ar-page__profile-group" };
-const _hoisted_39 = { class: "ar-page__profile-label" };
-const _hoisted_40 = { class: "ar-page__chips" };
-const _hoisted_41 = {
+const _hoisted_25 = { class: "ar-page__rank-actions" };
+const _hoisted_26 = { class: "ar-page__analysis-score" };
+const _hoisted_27 = { class: "ar-page__pane" };
+const _hoisted_28 = { class: "ar-page__section-head" };
+const _hoisted_29 = { class: "d-flex align-center ga-2 flex-wrap justify-end" };
+const _hoisted_30 = { class: "ar-page__profile-summary-panel" };
+const _hoisted_31 = { class: "ar-page__profile-label" };
+const _hoisted_32 = { class: "ar-page__profile-summary" };
+const _hoisted_33 = { class: "ar-page__profile-metrics" };
+const _hoisted_34 = { class: "ar-page__learning-health" };
+const _hoisted_35 = { class: "ar-page__profile-label" };
+const _hoisted_36 = { class: "ar-page__health-grid" };
+const _hoisted_37 = { class: "ar-page__health-footer" };
+const _hoisted_38 = { key: 0 };
+const _hoisted_39 = { class: "ar-page__profile-groups" };
+const _hoisted_40 = { class: "ar-page__profile-group" };
+const _hoisted_41 = { class: "ar-page__profile-label" };
+const _hoisted_42 = { class: "ar-page__chips" };
+const _hoisted_43 = {
   key: 0,
   class: "text-caption text-medium-emphasis"
 };
-const _hoisted_42 = { class: "ar-page__tag-editor" };
-const _hoisted_43 = { class: "ar-page__profile-group" };
-const _hoisted_44 = { class: "ar-page__profile-label ar-page__profile-label--negative" };
-const _hoisted_45 = { class: "ar-page__chips" };
-const _hoisted_46 = {
+const _hoisted_44 = { class: "ar-page__tag-editor" };
+const _hoisted_45 = { class: "ar-page__profile-group" };
+const _hoisted_46 = { class: "ar-page__profile-label ar-page__profile-label--negative" };
+const _hoisted_47 = { class: "ar-page__chips" };
+const _hoisted_48 = {
   key: 0,
   class: "text-caption text-medium-emphasis"
 };
-const _hoisted_47 = { class: "ar-page__tag-editor" };
-const _hoisted_48 = { class: "ar-page__profile-group" };
-const _hoisted_49 = { class: "ar-page__profile-label" };
-const _hoisted_50 = { class: "ar-page__chips" };
-const _hoisted_51 = {
+const _hoisted_49 = { class: "ar-page__tag-editor" };
+const _hoisted_50 = { class: "ar-page__profile-group" };
+const _hoisted_51 = { class: "ar-page__profile-label" };
+const _hoisted_52 = { class: "ar-page__chips" };
+const _hoisted_53 = {
   key: 0,
   class: "ar-page__tag-count"
 };
-const _hoisted_52 = {
+const _hoisted_54 = {
   key: 0,
   class: "text-caption text-medium-emphasis"
 };
-const _hoisted_53 = { class: "ar-page__profile-group ar-page__profile-group--archived" };
-const _hoisted_54 = { class: "ar-page__profile-label ar-page__profile-label--archived" };
-const _hoisted_55 = { class: "ar-page__chips" };
-const _hoisted_56 = {
+const _hoisted_55 = { class: "ar-page__profile-group ar-page__profile-group--archived" };
+const _hoisted_56 = { class: "ar-page__profile-label ar-page__profile-label--archived" };
+const _hoisted_57 = { class: "ar-page__chips" };
+const _hoisted_58 = {
   key: 0,
   class: "text-caption text-medium-emphasis"
 };
-const _hoisted_57 = { class: "ar-page__pane" };
-const _hoisted_58 = { class: "ar-page__section-head" };
-const _hoisted_59 = {
+const _hoisted_59 = { class: "ar-page__pane" };
+const _hoisted_60 = { class: "ar-page__section-head" };
+const _hoisted_61 = {
   key: 1,
   class: "ar-page__archive-list"
 };
-const _hoisted_60 = { class: "ar-page__archive-rank" };
-const _hoisted_61 = { class: "ar-page__pane" };
-const _hoisted_62 = { class: "ar-page__section-head" };
-const _hoisted_63 = { class: "ar-page__history-list" };
-const _hoisted_64 = { class: "ar-page__history-head" };
-const _hoisted_65 = { class: "ar-page__history-time" };
-const _hoisted_66 = { key: 0 };
-const _hoisted_67 = { class: "ar-page__history-message" };
-const _hoisted_68 = { class: "ar-page__history-metrics" };
-const _hoisted_69 = { class: "ar-page__history-model" };
-const _hoisted_70 = {
+const _hoisted_62 = { class: "ar-page__archive-rank" };
+const _hoisted_63 = { class: "ar-page__pane" };
+const _hoisted_64 = { class: "ar-page__section-head" };
+const _hoisted_65 = { class: "ar-page__history-list" };
+const _hoisted_66 = { class: "ar-page__history-head" };
+const _hoisted_67 = { class: "ar-page__history-time" };
+const _hoisted_68 = { key: 0 };
+const _hoisted_69 = { class: "ar-page__history-message" };
+const _hoisted_70 = { class: "ar-page__history-metrics" };
+const _hoisted_71 = { class: "ar-page__history-model" };
+const _hoisted_72 = {
   key: 0,
   class: "ar-page__history-pipeline"
 };
-const _hoisted_71 = { class: "ar-page__history-footer" };
-const _hoisted_72 = {
+const _hoisted_73 = { class: "ar-page__history-footer" };
+const _hoisted_74 = {
   key: 1,
   class: "ar-page__history-details"
 };
-const _hoisted_73 = {
+const _hoisted_75 = {
   key: 0,
   class: "ar-page__history-call-row"
 };
-const _hoisted_74 = { class: "ar-page__history-agent-calls" };
-const _hoisted_75 = { class: "ar-page__history-agent-head" };
-const _hoisted_76 = { key: 0 };
-const _hoisted_77 = {
+const _hoisted_76 = { class: "ar-page__history-agent-calls" };
+const _hoisted_77 = { class: "ar-page__history-agent-head" };
+const _hoisted_78 = { key: 0 };
+const _hoisted_79 = {
   key: 1,
   class: "ar-page__history-agent-error"
 };
-const _hoisted_78 = { class: "ar-page__pane" };
-const _hoisted_79 = { class: "ar-page__section-head" };
-const _hoisted_80 = { class: "ar-page__board-history-list" };
-const _hoisted_81 = { class: "ar-page__board-history-head" };
-const _hoisted_82 = { class: "ar-page__history-time" };
-const _hoisted_83 = { class: "ar-page__board-history-summary" };
-const _hoisted_84 = { key: 0 };
-const _hoisted_85 = { class: "ar-page__board-history-metrics" };
+const _hoisted_80 = { class: "ar-page__pane" };
+const _hoisted_81 = { class: "ar-page__section-head" };
+const _hoisted_82 = { class: "ar-page__board-history-list" };
+const _hoisted_83 = { class: "ar-page__board-history-head" };
+const _hoisted_84 = { class: "ar-page__history-time" };
+const _hoisted_85 = { class: "ar-page__board-history-summary" };
 const _hoisted_86 = { key: 0 };
-const _hoisted_87 = { key: 1 };
-const _hoisted_88 = {
+const _hoisted_87 = { class: "ar-page__board-history-metrics" };
+const _hoisted_88 = { key: 0 };
+const _hoisted_89 = { key: 1 };
+const _hoisted_90 = {
   key: 0,
   class: "ar-page__board-history-detail"
 };
-const _hoisted_89 = { class: "ar-page__poster ar-page__poster--history" };
-const _hoisted_90 = { class: "ar-page__poster-error" };
-const _hoisted_91 = { class: "ar-page__board-history-copy" };
-const _hoisted_92 = { class: "ar-page__title-row" };
-const _hoisted_93 = { class: "ar-page__media-title" };
-const _hoisted_94 = { class: "ar-page__meta-row" };
-const _hoisted_95 = { class: "ar-page__rank-copy" };
-const _hoisted_96 = { class: "ar-page__copy-text" };
-const _hoisted_97 = { class: "ar-page__rank-copy ar-page__rank-copy--muted" };
+const _hoisted_91 = { class: "ar-page__poster ar-page__poster--history" };
+const _hoisted_92 = { class: "ar-page__poster-error" };
+const _hoisted_93 = { class: "ar-page__board-history-copy" };
+const _hoisted_94 = { class: "ar-page__title-row" };
+const _hoisted_95 = { class: "ar-page__media-title" };
+const _hoisted_96 = { class: "ar-page__meta-row" };
+const _hoisted_97 = { class: "ar-page__rank-copy" };
 const _hoisted_98 = { class: "ar-page__copy-text" };
+const _hoisted_99 = { class: "ar-page__rank-copy ar-page__rank-copy--muted" };
+const _hoisted_100 = { class: "ar-page__copy-text" };
 const {computed,nextTick,onBeforeUnmount,onMounted,reactive,ref,watch} = await importShared('vue');
 
 const historyPageSize = 10;
@@ -1657,6 +1659,7 @@ const snackbar = ref({ show: false, message: '', color: 'success' });
 const historyPage = ref(1);
 const boardHistoryPage = ref(1);
 const initialized = ref(false);
+const pageRefreshing = ref(false);
 const expandedHistoryKeys = ref(new Set());
 const expandedBoardHistoryKeys = ref(new Set());
 const tagDrafts = reactive({ positive: '', negative: '' });
@@ -2221,9 +2224,41 @@ async function pollRunProgress() {
   scheduleRunProgressPoll();
 }
 
+async function refreshPageData() {
+  if (pageRefreshing.value) return
+  pageRefreshing.value = true;
+  const profileId = state.selectedProfileId.value;
+  try {
+    await state.loadOptions({ force: true });
+    if (pageUnmounted || state.selectedProfileId.value !== profileId) return
+    if (profileId) {
+      await Promise.all([
+        state.loadProfileData(profileId, { force: true }),
+        state.loadRunProgress(profileId),
+        state.loadPendingCenter(),
+        state.loadConversationStatus(),
+      ]);
+      if (pageUnmounted || state.selectedProfileId.value !== profileId) return
+      if (activeTab.value === 'history') await state.loadHistory(historyPage.value, historyPageSize);
+      if (activeTab.value === 'board-history') await state.loadBoardHistory(boardHistoryPage.value, boardHistoryPageSize);
+    }
+    if (pageUnmounted || state.selectedProfileId.value !== profileId) return
+    snackbar.value = { show: true, message: '页面数据已刷新', color: 'success' };
+    scheduleRunProgressPoll();
+  } catch (error) {
+    if (isApiRequestCancellation(error) || pageUnmounted || state.selectedProfileId.value !== profileId) return
+    snackbar.value = { show: true, message: error?.message || '页面数据刷新失败', color: 'error' };
+  } finally {
+    pageRefreshing.value = false;
+  }
+}
+
 async function handleRefresh() {
+  if (state.isRunning.value || state.loading.action || !state.selectedProfileId.value) return
+  const profileId = state.selectedProfileId.value;
   try {
     const result = await state.refresh();
+    if (!result || pageUnmounted || state.selectedProfileId.value !== profileId) return
     snackbar.value = {
       show: true,
       message: result?.message || '榜单生成已开始',
@@ -2231,7 +2266,7 @@ async function handleRefresh() {
     };
     scheduleRunProgressPoll(250);
   } catch (error) {
-    if (isApiRequestCancellation(error)) return
+    if (isApiRequestCancellation(error) || pageUnmounted || state.selectedProfileId.value !== profileId) return
     snackbar.value = { show: true, message: error?.message || '榜单生成启动失败', color: 'error' };
   }
 }
@@ -2371,16 +2406,16 @@ return (_ctx, _cache) => {
   const _component_VIcon = _resolveComponent("VIcon");
   const _component_VAvatar = _resolveComponent("VAvatar");
   const _component_VSpacer = _resolveComponent("VSpacer");
-  const _component_VSelect = _resolveComponent("VSelect");
   const _component_VBtn = _resolveComponent("VBtn");
   const _component_VBadge = _resolveComponent("VBadge");
+  const _component_VListItem = _resolveComponent("VListItem");
+  const _component_VList = _resolveComponent("VList");
+  const _component_VMenu = _resolveComponent("VMenu");
   const _component_VToolbar = _resolveComponent("VToolbar");
   const _component_VDivider = _resolveComponent("VDivider");
   const _component_VProgressCircular = _resolveComponent("VProgressCircular");
   const _component_VChip = _resolveComponent("VChip");
   const _component_VListItemTitle = _resolveComponent("VListItemTitle");
-  const _component_VListItem = _resolveComponent("VListItem");
-  const _component_VList = _resolveComponent("VList");
   const _component_VAlert = _resolveComponent("VAlert");
   const _component_VSkeletonLoader = _resolveComponent("VSkeletonLoader");
   const _component_VEmptyState = _resolveComponent("VEmptyState");
@@ -2418,91 +2453,152 @@ return (_ctx, _cache) => {
           ]),
           _: 1
         }),
-        _cache[25] || (_cache[25] = _createElementVNode("div", { class: "ar-page__heading" }, [
+        _cache[24] || (_cache[24] = _createElementVNode("div", { class: "ar-page__heading" }, [
           _createElementVNode("div", { class: "ar-page__title" }, "Agent榜单中心"),
           _createElementVNode("div", { class: "ar-page__subtitle" }, "推荐结果、用户画像与运行记录")
         ], -1)),
         _createVNode(_component_VSpacer),
-        (_unref(state).identities.value.length > 1)
-          ? (_openBlock(), _createBlock(_component_VSelect, {
-              key: 0,
-              modelValue: _unref(state).selectedProfileId.value,
-              "onUpdate:modelValue": _cache[0] || (_cache[0] = $event => ((_unref(state).selectedProfileId.value) = $event)),
-              items: _unref(state).identityOptions.value,
-              "item-title": "title",
-              "item-value": "value",
-              density: "compact",
-              variant: "outlined",
-              "hide-details": "",
-              label: "Emby 用户",
-              class: "ar-page__identity",
-              "aria-label": "切换 Emby 画像身份"
-            }, null, 8, ["modelValue", "items"]))
-          : _createCommentVNode("", true),
-        _createVNode(_component_VBtn, {
-          icon: "mdi-refresh",
-          variant: "text",
-          loading: _unref(state).loading.action === 'refresh' || _unref(state).loading.data,
-          disabled: _unref(state).isRunning.value,
-          "aria-label": "刷新详情",
-          onClick: handleRefresh
-        }, null, 8, ["loading", "disabled"]),
-        _createVNode(_component_VBadge, {
-          content: criticUnreadCount.value,
-          "model-value": !criticDialog.value && criticUnreadCount.value > 0,
-          color: "error",
-          class: "ar-page__critic-badge"
-        }, {
-          default: _withCtx(() => [
-            _createVNode(_component_VBtn, {
-              icon: "mdi-forum-outline",
-              variant: "text",
-              "aria-label": criticUnreadCount.value > 0 ? `打开 ${agentName.value}，${criticUnreadCount.value} 条未读回复` : `打开 ${agentName.value}`,
-              onClick: _cache[1] || (_cache[1] = $event => (criticDialog.value = true))
-            }, null, 8, ["aria-label"])
-          ]),
-          _: 1
-        }, 8, ["content", "model-value"]),
-        _createVNode(_component_VBadge, {
-          content: _unref(state).pendingCenter.value?.total || 0,
-          "model-value": Boolean(_unref(state).pendingCenter.value?.total),
-          color: "warning",
-          class: "ar-page__pending-badge"
-        }, {
-          default: _withCtx(() => [
-            _createVNode(_component_VBtn, {
-              icon: "mdi-inbox-outline",
-              variant: "text",
-              "aria-label": "打开待处理中心",
-              onClick: _cache[2] || (_cache[2] = $event => (pendingDialog.value = true))
-            })
-          ]),
-          _: 1
-        }, 8, ["content", "model-value"]),
-        (props.show_switch)
-          ? (_openBlock(), _createBlock(_component_VBtn, {
-              key: 1,
-              icon: "mdi-cog-outline",
-              variant: "text",
-              "aria-label": "打开设置",
-              onClick: _cache[3] || (_cache[3] = $event => (emit('switch', _unref(state).options.value?.config || {})))
-            }))
-          : _createCommentVNode("", true),
-        (__props.showClose)
-          ? (_openBlock(), _createBlock(_component_VBtn, {
-              key: 2,
-              icon: "mdi-close",
-              variant: "text",
-              "aria-label": "关闭详情",
-              class: "me-2",
-              onClick: _cache[4] || (_cache[4] = $event => (emit('close')))
-            }))
-          : _createCommentVNode("", true)
+        _createElementVNode("div", _hoisted_1, [
+          _createVNode(_component_VBadge, {
+            content: criticUnreadCount.value > 99 ? '99+' : criticUnreadCount.value,
+            "model-value": !criticDialog.value && criticUnreadCount.value > 0,
+            color: "error",
+            class: "ar-page__critic-badge"
+          }, {
+            default: _withCtx(() => [
+              _createVNode(_component_VBtn, {
+                icon: "mdi-forum-outline",
+                variant: "text",
+                size: "40",
+                title: '对话 · ' + agentName.value,
+                "aria-label": criticUnreadCount.value > 0 ? '打开 ' + agentName.value + '，' + criticUnreadCount.value + ' 条未读回复' : '打开 ' + agentName.value,
+                onClick: _cache[0] || (_cache[0] = $event => (criticDialog.value = true))
+              }, null, 8, ["title", "aria-label"])
+            ]),
+            _: 1
+          }, 8, ["content", "model-value"]),
+          _createVNode(_component_VBadge, {
+            content: (_unref(state).pendingCenter.value?.total || 0) > 99 ? '99+' : (_unref(state).pendingCenter.value?.total || 0),
+            "model-value": Boolean(_unref(state).pendingCenter.value?.total),
+            color: "warning",
+            class: "ar-page__pending-badge"
+          }, {
+            default: _withCtx(() => [
+              _createVNode(_component_VBtn, {
+                icon: "mdi-inbox-outline",
+                variant: "text",
+                size: "40",
+                title: "待处理",
+                "aria-label": '打开待处理中心，' + (_unref(state).pendingCenter.value?.total || 0) + ' 项待处理',
+                onClick: _cache[1] || (_cache[1] = $event => (pendingDialog.value = true))
+              }, null, 8, ["aria-label"])
+            ]),
+            _: 1
+          }, 8, ["content", "model-value"]),
+          _createVNode(_component_VMenu, {
+            location: "bottom end",
+            "max-width": "calc(100vw - 24px)"
+          }, {
+            activator: _withCtx(({ props: menuProps }) => [
+              _createVNode(_component_VBtn, _mergeProps(menuProps, {
+                icon: "mdi-dots-horizontal",
+                variant: "text",
+                size: "40",
+                title: "更多",
+                "aria-label": "更多操作"
+              }), null, 16)
+            ]),
+            default: _withCtx(() => [
+              _createVNode(_component_VList, {
+                density: "compact",
+                "min-width": "240",
+                "aria-label": "榜单更多操作"
+              }, {
+                default: _withCtx(() => [
+                  _createVNode(_component_VListItem, {
+                    "prepend-icon": "mdi-refresh",
+                    title: "刷新页面数据",
+                    disabled: pageRefreshing.value,
+                    onClick: refreshPageData
+                  }, null, 8, ["disabled"]),
+                  _createVNode(_component_VListItem, {
+                    "prepend-icon": "mdi-auto-fix",
+                    title: "生成新榜单",
+                    disabled: _unref(state).isRunning.value || Boolean(_unref(state).loading.action) || !_unref(state).selectedProfileId.value,
+                    onClick: handleRefresh
+                  }, null, 8, ["disabled"]),
+                  (_unref(state).identities.value.length > 1)
+                    ? (_openBlock(), _createBlock(_component_VMenu, {
+                        key: 0,
+                        location: "bottom start",
+                        "max-width": "calc(100vw - 24px)"
+                      }, {
+                        activator: _withCtx(({ props: profileMenuProps }) => [
+                          _createVNode(_component_VListItem, _mergeProps(profileMenuProps, {
+                            "prepend-icon": "mdi-account-switch-outline",
+                            title: '切换画像 · ' + (_unref(state).selectedIdentity.value?.username || '当前用户'),
+                            "append-icon": "mdi-chevron-down"
+                          }), null, 16, ["title"])
+                        ]),
+                        default: _withCtx(() => [
+                          _createVNode(_component_VList, {
+                            density: "compact",
+                            "aria-label": "切换 Emby 画像身份"
+                          }, {
+                            default: _withCtx(() => [
+                              (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_unref(state).identityOptions.value, (identity) => {
+                                return (_openBlock(), _createBlock(_component_VListItem, {
+                                  key: identity.value,
+                                  title: identity.title,
+                                  active: identity.value === _unref(state).selectedProfileId.value,
+                                  onClick: $event => (_unref(state).selectedProfileId.value = identity.value)
+                                }, null, 8, ["title", "active", "onClick"]))
+                              }), 128))
+                            ]),
+                            _: 1
+                          })
+                        ]),
+                        _: 1
+                      }))
+                    : _createCommentVNode("", true),
+                  (props.show_switch)
+                    ? (_openBlock(), _createBlock(_component_VListItem, {
+                        key: 1,
+                        "prepend-icon": "mdi-cog-outline",
+                        title: "插件设置",
+                        onClick: _cache[2] || (_cache[2] = $event => (emit('switch', _unref(state).options.value?.config || {})))
+                      }))
+                    : _createCommentVNode("", true)
+                ]),
+                _: 1
+              })
+            ]),
+            _: 1
+          }),
+          (__props.showClose)
+            ? (_openBlock(), _createBlock(_component_VBtn, {
+                key: 0,
+                icon: "mdi-close",
+                variant: "text",
+                size: "40",
+                title: "关闭",
+                "aria-label": "关闭详情",
+                onClick: _cache[3] || (_cache[3] = $event => (emit('close')))
+              }))
+            : _createCommentVNode("", true)
+        ])
       ]),
       _: 1
     }),
     _createVNode(_component_VDivider),
-    _createElementVNode("div", _hoisted_1, [
+    (_unref(state).selectedProfileId.value)
+      ? (_openBlock(), _createElementBlock("div", {
+          key: 0,
+          class: "ar-page__profile-scope",
+          title: _unref(state).selectedIdentity.value?.username || _unref(state).selectedProfileId.value
+        }, " 当前画像：" + _toDisplayString(_unref(state).selectedIdentity.value?.username || _unref(state).selectedProfileId.value), 9, _hoisted_2))
+      : _createCommentVNode("", true),
+    _createElementVNode("div", _hoisted_3, [
       (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(detailStats.value, (stat) => {
         return (_openBlock(), _createElementBlock("div", {
           key: stat.label,
@@ -2514,11 +2610,11 @@ return (_ctx, _cache) => {
             size: "20"
           }, null, 8, ["icon"]),
           _createElementVNode("div", null, [
-            _createElementVNode("div", _hoisted_2, [
+            _createElementVNode("div", _hoisted_4, [
               _createTextVNode(_toDisplayString(stat.value), 1),
               _createElementVNode("span", null, _toDisplayString(stat.suffix), 1)
             ]),
-            _createElementVNode("div", _hoisted_3, _toDisplayString(stat.label), 1)
+            _createElementVNode("div", _hoisted_5, _toDisplayString(stat.label), 1)
           ])
         ]))
       }), 128)),
@@ -2534,9 +2630,9 @@ return (_ctx, _cache) => {
               size: "22",
               width: "2"
             }),
-            _createElementVNode("div", _hoisted_4, [
-              _createElementVNode("div", _hoisted_5, _toDisplayString(agentName.value), 1),
-              _createElementVNode("div", _hoisted_6, _toDisplayString(_unref(state).runProgress.value?.message || '正在生成榜单'), 1)
+            _createElementVNode("div", _hoisted_6, [
+              _createElementVNode("div", _hoisted_7, _toDisplayString(agentName.value), 1),
+              _createElementVNode("div", _hoisted_8, _toDisplayString(_unref(state).runProgress.value?.message || '正在生成榜单'), 1)
             ])
           ], 2))
         : _createCommentVNode("", true),
@@ -2556,7 +2652,7 @@ return (_ctx, _cache) => {
           }))
         : _createCommentVNode("", true)
     ]),
-    _createElementVNode("nav", _hoisted_7, [
+    _createElementVNode("nav", _hoisted_9, [
       _createVNode(_component_VList, {
         density: "compact",
         nav: "",
@@ -2595,7 +2691,7 @@ return (_ctx, _cache) => {
       })
     ]),
     _createVNode(_component_VDivider),
-    _createElementVNode("div", _hoisted_8, [
+    _createElementVNode("div", _hoisted_10, [
       (_unref(state).error.value)
         ? (_openBlock(), _createBlock(_component_VAlert, {
             key: 0,
@@ -2615,9 +2711,9 @@ return (_ctx, _cache) => {
             type: "list-item-avatar-three-line@5"
           }))
         : (_openBlock(), _createElementBlock(_Fragment, { key: 2 }, [
-            _withDirectives(_createElementVNode("section", _hoisted_9, [
-              _createElementVNode("div", _hoisted_10, [
-                _cache[26] || (_cache[26] = _createElementVNode("div", null, [
+            _withDirectives(_createElementVNode("section", _hoisted_11, [
+              _createElementVNode("div", _hoisted_12, [
+                _cache[25] || (_cache[25] = _createElementVNode("div", null, [
                   _createElementVNode("div", { class: "ar-page__section-title" }, "个性推荐榜单"),
                   _createElementVNode("div", { class: "ar-page__section-desc" }, "Agent 根据订阅画像，从发现候选中挑出的前5名。")
                 ], -1)),
@@ -2639,7 +2735,7 @@ return (_ctx, _cache) => {
                     title: "推荐榜单尚未生成",
                     text: "点击右上角刷新，根据播放画像生成前5名。"
                   }))
-                : (_openBlock(), _createElementBlock("div", _hoisted_11, [
+                : (_openBlock(), _createElementBlock("div", _hoisted_13, [
                     (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(recommendations.value, (item) => {
                       return (_openBlock(), _createElementBlock("article", {
                         ref_for: true,
@@ -2651,7 +2747,7 @@ return (_ctx, _cache) => {
                         _createElementVNode("div", {
                           class: _normalizeClass(["ar-page__rank", { 'ar-page__rank--top': item.rank <= 3 }])
                         }, _toDisplayString(item.rank), 3),
-                        _createElementVNode("div", _hoisted_12, [
+                        _createElementVNode("div", _hoisted_14, [
                           (item.poster_path)
                             ? (_openBlock(), _createBlock(_component_VImg, {
                                 key: 0,
@@ -2660,7 +2756,7 @@ return (_ctx, _cache) => {
                                 cover: ""
                               }, {
                                 error: _withCtx(() => [
-                                  _createElementVNode("div", _hoisted_13, [
+                                  _createElementVNode("div", _hoisted_15, [
                                     _createVNode(_component_VIcon, {
                                       icon: "mdi-image-off-outline",
                                       size: "26"
@@ -2675,9 +2771,9 @@ return (_ctx, _cache) => {
                                 size: "26"
                               }))
                         ]),
-                        _createElementVNode("div", _hoisted_14, [
-                          _createElementVNode("div", _hoisted_15, [
-                            _createElementVNode("div", _hoisted_16, _toDisplayString(item.title), 1),
+                        _createElementVNode("div", _hoisted_16, [
+                          _createElementVNode("div", _hoisted_17, [
+                            _createElementVNode("div", _hoisted_18, _toDisplayString(item.title), 1),
                             _createVNode(_component_VChip, {
                               size: "x-small",
                               variant: "tonal"
@@ -2688,7 +2784,7 @@ return (_ctx, _cache) => {
                               _: 2
                             }, 1024)
                           ]),
-                          _createElementVNode("div", _hoisted_17, [
+                          _createElementVNode("div", _hoisted_19, [
                             _createElementVNode("span", null, _toDisplayString(item.year || '年份未知'), 1),
                             (item.in_library)
                               ? (_openBlock(), _createBlock(_component_VChip, {
@@ -2698,7 +2794,7 @@ return (_ctx, _cache) => {
                                   color: "info",
                                   "prepend-icon": "mdi-library-shelves"
                                 }, {
-                                  default: _withCtx(() => [...(_cache[27] || (_cache[27] = [
+                                  default: _withCtx(() => [...(_cache[26] || (_cache[26] = [
                                     _createTextVNode("已入库", -1)
                                   ]))]),
                                   _: 1
@@ -2711,7 +2807,7 @@ return (_ctx, _cache) => {
                                   variant: "tonal",
                                   color: "warning"
                                 }, {
-                                  default: _withCtx(() => [...(_cache[28] || (_cache[28] = [
+                                  default: _withCtx(() => [...(_cache[27] || (_cache[27] = [
                                     _createTextVNode("库状态未知", -1)
                                   ]))]),
                                   _: 1
@@ -2725,7 +2821,7 @@ return (_ctx, _cache) => {
                                   color: "warning",
                                   "prepend-icon": "mdi-bookmark-check-outline"
                                 }, {
-                                  default: _withCtx(() => [...(_cache[29] || (_cache[29] = [
+                                  default: _withCtx(() => [...(_cache[28] || (_cache[28] = [
                                     _createTextVNode("已订阅", -1)
                                   ]))]),
                                   _: 1
@@ -2739,7 +2835,7 @@ return (_ctx, _cache) => {
                                   color: "secondary",
                                   "prepend-icon": "mdi-play-circle-outline"
                                 }, {
-                                  default: _withCtx(() => [...(_cache[30] || (_cache[30] = [
+                                  default: _withCtx(() => [...(_cache[29] || (_cache[29] = [
                                     _createTextVNode("未观看", -1)
                                   ]))]),
                                   _: 1
@@ -2753,23 +2849,23 @@ return (_ctx, _cache) => {
                                   color: "secondary",
                                   "prepend-icon": "mdi-play-circle-outline"
                                 }, {
-                                  default: _withCtx(() => [...(_cache[31] || (_cache[31] = [
+                                  default: _withCtx(() => [...(_cache[30] || (_cache[30] = [
                                     _createTextVNode("部分观看", -1)
                                   ]))]),
                                   _: 1
                                 }))
                               : _createCommentVNode("", true)
                           ]),
-                          _createElementVNode("div", _hoisted_18, [
-                            _cache[32] || (_cache[32] = _createElementVNode("span", { class: "ar-page__copy-label" }, "推荐：", -1)),
-                            _createElementVNode("span", _hoisted_19, _toDisplayString(item.reason || item.summary || '等待 Agent 补充推荐理由'), 1)
-                          ]),
                           _createElementVNode("div", _hoisted_20, [
-                            _cache[33] || (_cache[33] = _createElementVNode("span", { class: "ar-page__copy-label" }, "简介：", -1)),
-                            _createElementVNode("span", _hoisted_21, _toDisplayString(item.summary || '暂无简介'), 1)
+                            _cache[31] || (_cache[31] = _createElementVNode("span", { class: "ar-page__copy-label" }, "推荐：", -1)),
+                            _createElementVNode("span", _hoisted_21, _toDisplayString(item.reason || item.summary || '等待 Agent 补充推荐理由'), 1)
+                          ]),
+                          _createElementVNode("div", _hoisted_22, [
+                            _cache[32] || (_cache[32] = _createElementVNode("span", { class: "ar-page__copy-label" }, "简介：", -1)),
+                            _createElementVNode("span", _hoisted_23, _toDisplayString(item.summary || '暂无简介'), 1)
                           ]),
                           (item.match_tags?.length)
-                            ? (_openBlock(), _createElementBlock("div", _hoisted_22, [
+                            ? (_openBlock(), _createElementBlock("div", _hoisted_24, [
                                 (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(item.match_tags, (tag) => {
                                   return (_openBlock(), _createBlock(_component_VChip, {
                                     key: tag,
@@ -2785,8 +2881,8 @@ return (_ctx, _cache) => {
                               ]))
                             : _createCommentVNode("", true)
                         ]),
-                        _createElementVNode("div", _hoisted_23, [
-                          _createElementVNode("div", _hoisted_24, [
+                        _createElementVNode("div", _hoisted_25, [
+                          _createElementVNode("div", _hoisted_26, [
                             _createVNode(_component_VTooltip, { text: "查看 Agent 分析" }, {
                               activator: _withCtx(({ props: tooltipProps }) => [
                                 _createVNode(_component_VBtn, _mergeProps({ ref_for: true }, tooltipProps, {
@@ -2817,11 +2913,11 @@ return (_ctx, _cache) => {
                             "loading-action": _unref(state).loading.action,
                             "native-subscribe": __props.nativeSubscribe,
                             size: "small",
-                            onLike: _cache[5] || (_cache[5] = candidateId => runAction(() => _unref(state).reactToRecommendation('like', candidateId), '已记录点赞')),
-                            onDislike: _cache[6] || (_cache[6] = candidateId => runAction(() => _unref(state).reactToRecommendation('dislike', candidateId), '已记录点踩')),
-                            onSubscribe: _cache[7] || (_cache[7] = candidateId => runAction(() => _unref(state).subscribe(candidateId), '订阅操作已完成')),
-                            onNativeSubscribeOpened: _cache[8] || (_cache[8] = candidateId => runAction(() => _unref(state).recordNativeDrawerOpened(candidateId), '已打开订阅设置')),
-                            onArchive: _cache[9] || (_cache[9] = candidateId => runAction(() => _unref(state).archive(candidateId), '已忽略推荐'))
+                            onLike: _cache[4] || (_cache[4] = candidateId => runAction(() => _unref(state).reactToRecommendation('like', candidateId), '已记录点赞')),
+                            onDislike: _cache[5] || (_cache[5] = candidateId => runAction(() => _unref(state).reactToRecommendation('dislike', candidateId), '已记录点踩')),
+                            onSubscribe: _cache[6] || (_cache[6] = candidateId => runAction(() => _unref(state).subscribe(candidateId), '订阅操作已完成')),
+                            onNativeSubscribeOpened: _cache[7] || (_cache[7] = candidateId => runAction(() => _unref(state).recordNativeDrawerOpened(candidateId), '已打开订阅设置')),
+                            onArchive: _cache[8] || (_cache[8] = candidateId => runAction(() => _unref(state).archive(candidateId), '已忽略推荐'))
                           }, null, 8, ["item", "loading-action", "native-subscribe"])
                         ])
                       ]))
@@ -2830,13 +2926,13 @@ return (_ctx, _cache) => {
             ], 512), [
               [_vShow, activeTab.value === 'board']
             ]),
-            _withDirectives(_createElementVNode("section", _hoisted_25, [
-              _createElementVNode("div", _hoisted_26, [
-                _cache[34] || (_cache[34] = _createElementVNode("div", null, [
+            _withDirectives(_createElementVNode("section", _hoisted_27, [
+              _createElementVNode("div", _hoisted_28, [
+                _cache[33] || (_cache[33] = _createElementVNode("div", null, [
                   _createElementVNode("div", { class: "ar-page__section-title" }, "用户画像"),
                   _createElementVNode("div", { class: "ar-page__section-desc" }, "用播放样本描述偏好、避雷方向与本轮榜单命中。")
                 ], -1)),
-                _createElementVNode("div", _hoisted_27, [
+                _createElementVNode("div", _hoisted_29, [
                   _createVNode(_component_VChip, {
                     color: questioningStateMeta.value.color,
                     size: "small",
@@ -2880,7 +2976,7 @@ return (_ctx, _cache) => {
                     ]),
                     default: _withCtx(() => [
                       _createVNode(_component_VCardTitle, { class: "text-subtitle-1 font-weight-bold" }, {
-                        default: _withCtx(() => [...(_cache[35] || (_cache[35] = [
+                        default: _withCtx(() => [...(_cache[34] || (_cache[34] = [
                           _createTextVNode("画像摘要", -1)
                         ]))]),
                         _: 1
@@ -2897,17 +2993,17 @@ return (_ctx, _cache) => {
                   _createVNode(_component_VDivider),
                   _createVNode(_component_VCardText, { class: "ar-page__profile-body" }, {
                     default: _withCtx(() => [
-                      _createElementVNode("div", _hoisted_28, [
-                        _createElementVNode("div", _hoisted_29, [
+                      _createElementVNode("div", _hoisted_30, [
+                        _createElementVNode("div", _hoisted_31, [
                           _createVNode(_component_VIcon, {
                             icon: "mdi-text-box-search-outline",
                             size: "18"
                           }),
-                          _cache[36] || (_cache[36] = _createTextVNode("口味摘要", -1))
+                          _cache[35] || (_cache[35] = _createTextVNode("口味摘要", -1))
                         ]),
-                        _createElementVNode("div", _hoisted_30, _toDisplayString(_unref(state).profile.value?.summary || '尚未生成用户画像'), 1)
+                        _createElementVNode("div", _hoisted_32, _toDisplayString(_unref(state).profile.value?.summary || '尚未生成用户画像'), 1)
                       ]),
-                      _createElementVNode("div", _hoisted_31, [
+                      _createElementVNode("div", _hoisted_33, [
                         (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(profileStats.value, (stat) => {
                           return (_openBlock(), _createElementBlock("div", {
                             key: stat.label,
@@ -2928,40 +3024,40 @@ return (_ctx, _cache) => {
                           ]))
                         }), 128))
                       ]),
-                      _createElementVNode("div", _hoisted_32, [
-                        _createElementVNode("div", _hoisted_33, [
+                      _createElementVNode("div", _hoisted_34, [
+                        _createElementVNode("div", _hoisted_35, [
                           _createVNode(_component_VIcon, {
                             icon: "mdi-chart-timeline-variant",
                             size: "18"
                           }),
-                          _cache[37] || (_cache[37] = _createTextVNode("学习健康度", -1))
+                          _cache[36] || (_cache[36] = _createTextVNode("学习健康度", -1))
                         ]),
-                        _createElementVNode("div", _hoisted_34, [
+                        _createElementVNode("div", _hoisted_36, [
                           _createElementVNode("div", null, [
                             _createElementVNode("strong", null, _toDisplayString(_unref(state).learningHealth.value?.short_term_signal_count || 0), 1),
-                            _cache[38] || (_cache[38] = _createElementVNode("small", null, "短期信号", -1))
+                            _cache[37] || (_cache[37] = _createElementVNode("small", null, "短期信号", -1))
                           ]),
                           _createElementVNode("div", null, [
                             _createElementVNode("strong", null, _toDisplayString(_unref(state).learningHealth.value?.confirmed_memory_count || 0), 1),
-                            _cache[39] || (_cache[39] = _createElementVNode("small", null, "确认记忆", -1))
+                            _cache[38] || (_cache[38] = _createElementVNode("small", null, "确认记忆", -1))
                           ]),
                           _createElementVNode("div", null, [
                             _createElementVNode("strong", null, _toDisplayString(_unref(state).learningHealth.value?.pending_count || 0), 1),
-                            _cache[40] || (_cache[40] = _createElementVNode("small", null, "待确认", -1))
+                            _cache[39] || (_cache[39] = _createElementVNode("small", null, "待确认", -1))
                           ]),
                           _createElementVNode("div", null, [
                             _createElementVNode("strong", null, _toDisplayString(_unref(state).learningHealth.value?.processed_count || 0), 1),
-                            _cache[41] || (_cache[41] = _createElementVNode("small", null, "已处理", -1))
+                            _cache[40] || (_cache[40] = _createElementVNode("small", null, "已处理", -1))
                           ]),
                           _createElementVNode("div", null, [
                             _createElementVNode("strong", null, _toDisplayString(_unref(state).learningHealth.value?.exposure_count || 0), 1),
-                            _cache[42] || (_cache[42] = _createElementVNode("small", null, "有效曝光", -1))
+                            _cache[41] || (_cache[41] = _createElementVNode("small", null, "有效曝光", -1))
                           ])
                         ]),
-                        _createElementVNode("div", _hoisted_35, [
+                        _createElementVNode("div", _hoisted_37, [
                           _createElementVNode("span", null, _toDisplayString(healthCoverageText(_unref(state).learningHealth.value)), 1),
                           (_unref(state).learningHealth.value?.last_effective_feedback_at)
-                            ? (_openBlock(), _createElementBlock("span", _hoisted_36, "最近有效反馈 " + _toDisplayString(formatTime(_unref(state).learningHealth.value.last_effective_feedback_at)), 1))
+                            ? (_openBlock(), _createElementBlock("span", _hoisted_38, "最近有效反馈 " + _toDisplayString(formatTime(_unref(state).learningHealth.value.last_effective_feedback_at)), 1))
                             : _createCommentVNode("", true),
                           (_unref(state).learningHealth.value?.attention_required)
                             ? (_openBlock(), _createBlock(_component_VChip, {
@@ -2978,16 +3074,16 @@ return (_ctx, _cache) => {
                             : _createCommentVNode("", true)
                         ])
                       ]),
-                      _createElementVNode("div", _hoisted_37, [
-                        _createElementVNode("div", _hoisted_38, [
-                          _createElementVNode("div", _hoisted_39, [
+                      _createElementVNode("div", _hoisted_39, [
+                        _createElementVNode("div", _hoisted_40, [
+                          _createElementVNode("div", _hoisted_41, [
                             _createVNode(_component_VIcon, {
                               icon: "mdi-heart-outline",
                               size: "18"
                             }),
-                            _cache[43] || (_cache[43] = _createTextVNode("偏好标签", -1))
+                            _cache[42] || (_cache[42] = _createTextVNode("偏好标签", -1))
                           ]),
-                          _createElementVNode("div", _hoisted_40, [
+                          _createElementVNode("div", _hoisted_42, [
                             (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(positiveTags.value, (tag) => {
                               return (_openBlock(), _createBlock(_component_VChip, {
                                 key: tag,
@@ -3004,43 +3100,43 @@ return (_ctx, _cache) => {
                               }, 1032, ["onClick:close"]))
                             }), 128)),
                             (!positiveTags.value.length)
-                              ? (_openBlock(), _createElementBlock("span", _hoisted_41, "暂无偏好标签"))
+                              ? (_openBlock(), _createElementBlock("span", _hoisted_43, "暂无偏好标签"))
                               : _createCommentVNode("", true)
                           ]),
-                          _createElementVNode("div", _hoisted_42, [
+                          _createElementVNode("div", _hoisted_44, [
                             _createVNode(_component_VTextField, {
                               modelValue: tagDrafts.positive,
-                              "onUpdate:modelValue": _cache[10] || (_cache[10] = $event => ((tagDrafts.positive) = $event)),
+                              "onUpdate:modelValue": _cache[9] || (_cache[9] = $event => ((tagDrafts.positive) = $event)),
                               label: "添加偏好标签",
                               density: "compact",
                               variant: "outlined",
                               "hide-details": "",
                               maxlength: "20",
-                              onKeyup: _cache[11] || (_cache[11] = _withKeys($event => (addProfileTag('positive')), ["enter"]))
+                              onKeyup: _cache[10] || (_cache[10] = _withKeys($event => (addProfileTag('positive')), ["enter"]))
                             }, null, 8, ["modelValue"]),
                             _createVNode(_component_VBtn, {
                               color: "primary",
                               variant: "tonal",
                               size: "small",
                               loading: _unref(state).loading.action === 'profile/tags',
-                              onClick: _cache[12] || (_cache[12] = $event => (addProfileTag('positive')))
+                              onClick: _cache[11] || (_cache[11] = $event => (addProfileTag('positive')))
                             }, {
-                              default: _withCtx(() => [...(_cache[44] || (_cache[44] = [
+                              default: _withCtx(() => [...(_cache[43] || (_cache[43] = [
                                 _createTextVNode("添加", -1)
                               ]))]),
                               _: 1
                             }, 8, ["loading"])
                           ])
                         ]),
-                        _createElementVNode("div", _hoisted_43, [
-                          _createElementVNode("div", _hoisted_44, [
+                        _createElementVNode("div", _hoisted_45, [
+                          _createElementVNode("div", _hoisted_46, [
                             _createVNode(_component_VIcon, {
                               icon: "mdi-shield-alert-outline",
                               size: "18"
                             }),
-                            _cache[45] || (_cache[45] = _createTextVNode("避雷标签", -1))
+                            _cache[44] || (_cache[44] = _createTextVNode("避雷标签", -1))
                           ]),
-                          _createElementVNode("div", _hoisted_45, [
+                          _createElementVNode("div", _hoisted_47, [
                             (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(negativeTags.value, (tag) => {
                               return (_openBlock(), _createBlock(_component_VChip, {
                                 key: tag,
@@ -3057,43 +3153,43 @@ return (_ctx, _cache) => {
                               }, 1032, ["onClick:close"]))
                             }), 128)),
                             (!negativeTags.value.length)
-                              ? (_openBlock(), _createElementBlock("span", _hoisted_46, "暂无避雷标签"))
+                              ? (_openBlock(), _createElementBlock("span", _hoisted_48, "暂无避雷标签"))
                               : _createCommentVNode("", true)
                           ]),
-                          _createElementVNode("div", _hoisted_47, [
+                          _createElementVNode("div", _hoisted_49, [
                             _createVNode(_component_VTextField, {
                               modelValue: tagDrafts.negative,
-                              "onUpdate:modelValue": _cache[13] || (_cache[13] = $event => ((tagDrafts.negative) = $event)),
+                              "onUpdate:modelValue": _cache[12] || (_cache[12] = $event => ((tagDrafts.negative) = $event)),
                               label: "添加避雷标签",
                               density: "compact",
                               variant: "outlined",
                               "hide-details": "",
                               maxlength: "20",
-                              onKeyup: _cache[14] || (_cache[14] = _withKeys($event => (addProfileTag('negative')), ["enter"]))
+                              onKeyup: _cache[13] || (_cache[13] = _withKeys($event => (addProfileTag('negative')), ["enter"]))
                             }, null, 8, ["modelValue"]),
                             _createVNode(_component_VBtn, {
                               color: "error",
                               variant: "tonal",
                               size: "small",
                               loading: _unref(state).loading.action === 'profile/tags',
-                              onClick: _cache[15] || (_cache[15] = $event => (addProfileTag('negative')))
+                              onClick: _cache[14] || (_cache[14] = $event => (addProfileTag('negative')))
                             }, {
-                              default: _withCtx(() => [...(_cache[46] || (_cache[46] = [
+                              default: _withCtx(() => [...(_cache[45] || (_cache[45] = [
                                 _createTextVNode("添加", -1)
                               ]))]),
                               _: 1
                             }, 8, ["loading"])
                           ])
                         ]),
-                        _createElementVNode("div", _hoisted_48, [
-                          _createElementVNode("div", _hoisted_49, [
+                        _createElementVNode("div", _hoisted_50, [
+                          _createElementVNode("div", _hoisted_51, [
                             _createVNode(_component_VIcon, {
                               icon: "mdi-target-account",
                               size: "18"
                             }),
-                            _cache[47] || (_cache[47] = _createTextVNode("本轮命中", -1))
+                            _cache[46] || (_cache[46] = _createTextVNode("本轮命中", -1))
                           ]),
-                          _createElementVNode("div", _hoisted_50, [
+                          _createElementVNode("div", _hoisted_52, [
                             (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(boardMatchTags.value, (item) => {
                               return (_openBlock(), _createBlock(_component_VChip, {
                                 key: item.tag,
@@ -3104,26 +3200,26 @@ return (_ctx, _cache) => {
                                 default: _withCtx(() => [
                                   _createTextVNode(_toDisplayString(item.tag), 1),
                                   (item.count > 1)
-                                    ? (_openBlock(), _createElementBlock("span", _hoisted_51, "×" + _toDisplayString(item.count), 1))
+                                    ? (_openBlock(), _createElementBlock("span", _hoisted_53, "×" + _toDisplayString(item.count), 1))
                                     : _createCommentVNode("", true)
                                 ]),
                                 _: 2
                               }, 1024))
                             }), 128)),
                             (!boardMatchTags.value.length)
-                              ? (_openBlock(), _createElementBlock("span", _hoisted_52, "暂无命中标签"))
+                              ? (_openBlock(), _createElementBlock("span", _hoisted_54, "暂无命中标签"))
                               : _createCommentVNode("", true)
                           ])
                         ]),
-                        _createElementVNode("div", _hoisted_53, [
-                          _createElementVNode("div", _hoisted_54, [
+                        _createElementVNode("div", _hoisted_55, [
+                          _createElementVNode("div", _hoisted_56, [
                             _createVNode(_component_VIcon, {
                               icon: "mdi-archive-outline",
                               size: "18"
                             }),
-                            _cache[48] || (_cache[48] = _createTextVNode("归档标签", -1))
+                            _cache[47] || (_cache[47] = _createTextVNode("归档标签", -1))
                           ]),
-                          _createElementVNode("div", _hoisted_55, [
+                          _createElementVNode("div", _hoisted_57, [
                             (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(archivedProfileTags.value, (item) => {
                               return (_openBlock(), _createElementBlock("div", {
                                 key: `${item.kind}:${item.tag}`,
@@ -3155,7 +3251,7 @@ return (_ctx, _cache) => {
                               ]))
                             }), 128)),
                             (!archivedProfileTags.value.length)
-                              ? (_openBlock(), _createElementBlock("span", _hoisted_56, "暂无归档标签"))
+                              ? (_openBlock(), _createElementBlock("span", _hoisted_58, "暂无归档标签"))
                               : _createCommentVNode("", true)
                           ])
                         ])
@@ -3169,9 +3265,9 @@ return (_ctx, _cache) => {
             ], 512), [
               [_vShow, activeTab.value === 'profile']
             ]),
-            _withDirectives(_createElementVNode("section", _hoisted_57, [
-              _createElementVNode("div", _hoisted_58, [
-                _cache[49] || (_cache[49] = _createElementVNode("div", null, [
+            _withDirectives(_createElementVNode("section", _hoisted_59, [
+              _createElementVNode("div", _hoisted_60, [
+                _cache[48] || (_cache[48] = _createElementVNode("div", null, [
                   _createElementVNode("div", { class: "ar-page__section-title" }, "忽略归档"),
                   _createElementVNode("div", { class: "ar-page__section-desc" }, "保留被忽略条目的原排名，可随时恢复推荐。")
                 ], -1)),
@@ -3192,7 +3288,7 @@ return (_ctx, _cache) => {
                     title: "暂无忽略记录",
                     text: "榜单中点击忽略后，条目会出现在这里。"
                   }))
-                : (_openBlock(), _createElementBlock("div", _hoisted_59, [
+                : (_openBlock(), _createElementBlock("div", _hoisted_61, [
                     (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(archiveEntries.value, (entry) => {
                       return (_openBlock(), _createBlock(_component_VCard, {
                         key: entry.candidate_id,
@@ -3202,7 +3298,7 @@ return (_ctx, _cache) => {
                         default: _withCtx(() => [
                           _createVNode(_component_VCardItem, null, {
                             prepend: _withCtx(() => [
-                              _createElementVNode("div", _hoisted_60, "#" + _toDisplayString(entry.original_rank), 1)
+                              _createElementVNode("div", _hoisted_62, "#" + _toDisplayString(entry.original_rank), 1)
                             ]),
                             append: _withCtx(() => [
                               _createVNode(_component_VBtn, {
@@ -3213,7 +3309,7 @@ return (_ctx, _cache) => {
                                 "prepend-icon": "mdi-backup-restore",
                                 onClick: $event => (runAction(() => _unref(state).restore(entry.candidate_id), '推荐已恢复'))
                               }, {
-                                default: _withCtx(() => [...(_cache[50] || (_cache[50] = [
+                                default: _withCtx(() => [...(_cache[49] || (_cache[49] = [
                                   _createTextVNode("恢复", -1)
                                 ]))]),
                                 _: 1
@@ -3262,9 +3358,9 @@ return (_ctx, _cache) => {
             ], 512), [
               [_vShow, activeTab.value === 'archive']
             ]),
-            _withDirectives(_createElementVNode("section", _hoisted_61, [
-              _createElementVNode("div", _hoisted_62, [
-                _cache[51] || (_cache[51] = _createElementVNode("div", null, [
+            _withDirectives(_createElementVNode("section", _hoisted_63, [
+              _createElementVNode("div", _hoisted_64, [
+                _cache[50] || (_cache[50] = _createElementVNode("div", null, [
                   _createElementVNode("div", { class: "ar-page__section-title" }, "运行历史"),
                   _createElementVNode("div", { class: "ar-page__section-desc" }, "按结果、耗时、阶段和候选统计查看每次运行。")
                 ], -1)),
@@ -3286,14 +3382,14 @@ return (_ctx, _cache) => {
                     text: "榜单生成后，这里会记录每次执行结果。"
                   }))
                 : (_openBlock(), _createElementBlock(_Fragment, { key: 1 }, [
-                    _createElementVNode("div", _hoisted_63, [
+                    _createElementVNode("div", _hoisted_65, [
                       (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_unref(state).history.value, (run) => {
                         return (_openBlock(), _createElementBlock("article", {
                           key: historyKey(run),
                           class: "ar-page__history-item"
                         }, [
-                          _createElementVNode("div", _hoisted_64, [
-                            _createElementVNode("div", _hoisted_65, [
+                          _createElementVNode("div", _hoisted_66, [
+                            _createElementVNode("div", _hoisted_67, [
                               _createVNode(_component_VIcon, {
                                 icon: "mdi-clock-outline",
                                 size: "17",
@@ -3301,7 +3397,7 @@ return (_ctx, _cache) => {
                               }),
                               _createElementVNode("strong", null, _toDisplayString(formatTime(run.finished_at || run.started_at)), 1),
                               (run.metrics?.elapsed_ms)
-                                ? (_openBlock(), _createElementBlock("span", _hoisted_66, "耗时 " + _toDisplayString(formatDuration(run.metrics.elapsed_ms)), 1))
+                                ? (_openBlock(), _createElementBlock("span", _hoisted_68, "耗时 " + _toDisplayString(formatDuration(run.metrics.elapsed_ms)), 1))
                                 : _createCommentVNode("", true)
                             ]),
                             _createVNode(_component_VChip, {
@@ -3315,30 +3411,30 @@ return (_ctx, _cache) => {
                               _: 2
                             }, 1032, ["color"])
                           ]),
-                          _createElementVNode("div", _hoisted_67, [
-                            _cache[52] || (_cache[52] = _createElementVNode("span", { class: "ar-page__history-message-label" }, "结果：", -1)),
+                          _createElementVNode("div", _hoisted_69, [
+                            _cache[51] || (_cache[51] = _createElementVNode("span", { class: "ar-page__history-message-label" }, "结果：", -1)),
                             _createTextVNode(_toDisplayString(translateHistoryError(run.message || '本轮运行已记录')), 1)
                           ]),
-                          _createElementVNode("div", _hoisted_68, [
+                          _createElementVNode("div", _hoisted_70, [
                             _createElementVNode("div", null, [
                               _createElementVNode("strong", null, _toDisplayString(run.metrics?.candidate_count ?? 0), 1),
-                              _cache[53] || (_cache[53] = _createElementVNode("span", null, "候选条目", -1))
+                              _cache[52] || (_cache[52] = _createElementVNode("span", null, "候选条目", -1))
                             ]),
                             _createElementVNode("div", null, [
                               _createElementVNode("strong", null, _toDisplayString(run.metrics?.final_count ?? 0), 1),
-                              _cache[54] || (_cache[54] = _createElementVNode("span", null, "安全推荐", -1))
+                              _cache[53] || (_cache[53] = _createElementVNode("span", null, "安全推荐", -1))
                             ]),
                             _createElementVNode("div", null, [
-                              _createElementVNode("strong", _hoisted_69, _toDisplayString(historyModelText(run)), 1),
-                              _cache[55] || (_cache[55] = _createElementVNode("span", null, "供应商 / 模型", -1))
+                              _createElementVNode("strong", _hoisted_71, _toDisplayString(historyModelText(run)), 1),
+                              _cache[54] || (_cache[54] = _createElementVNode("span", null, "供应商 / 模型", -1))
                             ]),
                             _createElementVNode("div", null, [
                               _createElementVNode("strong", null, _toDisplayString(run.metrics?.subscription_success_count ?? 0), 1),
-                              _cache[56] || (_cache[56] = _createElementVNode("span", null, "自动订阅", -1))
+                              _cache[55] || (_cache[55] = _createElementVNode("span", null, "自动订阅", -1))
                             ])
                           ]),
                           (historyStages(run).length)
-                            ? (_openBlock(), _createElementBlock("div", _hoisted_70, [
+                            ? (_openBlock(), _createElementBlock("div", _hoisted_72, [
                                 (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(historyStages(run), (stage) => {
                                   return (_openBlock(), _createElementBlock("div", {
                                     key: stage.key,
@@ -3366,7 +3462,7 @@ return (_ctx, _cache) => {
                             }, null, 8, ["icon"]),
                             _createElementVNode("span", null, _toDisplayString(historyErrorText(run)), 1)
                           ], 2),
-                          _createElementVNode("div", _hoisted_71, [
+                          _createElementVNode("div", _hoisted_73, [
                             _createElementVNode("span", null, "来源：" + _toDisplayString(historySourceText(run)), 1),
                             _createVNode(_component_VBtn, {
                               size: "x-small",
@@ -3381,35 +3477,35 @@ return (_ctx, _cache) => {
                             }, 1032, ["append-icon", "onClick"])
                           ]),
                           (isHistoryExpanded(run))
-                            ? (_openBlock(), _createElementBlock("div", _hoisted_72, [
+                            ? (_openBlock(), _createElementBlock("div", _hoisted_74, [
                                 _createElementVNode("div", null, [
-                                  _cache[57] || (_cache[57] = _createElementVNode("span", null, "运行编号", -1)),
+                                  _cache[56] || (_cache[56] = _createElementVNode("span", null, "运行编号", -1)),
                                   _createElementVNode("code", null, _toDisplayString(run.run_id || '—'), 1)
                                 ]),
                                 _createElementVNode("div", null, [
-                                  _cache[58] || (_cache[58] = _createElementVNode("span", null, "模型调用", -1)),
+                                  _cache[57] || (_cache[57] = _createElementVNode("span", null, "模型调用", -1)),
                                   _createElementVNode("span", null, _toDisplayString(run.metrics?.model_call_count ?? run.metrics?.agent_calls ?? 0) + " 次；画像任务 " + _toDisplayString(run.metrics?.profile_agent_calls ?? 0) + " 次；排序任务 " + _toDisplayString(run.metrics?.ranking_agent_calls ?? 0) + " 次", 1)
                                 ]),
                                 (historyAgentCalls(run).length)
-                                  ? (_openBlock(), _createElementBlock("div", _hoisted_73, [
-                                      _cache[59] || (_cache[59] = _createElementVNode("span", null, "调用明细", -1)),
-                                      _createElementVNode("div", _hoisted_74, [
+                                  ? (_openBlock(), _createElementBlock("div", _hoisted_75, [
+                                      _cache[58] || (_cache[58] = _createElementVNode("span", null, "调用明细", -1)),
+                                      _createElementVNode("div", _hoisted_76, [
                                         (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(historyAgentCalls(run), (call) => {
                                           return (_openBlock(), _createElementBlock("div", {
                                             key: call.key,
                                             class: _normalizeClass(["ar-page__history-agent-call", { 'ar-page__history-agent-call--failed': call.failed }])
                                           }, [
-                                            _createElementVNode("div", _hoisted_75, [
+                                            _createElementVNode("div", _hoisted_77, [
                                               _createElementVNode("strong", null, _toDisplayString(call.stage) + " · 第 " + _toDisplayString(call.attempt) + " 次", 1),
                                               _createElementVNode("span", null, _toDisplayString(call.status), 1)
                                             ]),
                                             _createElementVNode("div", null, _toDisplayString(call.provider) + " · " + _toDisplayString(call.model), 1),
                                             _createElementVNode("small", null, _toDisplayString(call.source) + " · " + _toDisplayString(call.duration) + " · 模型调用 " + _toDisplayString(call.modelCalls) + " 次", 1),
                                             (call.failureClass || call.repairKind || call.repairRecovered)
-                                              ? (_openBlock(), _createElementBlock("small", _hoisted_76, _toDisplayString(call.failureClass ? `原因：${call.failureClass}` : '') + _toDisplayString(call.repairKind ? `；${call.repairKind}` : '') + _toDisplayString(call.repairRecovered ? '；已恢复' : ''), 1))
+                                              ? (_openBlock(), _createElementBlock("small", _hoisted_78, _toDisplayString(call.failureClass ? `原因：${call.failureClass}` : '') + _toDisplayString(call.repairKind ? `；${call.repairKind}` : '') + _toDisplayString(call.repairRecovered ? '；已恢复' : ''), 1))
                                               : _createCommentVNode("", true),
                                             (call.failure)
-                                              ? (_openBlock(), _createElementBlock("small", _hoisted_77, _toDisplayString(call.failure), 1))
+                                              ? (_openBlock(), _createElementBlock("small", _hoisted_79, _toDisplayString(call.failure), 1))
                                               : _createCommentVNode("", true)
                                           ], 2))
                                         }), 128))
@@ -3417,59 +3513,59 @@ return (_ctx, _cache) => {
                                     ]))
                                   : _createCommentVNode("", true),
                                 _createElementVNode("div", null, [
-                                  _cache[60] || (_cache[60] = _createElementVNode("span", null, "画像缓存", -1)),
+                                  _cache[59] || (_cache[59] = _createElementVNode("span", null, "画像缓存", -1)),
                                   _createElementVNode("span", null, _toDisplayString(historyProfileCacheText(run)), 1)
                                 ]),
                                 _createElementVNode("div", null, [
-                                  _cache[61] || (_cache[61] = _createElementVNode("span", null, "排序策略", -1)),
+                                  _cache[60] || (_cache[60] = _createElementVNode("span", null, "排序策略", -1)),
                                   _createElementVNode("code", null, _toDisplayString(historyPolicyText(run)), 1)
                                 ]),
                                 _createElementVNode("div", null, [
-                                  _cache[62] || (_cache[62] = _createElementVNode("span", null, "播放快照", -1)),
+                                  _cache[61] || (_cache[61] = _createElementVNode("span", null, "播放快照", -1)),
                                   _createElementVNode("span", null, _toDisplayString(run.metrics?.playback_count ?? 0) + " 条，" + _toDisplayString(historyPlaybackStatus(run.metrics?.playback_status)), 1)
                                 ]),
                                 _createElementVNode("div", null, [
-                                  _cache[63] || (_cache[63] = _createElementVNode("span", null, "候选耗时", -1)),
+                                  _cache[62] || (_cache[62] = _createElementVNode("span", null, "候选耗时", -1)),
                                   _createElementVNode("span", null, _toDisplayString(historyCandidateTimingText(run)), 1)
                                 ]),
                                 _createElementVNode("div", null, [
-                                  _cache[64] || (_cache[64] = _createElementVNode("span", null, "候选处理", -1)),
+                                  _cache[63] || (_cache[63] = _createElementVNode("span", null, "候选处理", -1)),
                                   _createElementVNode("span", null, _toDisplayString(historyCandidateProcessingText(run)), 1)
                                 ]),
                                 _createElementVNode("div", null, [
-                                  _cache[65] || (_cache[65] = _createElementVNode("span", null, "初赛批次", -1)),
+                                  _cache[64] || (_cache[64] = _createElementVNode("span", null, "初赛批次", -1)),
                                   _createElementVNode("span", null, _toDisplayString(historyTournamentText(run)), 1)
                                 ]),
                                 _createElementVNode("div", null, [
-                                  _cache[66] || (_cache[66] = _createElementVNode("span", null, "阶段耗时", -1)),
+                                  _cache[65] || (_cache[65] = _createElementVNode("span", null, "阶段耗时", -1)),
                                   _createElementVNode("span", null, _toDisplayString(historyTournamentTimingText(run)), 1)
                                 ]),
                                 _createElementVNode("div", null, [
-                                  _cache[67] || (_cache[67] = _createElementVNode("span", null, "修正次数", -1)),
+                                  _cache[66] || (_cache[66] = _createElementVNode("span", null, "修正次数", -1)),
                                   _createElementVNode("span", null, _toDisplayString(historyRepairText(run)), 1)
                                 ]),
                                 _createElementVNode("div", null, [
-                                  _cache[68] || (_cache[68] = _createElementVNode("span", null, "Agent结果", -1)),
+                                  _cache[67] || (_cache[67] = _createElementVNode("span", null, "Agent结果", -1)),
                                   _createElementVNode("span", null, _toDisplayString(historyAgentOutcomeText(run)), 1)
                                 ]),
                                 _createElementVNode("div", null, [
-                                  _cache[69] || (_cache[69] = _createElementVNode("span", null, "降级来源", -1)),
+                                  _cache[68] || (_cache[68] = _createElementVNode("span", null, "降级来源", -1)),
                                   _createElementVNode("span", null, _toDisplayString(historyDegradeSourceText(run)), 1)
                                 ]),
                                 _createElementVNode("div", null, [
-                                  _cache[70] || (_cache[70] = _createElementVNode("span", null, "排序校验", -1)),
+                                  _cache[69] || (_cache[69] = _createElementVNode("span", null, "排序校验", -1)),
                                   _createElementVNode("span", null, _toDisplayString(historyRankingText(run)), 1)
                                 ]),
                                 _createElementVNode("div", null, [
-                                  _cache[71] || (_cache[71] = _createElementVNode("span", null, "校验丢弃", -1)),
+                                  _cache[70] || (_cache[70] = _createElementVNode("span", null, "校验丢弃", -1)),
                                   _createElementVNode("span", null, _toDisplayString(historyValidationDropText(run)), 1)
                                 ]),
                                 _createElementVNode("div", null, [
-                                  _cache[72] || (_cache[72] = _createElementVNode("span", null, "选择来源", -1)),
+                                  _cache[71] || (_cache[71] = _createElementVNode("span", null, "选择来源", -1)),
                                   _createElementVNode("span", null, _toDisplayString(historySelectionSourceText(run)), 1)
                                 ]),
                                 _createElementVNode("div", null, [
-                                  _cache[73] || (_cache[73] = _createElementVNode("span", null, "候选排除", -1)),
+                                  _cache[72] || (_cache[72] = _createElementVNode("span", null, "候选排除", -1)),
                                   _createElementVNode("span", null, _toDisplayString(historyExclusionText(run)), 1)
                                 ])
                               ]))
@@ -3480,7 +3576,7 @@ return (_ctx, _cache) => {
                     _createVNode(_component_VPagination, {
                       modelValue: historyPage.value,
                       "onUpdate:modelValue": [
-                        _cache[16] || (_cache[16] = $event => ((historyPage).value = $event)),
+                        _cache[15] || (_cache[15] = $event => ((historyPage).value = $event)),
                         changeHistoryPage
                       ],
                       length: historyPages.value,
@@ -3493,9 +3589,9 @@ return (_ctx, _cache) => {
             ], 512), [
               [_vShow, activeTab.value === 'history']
             ]),
-            _withDirectives(_createElementVNode("section", _hoisted_78, [
-              _createElementVNode("div", _hoisted_79, [
-                _cache[74] || (_cache[74] = _createElementVNode("div", null, [
+            _withDirectives(_createElementVNode("section", _hoisted_80, [
+              _createElementVNode("div", _hoisted_81, [
+                _cache[73] || (_cache[73] = _createElementVNode("div", null, [
                   _createElementVNode("div", { class: "ar-page__section-title" }, "历史榜单"),
                   _createElementVNode("div", { class: "ar-page__section-desc" }, "只读查看每一轮生成时的完整前5名，保留当时的理由与评分。")
                 ], -1)),
@@ -3530,14 +3626,14 @@ return (_ctx, _cache) => {
                     text: "榜单生成后，这里会保存每一轮的完整内容。"
                   }))
                 : (_openBlock(), _createElementBlock(_Fragment, { key: 2 }, [
-                    _createElementVNode("div", _hoisted_80, [
+                    _createElementVNode("div", _hoisted_82, [
                       (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_unref(state).boardHistory.value, (entry) => {
                         return (_openBlock(), _createElementBlock("article", {
                           key: boardHistoryKey(entry),
                           class: "ar-page__board-history-item"
                         }, [
-                          _createElementVNode("div", _hoisted_81, [
-                            _createElementVNode("div", _hoisted_82, [
+                          _createElementVNode("div", _hoisted_83, [
+                            _createElementVNode("div", _hoisted_84, [
                               _createVNode(_component_VIcon, {
                                 icon: "mdi-clock-outline",
                                 size: "17",
@@ -3559,10 +3655,10 @@ return (_ctx, _cache) => {
                               _: 2
                             }, 1032, ["color"])
                           ]),
-                          _createElementVNode("div", _hoisted_83, [
+                          _createElementVNode("div", _hoisted_85, [
                             _createElementVNode("span", null, _toDisplayString(boardHistoryBoard(entry).recommendations?.length || 0) + " 条推荐", 1),
                             (boardHistoryBoard(entry).message)
-                              ? (_openBlock(), _createElementBlock("span", _hoisted_84, _toDisplayString(boardHistoryBoard(entry).message), 1))
+                              ? (_openBlock(), _createElementBlock("span", _hoisted_86, _toDisplayString(boardHistoryBoard(entry).message), 1))
                               : _createCommentVNode("", true),
                             _createVNode(_component_VBtn, {
                               size: "x-small",
@@ -3576,16 +3672,16 @@ return (_ctx, _cache) => {
                               _: 2
                             }, 1032, ["append-icon", "onClick"])
                           ]),
-                          _createElementVNode("div", _hoisted_85, [
+                          _createElementVNode("div", _hoisted_87, [
                             _createElementVNode("span", null, "触发：" + _toDisplayString(historyTriggerText(entry)), 1),
                             _createElementVNode("span", null, "重合率 " + _toDisplayString(Math.round(Number(entry.previous_overlap_rate || 0) * 100)) + "%", 1),
                             _createElementVNode("span", null, "近五轮均值 " + _toDisplayString(Math.round(Number(entry.recent_average_overlap_rate || 0) * 100)) + "%", 1),
                             (entry.exposed)
-                              ? (_openBlock(), _createElementBlock("span", _hoisted_86, "已曝光 " + _toDisplayString(entry.exposure_count || 0) + " 次" + _toDisplayString(entry.interacted ? ' · 有操作' : ' · 无操作'), 1))
-                              : (_openBlock(), _createElementBlock("span", _hoisted_87, "未确认曝光"))
+                              ? (_openBlock(), _createElementBlock("span", _hoisted_88, "已曝光 " + _toDisplayString(entry.exposure_count || 0) + " 次" + _toDisplayString(entry.interacted ? ' · 有操作' : ' · 无操作'), 1))
+                              : (_openBlock(), _createElementBlock("span", _hoisted_89, "未确认曝光"))
                           ]),
                           (isBoardHistoryExpanded(entry))
-                            ? (_openBlock(), _createElementBlock("div", _hoisted_88, [
+                            ? (_openBlock(), _createElementBlock("div", _hoisted_90, [
                                 (_openBlock(true), _createElementBlock(_Fragment, null, _renderList((boardHistoryBoard(entry).recommendations || []).slice(0, 5), (item) => {
                                   return (_openBlock(), _createElementBlock("div", {
                                     key: `${boardHistoryKey(entry)}:${item.candidate_id}`,
@@ -3594,7 +3690,7 @@ return (_ctx, _cache) => {
                                     _createElementVNode("div", {
                                       class: _normalizeClass(["ar-page__rank", { 'ar-page__rank--top': item.rank <= 3 }])
                                     }, _toDisplayString(item.rank), 3),
-                                    _createElementVNode("div", _hoisted_89, [
+                                    _createElementVNode("div", _hoisted_91, [
                                       (item.poster_path)
                                         ? (_openBlock(), _createBlock(_component_VImg, {
                                             key: 0,
@@ -3603,7 +3699,7 @@ return (_ctx, _cache) => {
                                             cover: ""
                                           }, {
                                             error: _withCtx(() => [
-                                              _createElementVNode("div", _hoisted_90, [
+                                              _createElementVNode("div", _hoisted_92, [
                                                 _createVNode(_component_VIcon, {
                                                   icon: "mdi-image-off-outline",
                                                   size: "22"
@@ -3618,9 +3714,9 @@ return (_ctx, _cache) => {
                                             size: "22"
                                           }))
                                     ]),
-                                    _createElementVNode("div", _hoisted_91, [
-                                      _createElementVNode("div", _hoisted_92, [
-                                        _createElementVNode("div", _hoisted_93, _toDisplayString(item.title || '未命名作品'), 1),
+                                    _createElementVNode("div", _hoisted_93, [
+                                      _createElementVNode("div", _hoisted_94, [
+                                        _createElementVNode("div", _hoisted_95, _toDisplayString(item.title || '未命名作品'), 1),
                                         _createVNode(_component_VChip, {
                                           size: "x-small",
                                           variant: "tonal"
@@ -3637,7 +3733,7 @@ return (_ctx, _cache) => {
                                               color: "success",
                                               variant: "tonal"
                                             }, {
-                                              default: _withCtx(() => [...(_cache[75] || (_cache[75] = [
+                                              default: _withCtx(() => [...(_cache[74] || (_cache[74] = [
                                                 _createTextVNode("本轮新入榜", -1)
                                               ]))]),
                                               _: 1
@@ -3647,7 +3743,7 @@ return (_ctx, _cache) => {
                                               size: "x-small",
                                               variant: "outlined"
                                             }, {
-                                              default: _withCtx(() => [...(_cache[76] || (_cache[76] = [
+                                              default: _withCtx(() => [...(_cache[75] || (_cache[75] = [
                                                 _createTextVNode("历史再推荐", -1)
                                               ]))]),
                                               _: 1
@@ -3659,22 +3755,22 @@ return (_ctx, _cache) => {
                                               color: "info",
                                               variant: "tonal"
                                             }, {
-                                              default: _withCtx(() => [...(_cache[77] || (_cache[77] = [
+                                              default: _withCtx(() => [...(_cache[76] || (_cache[76] = [
                                                 _createTextVNode("回归推荐", -1)
                                               ]))]),
                                               _: 1
                                             }))
                                           : _createCommentVNode("", true)
                                       ]),
-                                      _createElementVNode("div", _hoisted_94, [
+                                      _createElementVNode("div", _hoisted_96, [
                                         _createElementVNode("span", null, _toDisplayString(item.year || '年份未知'), 1)
                                       ]),
-                                      _createElementVNode("div", _hoisted_95, [
-                                        _cache[78] || (_cache[78] = _createElementVNode("span", { class: "ar-page__copy-label" }, "推荐：", -1)),
-                                        _createElementVNode("span", _hoisted_96, _toDisplayString(item.reason || item.summary || '暂无推荐理由'), 1)
-                                      ]),
                                       _createElementVNode("div", _hoisted_97, [
-                                        _createElementVNode("span", _hoisted_98, _toDisplayString(fitScoreText(item)), 1)
+                                        _cache[77] || (_cache[77] = _createElementVNode("span", { class: "ar-page__copy-label" }, "推荐：", -1)),
+                                        _createElementVNode("span", _hoisted_98, _toDisplayString(item.reason || item.summary || '暂无推荐理由'), 1)
+                                      ]),
+                                      _createElementVNode("div", _hoisted_99, [
+                                        _createElementVNode("span", _hoisted_100, _toDisplayString(fitScoreText(item)), 1)
                                       ])
                                     ])
                                   ]))
@@ -3687,7 +3783,7 @@ return (_ctx, _cache) => {
                     _createVNode(_component_VPagination, {
                       modelValue: boardHistoryPage.value,
                       "onUpdate:modelValue": [
-                        _cache[17] || (_cache[17] = $event => ((boardHistoryPage).value = $event)),
+                        _cache[16] || (_cache[16] = $event => ((boardHistoryPage).value = $event)),
                         changeBoardHistoryPage
                       ],
                       length: boardHistoryPages.value,
@@ -3704,34 +3800,34 @@ return (_ctx, _cache) => {
     ]),
     _createVNode(AgentAnalysisDialog, {
       modelValue: analysisDialog.value,
-      "onUpdate:modelValue": _cache[18] || (_cache[18] = $event => ((analysisDialog).value = $event)),
+      "onUpdate:modelValue": _cache[17] || (_cache[17] = $event => ((analysisDialog).value = $event)),
       state: _unref(state),
       item: selectedAnalysisItem.value,
       onComment: openAnalysisComment
     }, null, 8, ["modelValue", "state", "item"]),
     _createVNode(FeedbackCommentDialog, {
       modelValue: commentDialog.value,
-      "onUpdate:modelValue": _cache[19] || (_cache[19] = $event => ((commentDialog).value = $event)),
+      "onUpdate:modelValue": _cache[18] || (_cache[18] = $event => ((commentDialog).value = $event)),
       state: _unref(state),
       item: selectedAnalysisItem.value,
       judgment: selectedJudgment.value,
-      onSubmitted: _cache[20] || (_cache[20] = $event => (showFeedbackResult('评论已记录，Agent 将异步重新理解')))
+      onSubmitted: _cache[19] || (_cache[19] = $event => (showFeedbackResult('评论已记录，Agent 将异步重新理解')))
     }, null, 8, ["modelValue", "state", "item", "judgment"]),
     _createVNode(CriticChatDialog, {
       modelValue: criticDialog.value,
-      "onUpdate:modelValue": _cache[21] || (_cache[21] = $event => ((criticDialog).value = $event)),
+      "onUpdate:modelValue": _cache[20] || (_cache[20] = $event => ((criticDialog).value = $event)),
       state: _unref(state),
       onPendingChange: _unref(state).loadPendingCenter
     }, null, 8, ["modelValue", "state", "onPendingChange"]),
     _createVNode(PendingConfirmations, {
       modelValue: pendingDialog.value,
-      "onUpdate:modelValue": _cache[22] || (_cache[22] = $event => ((pendingDialog).value = $event)),
+      "onUpdate:modelValue": _cache[21] || (_cache[21] = $event => ((pendingDialog).value = $event)),
       state: _unref(state),
-      onChanged: _cache[23] || (_cache[23] = $event => (showFeedbackResult('待处理项目已更新')))
+      onChanged: _cache[22] || (_cache[22] = $event => (showFeedbackResult('待处理项目已更新')))
     }, null, 8, ["modelValue", "state"]),
     _createVNode(_component_VSnackbar, {
       modelValue: snackbar.value.show,
-      "onUpdate:modelValue": _cache[24] || (_cache[24] = $event => ((snackbar.value.show) = $event)),
+      "onUpdate:modelValue": _cache[23] || (_cache[23] = $event => ((snackbar.value.show) = $event)),
       color: snackbar.value.color
     }, {
       default: _withCtx(() => [
@@ -3744,7 +3840,7 @@ return (_ctx, _cache) => {
 }
 
 };
-const Component = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-6c82867a"]]);
+const Component = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-5930bf55"]]);
 
 const _sfc_main = createHostEntry(Component, { closeContainer: true });
 

@@ -40,13 +40,13 @@ test('真实网络错误继续保留错误及重试入口', async () => {
   } finally {scope.stop()}
 })
 
-test('页面刷新按钮收到取消时不显示成功或错误提示', async () => {
+test('生成榜单收到取消时不显示成功或错误提示', async () => {
   const source=readFileSync(new URL('src/components/Page.vue',frontend),'utf8')
   const handler=source.slice(source.indexOf('async function handleRefresh()'),source.indexOf('async function runAction('))
   const snackbar=vue.ref({show:false}),cancelled=Object.assign(new Error('cancelled'),{name:'AbortError'})
   let polling=0
-  const handle=new Function('state','snackbar','scheduleRunProgressPoll','isApiRequestCancellation',handler+';return handleRefresh')(
-    {refresh:async()=>{throw cancelled}},snackbar,()=>polling++,isApiRequestCancellation)
+  const handle=new Function('state','snackbar','scheduleRunProgressPoll','isApiRequestCancellation','let pageUnmounted = false;'+handler+';return handleRefresh')(
+    {isRunning:vue.ref(false),loading:{action:''},selectedProfileId:vue.ref('test-profile'),refresh:async()=>{throw cancelled}},snackbar,()=>polling++,isApiRequestCancellation)
   await handle()
   assert.equal(snackbar.value.show,false)
   assert.equal(polling,0)
