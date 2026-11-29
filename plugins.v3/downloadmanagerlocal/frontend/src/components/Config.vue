@@ -6,6 +6,7 @@ import SyncDeletePane from './SyncDeletePane.vue'
 import AutoDeletePane from './AutoDeletePane.vue'
 
 const props = defineProps({
+  hostSdk: { type: Object, default: null },
   api: { type: [Object, Function], default: null },
   initialConfig: { type: Object, default: () => ({}) },
   pluginId: { type: String, default: 'DownloadManagerLocal' },
@@ -1319,6 +1320,15 @@ async function loadPermissions(refresh = false) {
 }
 watch(() => [props.api, props.pluginId], loadPermissions, { immediate: true, flush: 'sync' })
 onBeforeUnmount(() => permissionController?.abort())
+function handleBack() {
+  if (reviewPane.value?.handleBack?.() === true || autoDeletePane.value?.handleBack?.() === true) return true
+  if (saving.value || cleanupExecuting.value || completionExecuting.value || uploadActionRunning.value) return false
+  for (const dialog of [uploadRestoreDialog, completionDialog, cleanupDialog, reviewDialog]) {
+    if (dialog.value) { dialog.value = false; return true }
+  }
+  return false
+}
+defineExpose({ handleBack })
 </script>
 <template>
   <div class="dm-config">
@@ -1824,7 +1834,7 @@ onBeforeUnmount(() => permissionController?.abort())
                   <VCronField v-model="form.iyuu_cron" label="执行周期" density="compact" variant="outlined" hide-details />
                 </VCol>
               </VRow>
-              <div class="dm-section-title mt-4">辅助铺种</div>
+              <div class="dm-section-title mt-4">辅助铺种（选填）</div>
               <VRow class="mt-2 dm-form-grid dm-form-grid--one">
                 <VCol cols="12" class="dm-form-field">
                   <VBtn size="small" variant="tonal" :disabled="!canManage" :aria-expanded="editingPiecesCredentials && canManage"
@@ -1836,11 +1846,13 @@ onBeforeUnmount(() => permissionController?.abort())
                 </VCol>
               </VRow>
               <VAlert type="info" variant="tonal" density="compact" class="mt-3">
-                <div>1. 先启用 IYUU 铺种、填写 IYUU Token，并在「条件筛选」选择辅种下载器。</div>
-                <div>2. 每行一站，格式：站名:/查询路径,Passkey。站点须在 MoviePilot「站点管理」中启用，名称一致且唯一。</div>
-                <div>3. 域名取自站点管理，路径由你填写，不内置、不自动探测。只填本站路径，不填完整网址，不把 Passkey 放进路径。</div>
-                <div>4. 请求间隔可省略，默认 1 秒；要间隔 3 秒，在凭据后加 ,3。使用 fxo_ 开放令牌时需有 crossseed 查询和下载权限。</div>
-                <div>5. 保存后随 IYUU 任务补查未命中的已配置站点；需要立即执行时，勾选「立即运行一次」并保存。此项留空则仅使用 IYUU。</div>
+                <div>留空时仅使用 IYUU；填写后，只补查已配置且 IYUU 未匹配到资源的站点。</div>
+                <ol class="pl-5 mt-2">
+                  <li>启用「IYUU 铺种」，填好 IYUU Token，并在「条件筛选」中选择辅种下载器。</li>
+                  <li>点击「编辑接口与凭据」，每行填写一个站点，使用英文冒号和逗号。示例：<code>青蛙:/api/pieces-hash,你的Passkey</code>。</li>
+                  <li><strong>站名</strong>照抄 MoviePilot「站点管理」中的名称，确保站点已启用且没有重名。<strong>查询路径</strong>按该站的辅种接口说明填写，只取以 <code>/</code> 开头的路径，不含域名。<strong>Passkey</strong> 填在逗号后；若使用 <code>fxo_</code> 开头的开放令牌，就用令牌替换 Passkey，并确保它具备 <code>crossseed</code> 查询和下载权限。</li>
+                  <li>请求间隔默认 1 秒，无需填写。要改成 3 秒，在该行末尾加 <code>,3</code>。保存后随 IYUU 任务运行；想马上运行，勾选「立即运行一次」再保存。</li>
+                </ol>
               </VAlert>
             </div>
 
