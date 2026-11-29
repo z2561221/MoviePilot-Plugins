@@ -1,6 +1,6 @@
 <script setup>
 import { isApiRequestCancellation } from './api'
-import { computed, inject, ref } from 'vue'
+import { computed, inject, ref, onBeforeUnmount, watch } from 'vue'
 
 const props = defineProps({
   item: { type: Object, required: true },
@@ -11,6 +11,9 @@ const props = defineProps({
 const emit = defineEmits(['subscribe', 'archive', 'like', 'dislike', 'native-subscribe-opened'])
 
 const injectedNativeSubscribe = inject('moviepilot:nativeSubscribe', null)
+let active = true
+let requestGeneration = 0
+onBeforeUnmount(() => { active = false; requestGeneration += 1 })
 const nativeSubscribePending = ref(false)
 const nativeSubscribeError = ref('')
 
@@ -130,24 +133,33 @@ async function handleSubscribe() {
     emit('subscribe', props.item?.candidate_id)
     return
   }
+  const generation = ++requestGeneration
+  const item = props.item
+  const current = () => active && generation === requestGeneration && item === props.item
   nativeSubscribePending.value = true
   try {
     const result = await callback(nativeMedia.value)
+    if (!current()) return
     if (result?.success === true) {
       emit('native-subscribe-opened', props.item?.candidate_id)
       return
     }
-    if (result?.code === 'PERMISSION_DENIED') return
+    if (isApiRequestCancellation(result)) return
     nativeSubscribeError.value = result?.message || '原生订阅未受理，请检查媒体信息后重试'
   } catch (error) {
-    if (isApiRequestCancellation(error)) return
+    if (!current() || isApiRequestCancellation(error)) return
     const cancelled = error?.__CANCEL__ || error?.code === 'ERR_CANCELED'
       || ['AbortError', 'CanceledError'].includes(error?.name)
     if (!cancelled) nativeSubscribeError.value = error?.message || '原生订阅暂时不可用，请重试'
   } finally {
-    nativeSubscribePending.value = false
+    if (current()) nativeSubscribePending.value = false
   }
 }
+watch(() => props.item, () => {
+  requestGeneration += 1
+  nativeSubscribePending.value = false
+  nativeSubscribeError.value = ''
+}, { flush: 'sync' })
 </script>
 
 <template>

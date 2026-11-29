@@ -2,19 +2,19 @@
   "DownloadManagerLocal": {
     "mode": "migration",
     "legacy_version": "3.2.9",
-    "v3_version": "3.3.22",
+    "v3_version": "3.3.23",
     "reason": "user-approved MoviePilot V3 version line"
   },
   "DoubanCenter": {
     "mode": "migration",
     "legacy_version": "1.2.20",
-    "v3_version": "3.0.21",
+    "v3_version": "3.0.22",
     "reason": "user-approved MoviePilot V3 version line"
   },
   "AgentRank": {
     "mode": "migration",
     "legacy_version": "1.0.1",
-    "v3_version": "3.0.13",
+    "v3_version": "3.0.14",
     "reason": "user-approved MoviePilot V3 version line"
   },
   "BackupCenter": {

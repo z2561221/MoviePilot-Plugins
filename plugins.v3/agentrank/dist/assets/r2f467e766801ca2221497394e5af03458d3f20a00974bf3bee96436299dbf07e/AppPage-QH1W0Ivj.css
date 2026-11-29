@@ -1,0 +1,15 @@
+
+.ar-app-page[data-v-ae9dd033] {
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+@media (max-width: 760px) {
+.ar-app-page-host-lock {
+    overflow-y: hidden !important;
+    overscroll-behavior-y: none;
+}
+.ar-app-page-host-lock .layout-footer {
+    display: none !important;
+}
+}

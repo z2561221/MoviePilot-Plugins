@@ -87,6 +87,9 @@ def _run_node(script: str) -> subprocess.CompletedProcess[str]:
     script = (
         f"import {{isApiRequestCancellation as requestCancelled}} from {API_MODULE.as_uri()!r};\n"
         "globalThis.isApiRequestCancellation = requestCancelled;\n"
+        "globalThis.defineExpose = exposed => {\n"
+        "  if (typeof exposed.handleBack !== 'function') throw new Error('missing handleBack');\n"
+        "};\n"
         "globalThis.getManagementPermission = async () => ({can_manage:true});\n" + script
     )
     return subprocess.run(

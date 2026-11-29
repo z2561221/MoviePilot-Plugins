@@ -9,6 +9,7 @@ import PendingConfirmations from './PendingConfirmations.vue'
 import RecommendationActions from './RecommendationActions.vue'
 
 const props = defineProps({
+  hostSdk: { type: Object, default: null },
   api: { type: [Object, Function], default: null },
   nativeSubscribe: { type: Function, default: null },
   pluginId: { type: String, default: '' },
@@ -24,6 +25,7 @@ const snackbar = ref({ show: false, message: '', color: 'success' })
 const historyPage = ref(1)
 const boardHistoryPage = ref(1)
 const initialized = ref(false)
+const pageRefreshing = ref(false)
 const expandedHistoryKeys = ref(new Set())
 const expandedBoardHistoryKeys = ref(new Set())
 const tagDrafts = reactive({ positive: '', negative: '' })
@@ -590,9 +592,41 @@ async function pollRunProgress() {
   scheduleRunProgressPoll()
 }
 
+async function refreshPageData() {
+  if (pageRefreshing.value) return
+  pageRefreshing.value = true
+  const profileId = state.selectedProfileId.value
+  try {
+    await state.loadOptions({ force: true })
+    if (pageUnmounted || state.selectedProfileId.value !== profileId) return
+    if (profileId) {
+      await Promise.all([
+        state.loadProfileData(profileId, { force: true }),
+        state.loadRunProgress(profileId),
+        state.loadPendingCenter(),
+        state.loadConversationStatus(),
+      ])
+      if (pageUnmounted || state.selectedProfileId.value !== profileId) return
+      if (activeTab.value === 'history') await state.loadHistory(historyPage.value, historyPageSize)
+      if (activeTab.value === 'board-history') await state.loadBoardHistory(boardHistoryPage.value, boardHistoryPageSize)
+    }
+    if (pageUnmounted || state.selectedProfileId.value !== profileId) return
+    snackbar.value = { show: true, message: '页面数据已刷新', color: 'success' }
+    scheduleRunProgressPoll()
+  } catch (error) {
+    if (isApiRequestCancellation(error) || pageUnmounted || state.selectedProfileId.value !== profileId) return
+    snackbar.value = { show: true, message: error?.message || '页面数据刷新失败', color: 'error' }
+  } finally {
+    pageRefreshing.value = false
+  }
+}
+
 async function handleRefresh() {
+  if (state.isRunning.value || state.loading.action || !state.selectedProfileId.value) return
+  const profileId = state.selectedProfileId.value
   try {
     const result = await state.refresh()
+    if (!result || pageUnmounted || state.selectedProfileId.value !== profileId) return
     snackbar.value = {
       show: true,
       message: result?.message || '榜单生成已开始',
@@ -600,7 +634,7 @@ async function handleRefresh() {
     }
     scheduleRunProgressPoll(250)
   } catch (error) {
-    if (isApiRequestCancellation(error)) return
+    if (isApiRequestCancellation(error) || pageUnmounted || state.selectedProfileId.value !== profileId) return
     snackbar.value = { show: true, message: error?.message || '榜单生成启动失败', color: 'error' }
   }
 }
@@ -728,6 +762,13 @@ onBeforeUnmount(() => {
   stopRunProgressPoll()
   stopExposureObserver()
 })
+function handleBack() {
+  for (const dialog of [commentDialog, criticDialog, analysisDialog, pendingDialog]) {
+    if (dialog.value) { dialog.value = false; return true }
+  }
+  return false
+}
+defineExpose({ handleBack })
 </script>
 
 <template>
@@ -741,48 +782,39 @@ onBeforeUnmount(() => {
         <div class="ar-page__subtitle">推荐结果、用户画像与运行记录</div>
       </div>
       <VSpacer />
-      <VSelect
-        v-if="state.identities.value.length > 1"
-        v-model="state.selectedProfileId.value"
-        :items="state.identityOptions.value"
-        item-title="title"
-        item-value="value"
-        density="compact"
-        variant="outlined"
-        hide-details
-        label="Emby 用户"
-        class="ar-page__identity"
-        aria-label="切换 Emby 画像身份"
-      />
-      <VBtn
-        icon="mdi-refresh"
-        variant="text"
-        :loading="state.loading.action === 'refresh' || state.loading.data"
-        :disabled="state.isRunning.value"
-        aria-label="刷新详情"
-        @click="handleRefresh"
-      />
-      <VBadge
-        :content="criticUnreadCount"
-        :model-value="!criticDialog && criticUnreadCount > 0"
-        color="error"
-        class="ar-page__critic-badge"
-      >
-        <VBtn
-          icon="mdi-forum-outline"
-          variant="text"
-          :aria-label="criticUnreadCount > 0 ? `打开 ${agentName}，${criticUnreadCount} 条未读回复` : `打开 ${agentName}`"
-          @click="criticDialog = true"
-        />
-      </VBadge>
-      <VBadge :content="state.pendingCenter.value?.total || 0" :model-value="Boolean(state.pendingCenter.value?.total)" color="warning" class="ar-page__pending-badge">
-        <VBtn icon="mdi-inbox-outline" variant="text" aria-label="打开待处理中心" @click="pendingDialog = true" />
-      </VBadge>
-      <VBtn v-if="props.show_switch" icon="mdi-cog-outline" variant="text" aria-label="打开设置" @click="emit('switch', state.options.value?.config || {})" />
-      <VBtn v-if="showClose" icon="mdi-close" variant="text" aria-label="关闭详情" class="me-2" @click="emit('close')" />
+      <div class="ar-page__toolbar-actions">
+        <VBadge :content="criticUnreadCount > 99 ? '99+' : criticUnreadCount" :model-value="!criticDialog && criticUnreadCount > 0" color="error" class="ar-page__critic-badge">
+          <VBtn icon="mdi-forum-outline" variant="text" size="40" :title="'对话 · ' + agentName" :aria-label="criticUnreadCount > 0 ? '打开 ' + agentName + '，' + criticUnreadCount + ' 条未读回复' : '打开 ' + agentName" @click="criticDialog = true" />
+        </VBadge>
+        <VBadge :content="(state.pendingCenter.value?.total || 0) > 99 ? '99+' : (state.pendingCenter.value?.total || 0)" :model-value="Boolean(state.pendingCenter.value?.total)" color="warning" class="ar-page__pending-badge">
+          <VBtn icon="mdi-inbox-outline" variant="text" size="40" title="待处理" :aria-label="'打开待处理中心，' + (state.pendingCenter.value?.total || 0) + ' 项待处理'" @click="pendingDialog = true" />
+        </VBadge>
+        <VMenu location="bottom end" max-width="calc(100vw - 24px)">
+          <template #activator="{ props: menuProps }">
+            <VBtn v-bind="menuProps" icon="mdi-dots-horizontal" variant="text" size="40" title="更多" aria-label="更多操作" />
+          </template>
+          <VList density="compact" min-width="240" aria-label="榜单更多操作">
+            <VListItem prepend-icon="mdi-refresh" title="刷新页面数据" :disabled="pageRefreshing" @click="refreshPageData" />
+            <VListItem prepend-icon="mdi-auto-fix" title="生成新榜单" :disabled="state.isRunning.value || Boolean(state.loading.action) || !state.selectedProfileId.value" @click="handleRefresh" />
+            <VMenu v-if="state.identities.value.length > 1" location="bottom start" max-width="calc(100vw - 24px)">
+              <template #activator="{ props: profileMenuProps }">
+                <VListItem v-bind="profileMenuProps" prepend-icon="mdi-account-switch-outline" :title="'切换画像 · ' + (state.selectedIdentity.value?.username || '当前用户')" append-icon="mdi-chevron-down" />
+              </template>
+              <VList density="compact" aria-label="切换 Emby 画像身份">
+                <VListItem v-for="identity in state.identityOptions.value" :key="identity.value" :title="identity.title" :active="identity.value === state.selectedProfileId.value" @click="state.selectedProfileId.value = identity.value" />
+              </VList>
+            </VMenu>
+            <VListItem v-if="props.show_switch" prepend-icon="mdi-cog-outline" title="插件设置" @click="emit('switch', state.options.value?.config || {})" />
+          </VList>
+        </VMenu>
+        <VBtn v-if="showClose" icon="mdi-close" variant="text" size="40" title="关闭" aria-label="关闭详情" @click="emit('close')" />
+      </div>
     </VToolbar>
     <VDivider />
 
+    <div v-if="state.selectedProfileId.value" class="ar-page__profile-scope" :title="state.selectedIdentity.value?.username || state.selectedProfileId.value">
+      当前画像：{{ state.selectedIdentity.value?.username || state.selectedProfileId.value }}
+    </div>
     <div class="ar-page__summary-bar">
       <div v-for="stat in detailStats" :key="stat.label" class="ar-page__stat">
         <VIcon :icon="stat.icon" color="primary" size="20" />
@@ -1254,10 +1286,15 @@ onBeforeUnmount(() => {
 .ar-page :deep(.v-tabs), .ar-page :deep(.v-table), .ar-page :deep(.v-skeleton-loader), .ar-page :deep(.v-empty-state) { background: transparent; }
 .ar-page__table-wrap :deep(.v-table__wrapper > table > thead > tr > th) { background: rgba(var(--v-theme-on-surface), .018) !important; }
 .ar-page__brand { flex: 0 0 auto; }
-.ar-page__heading { min-width: 0; }
+.ar-page__heading { flex: 0 1 auto; min-width: 0; }
 .ar-page__title { color: rgb(var(--v-theme-on-surface)); font-size: 1.08rem; font-weight: 700; line-height: 1.35; }
 .ar-page__subtitle { margin-top: 2px; color: rgba(var(--v-theme-on-surface), .58); font-size: 12px; }
-.ar-page__identity { width: 210px; margin-right: 4px; }
+.ar-page__toolbar :deep(.v-toolbar__content) { flex-wrap: nowrap; gap: 8px; padding-right: 8px; overflow: visible; }
+.ar-page__toolbar-actions { display: flex; flex: 0 0 auto; flex-wrap: nowrap; align-items: center; gap: 4px; }
+.ar-page__toolbar-actions > :deep(.v-btn), .ar-page__toolbar-actions :deep(.v-badge) { flex: 0 0 40px; }
+.ar-page__toolbar-actions :deep(.v-btn) { width: 40px; min-width: 40px; height: 40px; }
+.ar-page__title, .ar-page__subtitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ar-page__profile-scope { flex: 0 0 auto; padding: 6px 16px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: rgba(var(--v-theme-on-surface), .62); font-size: 12px; }
 .ar-page__summary-bar { flex: 0 0 auto; min-height: 56px; display: grid; grid-template-columns: repeat(3, minmax(120px, .7fr)) minmax(220px, 1.3fr) auto; align-items: center; gap: 8px; padding: 6px 14px; background: transparent; }
 .ar-page__stat { min-width: 0; display: flex; align-items: center; gap: 10px; padding: 4px 10px; border-right: 1px solid rgba(var(--v-border-color), calc(var(--v-border-opacity) * .7)); }
 .ar-page__stat-value { font-size: 17px; font-weight: 700; line-height: 1.2; }
@@ -1402,14 +1439,9 @@ onBeforeUnmount(() => {
 @media (max-width: 760px) {
   .ar-page { width: min(100%, calc(100vw - 12px)); height: min(880px, calc(100dvh - 12px)); }
   .ar-page.ar-page--app { height: calc(100dvh - var(--layout-navbar-block-size, 4rem) - 5rem); }
-  .ar-page__toolbar :deep(.v-toolbar__content) { height: auto !important; min-height: 66px; flex-wrap: wrap; overflow: visible; padding-block: 6px; }
-  .ar-page__toolbar :deep(.v-spacer) { display: none; }
-  .ar-page__brand { order: 1; }
-  .ar-page__heading { order: 1; flex: 1 1 180px; }
-  .ar-page__toolbar :deep(.v-btn--icon) { order: 2; }
-  .ar-page__critic-badge { order: 2; }
-  .ar-page__pending-badge { order: 2; }
-  .ar-page__identity { order: 3; width: calc(100% - 24px); margin: 6px 12px; }
+  .ar-page__brand, .ar-page__subtitle { display: none; }
+  .ar-page__heading { margin-left: 12px; }
+  .ar-page__title { font-size: 1rem; }
   .ar-page__summary-bar { min-height: 60px; gap: 4px; padding: 8px 10px; }
   .ar-page__stat { gap: 6px; padding-inline: 6px; }
   .ar-page__stat :deep(.v-icon) { display: none; }
@@ -1451,7 +1483,6 @@ onBeforeUnmount(() => {
 @media (max-width: 390px) {
   .ar-page { width: 100%; height: calc(100dvh - 4px); border-radius: 10px; }
   .ar-page__brand { display: none; }
-  .ar-page__heading { flex: 1 1 100%; margin-left: 10px; }
   .ar-page__title { font-size: 1rem; }
   .ar-page__subtitle { display: none; }
   .ar-page__summary-bar { grid-template-columns: repeat(3, 1fr); }

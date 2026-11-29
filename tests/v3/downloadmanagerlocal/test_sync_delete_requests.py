@@ -94,6 +94,7 @@ def test_saving_supported_scenarios_keeps_paths_and_disables_retired_options():
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 globalThis.getManagementPermission = async () => ({can_manage:true});
+globalThis.defineExpose = exposed => assert.equal(typeof exposed.handleBack, 'function');
 const code = fs.readFileSync('src/components/Config.vue', 'utf8')
   .match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '');
 const build = new Function('reactive','ref','computed','watch','onMounted','onBeforeUnmount',

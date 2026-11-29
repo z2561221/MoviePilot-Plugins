@@ -147,9 +147,11 @@ def test_vue_components_use_instance_scoped_plugin_id():
     assert "pluginId: { type: String, default: 'DoubanCenter' }" in page
     assert "pluginId: { type: String, default: 'DoubanCenter' }" in config
     assert "props.config?.id" in dashboard
-    assert ':plugin-id="props.pluginId"' in app_page
-    assert "getPluginConfig(props.api, props.pluginId)" in app_page
-    assert "savePluginConfig(props.api, props.pluginId, config)" in app_page
+    assert "const host = usePluginHost(props," in app_page
+    assert ':host-sdk="host.sdk"' in app_page
+    assert ':plugin-id="host.pluginId"' in app_page
+    assert "getPluginConfig(host.api, host.pluginId)" in app_page
+    assert "savePluginConfig(host.api, host.pluginId, config)" in app_page
     config_form = (CONFIG_COMPONENTS / "useConfigForm.js").read_text(encoding="utf-8")
     assert "getPluginApi(api(), pluginId(), 'overview')" in config_form
 

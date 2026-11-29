@@ -291,7 +291,11 @@ timer = setInterval(async () => {
   try { await load() } finally { polling = false }
 }, 30000)
 onBeforeUnmount(() => { disposed = true; context++; clearInterval(timer) })
-defineExpose({ refresh: () => load(), save, dirty, busy, error, missingSourcePaths })
+function handleBack() {
+  if (detail.value && !busy.value) { detail.value = null; return true }
+  return false
+}
+defineExpose({ refresh: () => load(), save, dirty, busy, error, missingSourcePaths, handleBack })
 </script>
 
 <template>

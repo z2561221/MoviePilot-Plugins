@@ -85,11 +85,11 @@ export async function savePluginConfig(api, pluginId, payload = {}) {
 export async function openNativeSubscription(nativeSubscribe, media) {
   const result = await nativeSubscribe(media)
   if (result?.success !== true) {
-    throw new Error(result?.message || '未能打开 MP 原生订阅窗口')
+    throw Object.assign(new Error(result?.message || '未能打开 MP 原生订阅窗口'), { code: result?.code })
   }
   return result
 }
 
 export function isApiRequestCancellation(error) {
-  return Boolean(error && typeof error === 'object' && (error.__CANCEL__ || error.code === 'ERR_CANCELED' || error.name === 'AbortError' || error.name === 'CanceledError'))
+  return Boolean(error && typeof error === 'object' && (error.__CANCEL__ || ['ERR_CANCELED', 'CANCELLED', 'HOST_DISPOSED'].includes(error.code) || error.name === 'AbortError' || error.name === 'CanceledError'))
 }

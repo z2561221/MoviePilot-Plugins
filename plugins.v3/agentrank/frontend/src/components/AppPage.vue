@@ -1,11 +1,12 @@
 <script setup>
 import { isApiRequestCancellation } from './api'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import Config from './Config.vue'
-import Page from './Page.vue'
+import Config from './HostConfig.vue'
+import Page from './HostPage.vue'
 import { savePluginConfig } from './api'
 
 const props = defineProps({
+  hostSdk: { type: Object, default: null },
   api: { type: [Object, Function], default: null },
   nativeSubscribe: { type: Function, default: null },
   navKey: { type: String, default: 'main' },
@@ -73,12 +74,21 @@ async function saveSettings(config) {
     savingSettings.value = false
   }
 }
+function handleBack() {
+  if (settingsDialog.value && !savingSettings.value) {
+    settingsDialog.value = false
+    return true
+  }
+  return false
+}
+defineExpose({ handleBack })
 </script>
 
 <template>
   <div class="ar-app-page" :data-nav-key="navKey" :data-plugin-id="pluginId">
     <Page
       :key="pageKey"
+      :host-sdk="hostSdk"
       :api="api"
       :native-subscribe="nativeSubscribe"
       :plugin-id="pluginId"
@@ -89,6 +99,7 @@ async function saveSettings(config) {
 
     <VDialog v-model="settingsDialog" max-width="1160" :persistent="savingSettings">
       <Config
+        :host-sdk="hostSdk"
         :api="api"
         :plugin-id="pluginId"
         :source-plugin-id="sourcePluginId"

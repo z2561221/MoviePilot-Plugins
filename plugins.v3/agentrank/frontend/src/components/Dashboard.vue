@@ -1,10 +1,12 @@
 <script setup>
+import { isPluginHostSDK } from '../sdk/moviepilot/v1/index.js'
 import { isApiRequestCancellation } from './api'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useAgentRankState } from './useAgentRankState'
 import RecommendationActions from './RecommendationActions.vue'
 
 const props = defineProps({
+  hostSdk: { type: Object, default: null },
   api: { type: [Object, Function], default: null },
   config: { type: Object, default: () => ({}) },
   allowRefresh: { type: Boolean, default: true },
@@ -121,7 +123,20 @@ async function runItemAction(action, successMessage) {
   }
 }
 
-function openFullBoard() {
+async function openFullBoard() {
+  const sdk = props.hostSdk
+  if (isPluginHostSDK(sdk) && sdk.supports('navigation') && typeof sdk.navigation?.push === 'function') {
+    try {
+      const result = await sdk.navigation.push({ path: fullBoardHref.value.slice(1) })
+      if (disposed) return
+      if (result?.success === false && !isApiRequestCancellation(result)) {
+        snackbar.value = { show: true, message: result.message || '无法打开完整榜单', color: 'error' }
+      }
+    } catch (error) {
+      if (!disposed && !isApiRequestCancellation(error)) snackbar.value = { show: true, message: error.message || '无法打开完整榜单', color: 'error' }
+    }
+    return
+  }
   window.location.hash = fullBoardHref.value.slice(1)
 }
 

@@ -7,6 +7,7 @@ import SyncDeletePane from './SyncDeletePane.vue'
 import AutoDeletePane from './AutoDeletePane.vue'
 
 const props = defineProps({
+  hostSdk: { type: Object, default: null },
   api: { type: [Object, Function], default: null },
   pluginId: { type: String, default: 'DownloadManagerLocal' },
   sourcePluginId: { type: String, default: 'DownloadManagerLocal' },
@@ -630,6 +631,10 @@ async function loadPermissions(refresh = false) {
 }
 watch(() => [props.api, props.pluginId], loadPermissions, { immediate: true, flush: 'sync' })
 onBeforeUnmount(() => permissionController?.abort())
+function handleBack() {
+  return syncDeletePane.value?.handleBack?.() === true || autoDeletePane.value?.handleBack?.() === true
+}
+defineExpose({ handleBack })
 </script>
 
 <template>
@@ -639,12 +644,14 @@ onBeforeUnmount(() => permissionController?.abort())
       <VBtn v-if="permissionStatus !== 'loading'" size="small" variant="text" class="ml-2" @click="loadPermissions(true)">重新检查</VBtn>
     </VAlert>
     <VToolbar density="comfortable" class="dm-toolbar">
-      <VIcon icon="mdi-download" class="ms-3 me-2" color="primary" />
-      <div class="text-h6">下载中心</div>
+      <VIcon icon="mdi-download" class="dm-toolbar-brand ms-3 me-2" color="primary" />
+      <div class="dm-toolbar-title">下载中心</div>
       <VSpacer />
-      <VBtn variant="text" size="small" prepend-icon="mdi-refresh" class="text-none me-2" @click="refreshActive" :loading="loading">刷新</VBtn>
-      <VBtn v-if="props.show_switch" :disabled="!canManage" variant="text" prepend-icon="mdi-cog-outline" class="text-none" @click="emit('switch')">设置</VBtn>
-      <VBtn icon="mdi-close" variant="text" @click="emit('close')" />
+      <div class="dm-toolbar-actions">
+        <VBtn icon="mdi-refresh" variant="text" size="40" title="刷新" aria-label="刷新" :loading="loading" @click="refreshActive" />
+        <VBtn icon="mdi-cog-outline" variant="text" size="40" title="设置" aria-label="设置" v-if="props.show_switch" :disabled="!canManage" @click="emit('switch')" />
+        <VBtn icon="mdi-close" variant="text" size="40" title="关闭" aria-label="关闭" @click="emit('close')" />
+      </div>
     </VToolbar>
     <VDivider />
 
@@ -1269,5 +1276,14 @@ onBeforeUnmount(() => permissionController?.abort())
   .dm-overview-stat-grid, .dm-feature-grid { gap: 6px; }
   .dm-feature-card { grid-template-columns: 1fr; gap: 6px; }
   .dm-feature-head { align-items: flex-start; flex-direction: column; gap: 2px; }
+}
+
+.dm-toolbar :deep(.v-toolbar__content) { flex-wrap: nowrap; padding-right: 8px; gap: 8px; }
+.dm-toolbar-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 18px; font-weight: 600; }
+.dm-toolbar-actions { display: flex; flex: 0 0 auto; flex-wrap: nowrap; align-items: center; gap: 4px; }
+.dm-toolbar-actions > :deep(.v-btn) { flex: 0 0 40px; width: 40px; min-width: 40px; height: 40px; }
+@media (max-width: 760px) {
+  .dm-toolbar-brand { display: none; }
+  .dm-toolbar-title { margin-left: 12px; font-size: 16px; }
 }
 </style>

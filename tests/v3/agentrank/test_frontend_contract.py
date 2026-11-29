@@ -194,7 +194,10 @@ def test_profile_update_mode_describes_incremental_semantics():
 def test_discovery_page_is_a_thin_host_shell_over_the_shared_page():
     """发现页只适配宿主设置弹窗，完整业务能力复用同一个 Page。"""
     app_page = _read("AppPage.vue")
-    assert "import Page from './Page.vue'" in app_page
+    assert "import Page from './HostPage.vue'" in app_page
+    host_page = _read("HostPage.vue")
+    assert "import Component from './Page.vue'" in host_page
+    assert "createHostEntry(Component" in host_page
     assert "<Page" in app_page
     assert ':show-close="false"' in app_page
     assert '@switch="openSettings"' in app_page
@@ -214,14 +217,16 @@ def test_all_ranking_surfaces_use_feedback_icons_and_three_labeled_actions():
         assert forbidden not in actions
     assert "nativeSubscribe" in actions
     assert "moviepilot:nativeSubscribe" in actions
-    assert "PERMISSION_DENIED" in actions
+    assert "if (typeof callback !== 'function')" in actions
     assert "candidateId.startsWith('tmdb:movie:')" in actions
     assert "candidateId.startsWith('tmdb:tv:')" in actions
     assert "props.item?.metadata?.mp_media_type" in actions
     assert "media.media_id = sourceId" in actions
     assert "if (result?.success === true)" in actions
     assert "emit('native-subscribe-opened', props.item?.candidate_id)" in actions
-    assert "if (result?.code === 'PERMISSION_DENIED') return" in actions
+    assert "if (isApiRequestCancellation(result)) return" in actions
+    assert "nativeSubscribeError.value = result?.message" in actions
+    assert actions.count("emit('subscribe',") == 1
     state = _read("useAgentRankState.js")
     assert "'attribution/native-drawer-opened'" in state
     assert "recordNativeDrawerOpened" in state
@@ -431,7 +436,11 @@ def test_detail_mobile_header_and_progress_rows_do_not_overlap():
     page = _read("Page.vue")
 
     assert ".ar-page__summary-bar { flex: 0 0 auto;" in page
-    assert ".ar-page__critic-badge { order: 2; }" in page
+    assert ".ar-page__toolbar-actions { display: flex; flex: 0 0 auto; flex-wrap: nowrap;" in page
+    toolbar = page.split('<div class="ar-page__toolbar-actions">', 1)[1].split("</VToolbar>", 1)[0]
+    assert toolbar.index('class="ar-page__critic-badge"') < toolbar.index('class="ar-page__pending-badge"')
+    assert toolbar.index('class="ar-page__pending-badge"') < toolbar.index('icon="mdi-dots-horizontal"')
+    assert toolbar.index('icon="mdi-dots-horizontal"') < toolbar.index('icon="mdi-close"')
 
 
 def test_cinepilot_dialog_is_viewport_bounded_and_only_messages_scroll():
