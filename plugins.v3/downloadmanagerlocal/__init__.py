@@ -51,7 +51,7 @@ class DownloadManagerLocal(_PluginBase):
     # 插件颜色
     plugin_color = "#4CAF50"
     # 插件版本
-    plugin_version = "3.3.22"
+    plugin_version = "3.3.23"
     # 插件作者
     plugin_author = "Kurisu"
     # 作者主页
@@ -282,6 +282,16 @@ class DownloadManagerLocal(_PluginBase):
             return None
 
         return service
+
+    def get_widgets(self):
+        """返回只读桌面小组件目录。"""
+        from .widgets import get_widgets
+        return get_widgets()
+
+    def get_widget_data(self, key="", **kwargs):
+        """返回已有状态快照，不启动后台业务。"""
+        from .widgets import get_widget_data
+        return get_widget_data(self, key)
 
     def get_state(self):
         """返回插件当前是否具备可运行能力。"""; return is_plugin_active(self)

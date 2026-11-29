@@ -35,7 +35,7 @@ function cleanFederationArtifacts() {
 export default defineConfig({
   plugins: [vue(), federation({
     name: 'DownloadManagerLocalV317', filename: 'remoteEntry.js',
-    exposes: { './Config': './src/components/Config.vue', './Page': './src/components/Page.vue' },
+    exposes: { './Config': './src/components/HostConfig.vue', './Page': './src/components/HostPage.vue' },
     shared: {
       vue: { requiredVersion: false, generate: false },
       vuetify: { requiredVersion: false, generate: false, singleton: true },
