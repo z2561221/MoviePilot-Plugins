@@ -1,5 +1,6 @@
 """构建清理必须只作用于 Vite 实际输出目录。"""
 
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -8,10 +9,11 @@ import pytest
 
 
 _NODE_CHECK = r"""
-const fs = require('node:fs');
-const path = require('node:path');
-const vm = require('node:vm');
-const assert = require('node:assert/strict');
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
 const [configFile, sandbox, root, outDir] = process.argv.slice(1);
 const source = fs.readFileSync(configFile, 'utf8');
 const start = source.indexOf('function cleanFederationArtifacts()');
@@ -21,12 +23,19 @@ const guard = value => {
   const relative = path.relative(sandbox, path.resolve(value));
   assert(!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep));
 };
-const context = {resolve: path.resolve};
+const { packageFederationAssets } = await import(
+  pathToFileURL(path.join(path.dirname(configFile), 'scripts/federationArtifacts.js')).href
+);
+const context = {resolve: path.resolve, packageFederationAssets(output, names) {
+  guard(output);
+  return packageFederationAssets(output, names);
+}};
 for (const name of ['rmSync', 'readFileSync', 'writeFileSync', 'existsSync']) {
   context[name] = (value, ...args) => { guard(value); return fs[name](value, ...args); };
 }
 const plugin = vm.runInNewContext('(' + source.slice(start, end) + ')()', context);
 plugin.configResolved({root, build: {outDir}});
+plugin.writeBundle({}, {'assets/remoteEntry.js': {}, 'assets/keep.js': {}});
 plugin.closeBundle();
 """
 
@@ -51,7 +60,7 @@ def test_cleanup_follows_the_resolved_output_directory(tmp_path, absolute):
     config = repo / "plugins.v3/agentrank/frontend/vite.config.js"
     out_dir = str(output) if absolute else "../artifacts"
     subprocess.run(
-        [node, "-e", _NODE_CHECK, str(config), str(tmp_path), str(project), out_dir],
+        [node, "--input-type=module", "-e", _NODE_CHECK, str(config), str(tmp_path), str(project), out_dir],
         check=True, capture_output=True, text=True,
     )
     assert (original / "assets/__federation_shared_vuetify/sentinel.css").read_text() == "sentinel"
@@ -60,4 +69,9 @@ def test_cleanup_follows_the_resolved_output_directory(tmp_path, absolute):
     assert not (output / "assets/__federation_shared_vuetify").exists()
     assert (output / "assets/keep.js").read_text() == "keep"
     assert (output / "index.html").is_file()
-    assert (output / "assets/remoteEntry.js").read_text() == "entry\n"
+    manifest = json.loads((output / "federation.json").read_text(encoding="utf-8"))
+    revision = manifest["path"].removeprefix("dist/")
+    assert (output / revision / "remoteEntry.js").read_text() == "entry\n"
+    assert (output / revision / "keep.js").read_text() == "keep"
+    assert f"./r{manifest['revision']}/remoteEntry.js" in (output / "assets/remoteEntry.js").read_text()
+    assert not (original / "federation.json").exists()
