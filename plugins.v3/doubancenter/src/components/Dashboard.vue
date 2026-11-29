@@ -3,13 +3,20 @@ import { toPosterThumbnail } from './api'
 import { doubanDispatchUrl } from './source'
 import { useDashboardRuntime } from './dashboard/useDashboardRuntime'
 
+import { usePluginHost } from '../host.js'
+
 const props = defineProps({
+  hostSdk: { type: Object, default: null },
   api: { type: [Object, Function], default: null },
   pluginId: { type: String, default: '' },
   config: { type: Object, default: () => ({}) },
   allowRefresh: { type: Boolean, default: true },
   nativeSubscribe: { type: Function, default: null },
 })
+const host = usePluginHost(props, { onBack: () => {
+    if (showDialog.value) { showDialog.value = false; return true }
+    return false
+  } })
 
 const {
   rankColorOf,
@@ -48,7 +55,7 @@ const {
   permissionError,
   mediaTypeOf,
   tmdbIdOf,
-} = useDashboardRuntime(props)
+} = useDashboardRuntime(host.props)
 </script>
 
 <template>

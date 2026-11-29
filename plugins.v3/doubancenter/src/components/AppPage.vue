@@ -2,15 +2,24 @@
 import { ref } from 'vue'
 import Config from './Config.vue'
 import Page from './Page.vue'
-import { getPluginConfig, savePluginConfig } from './api'
+import { getPluginConfig, savePluginConfig, isApiRequestCancellation } from './api'
 import { useRequestScope } from './useRequestScope'
 
+import { usePluginHost } from '../host.js'
+
 const props = defineProps({
+  hostSdk: { type: Object, default: null },
   api: { type: [Object, Function], default: null },
   nativeSubscribe: { type: Function, default: null },
   navKey: { type: String, default: 'main' },
   pluginId: { type: String, default: 'DoubanCenter' },
 })
+const host = usePluginHost(props, { onBack: () => {
+    if (settingsDialog.value && !savingSettings.value && !loadingSettings.value) {
+      settingsDialog.value = false; return true
+    }
+    return false
+  } })
 
 const settingsDialog = ref(false)
 const loadingSettings = ref(false)
@@ -18,7 +27,7 @@ const savingSettings = ref(false)
 const settingsConfig = ref({})
 const pageKey = ref(0)
 const snackbar = ref({ show: false, message: '', color: 'success' })
-const requestScope = useRequestScope(() => props.pluginId, () => {
+const requestScope = useRequestScope(() => [host.sdk, host.api, host.pluginId], () => {
   settingsDialog.value = false
   loadingSettings.value = false
   savingSettings.value = false
@@ -30,12 +39,12 @@ async function openSettings() {
   const current = requestScope.capture()
   loadingSettings.value = true
   try {
-    const config = await getPluginConfig(props.api, props.pluginId)
+    const config = await getPluginConfig(host.api, host.pluginId)
     if (!current()) return
     settingsConfig.value = config
     settingsDialog.value = true
   } catch (error) {
-    if (!current()) return
+    if (!current() || isApiRequestCancellation(error)) return
     snackbar.value = { show: true, message: error?.message || '设置加载失败', color: 'error' }
   } finally {
     if (current()) loadingSettings.value = false
@@ -47,14 +56,14 @@ async function saveSettings(config) {
   const current = requestScope.capture()
   savingSettings.value = true
   try {
-    await savePluginConfig(props.api, props.pluginId, config)
+    await savePluginConfig(host.api, host.pluginId, config)
     if (!current()) return
     settingsConfig.value = { ...(config || {}) }
     settingsDialog.value = false
     pageKey.value += 1
     snackbar.value = { show: true, message: '设置已保存', color: 'success' }
   } catch (error) {
-    if (!current()) return
+    if (!current() || isApiRequestCancellation(error)) return
     snackbar.value = { show: true, message: error?.message || '设置保存失败', color: 'error' }
   } finally {
     if (current()) savingSettings.value = false
@@ -65,10 +74,11 @@ async function saveSettings(config) {
 <template>
   <main class="dc-app-page">
     <Page
-      :key="`${props.pluginId}-${props.navKey}-${pageKey}`"
-      :api="props.api"
-      :plugin-id="props.pluginId"
-      :native-subscribe="props.nativeSubscribe"
+      :key="`${host.pluginId}-${props.navKey}-${pageKey}`"
+      :host-sdk="host.sdk"
+      :api="host.api"
+      :plugin-id="host.pluginId"
+      :native-subscribe="host.nativeSubscribe"
       app-page
       show-settings
       @switch="openSettings"
@@ -78,8 +88,9 @@ async function saveSettings(config) {
       <VProgressLinear v-if="loadingSettings" indeterminate color="primary" />
       <Config
         v-if="!loadingSettings"
-        :api="props.api"
-        :plugin-id="props.pluginId"
+        :host-sdk="host.sdk"
+      :api="host.api"
+        :plugin-id="host.pluginId"
         :initial-config="settingsConfig"
         @save="saveSettings"
         @close="settingsDialog = false"
