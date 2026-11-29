@@ -1,5 +1,5 @@
 import { importShared } from './__federation_fn_import-JrT3xvdd.js';
-import { _ as _export_sfc, a as getPluginApi, p as postPluginApi } from './_plugin-vue_export-helper-bVvXBjcW.js';
+import { _ as _export_sfc, u as usePluginHost, a as getPluginApi, i as isRequestCancellation, p as postPluginApi } from './_plugin-vue_export-helper-DUhoRlXx.js';
 
 const {resolveComponent:_resolveComponent,createVNode:_createVNode,withCtx:_withCtx,createTextVNode:_createTextVNode,toDisplayString:_toDisplayString,renderList:_renderList,Fragment:_Fragment,openBlock:_openBlock,createElementBlock:_createElementBlock,createElementVNode:_createElementVNode,normalizeClass:_normalizeClass,vShow:_vShow,withDirectives:_withDirectives,createBlock:_createBlock,createCommentVNode:_createCommentVNode} = await importShared('vue');
 
@@ -44,6 +44,7 @@ const {computed,onMounted,reactive,ref,watch} = await importShared('vue');
 const _sfc_main = {
   __name: 'Config',
   props: {
+  hostSdk: { type: Object, default: null },
   api: { type: [Object, Function], default: null },
   pluginId: { type: String, default: 'BackupCenter' },
   initialConfig: { type: Object, default: () => ({}) },
@@ -52,6 +53,8 @@ const _sfc_main = {
   setup(__props, { emit: __emit }) {
 
 const props = __props;
+const host = usePluginHost(props, { onResume: loadSecretStatus });
+const requestSequences = { loadSecretStatus: 0, updatePassword: 0, clearPassword: 0, runAutomaticBackup: 0 };
 const emit = __emit;
 
 const activeMain = ref('overview');
@@ -150,15 +153,25 @@ function selectMain(key) {
 }
 
 async function loadSecretStatus() {
+  if (!host.active) return
+  const owner = host.capture();
+  const sequence = ++requestSequences.loadSecretStatus;
+  const current = () => owner.current() && sequence === requestSequences.loadSecretStatus;
   try {
-    const result = await getPluginApi(props.api, props.pluginId, 'encryption/status');
+    const result = await getPluginApi(owner.api, owner.pluginId, 'encryption/status');
+    if (!current()) return
     secretConfigured.value = Boolean(result?.configured);
   } catch (error) {
+    if (!current() || isRequestCancellation(error)) return
     notify(error.message || '口令状态读取失败', 'error');
   }
 }
 
 async function updatePassword() {
+  if (!host.active) return
+  const owner = host.capture();
+  const sequence = ++requestSequences.updatePassword;
+  const current = () => owner.current() && sequence === requestSequences.updatePassword;
   if (form.password.length < 4) {
     notify('备份口令至少需要 4 个字符，建议使用更长口令', 'warning');
     return
@@ -169,47 +182,64 @@ async function updatePassword() {
   }
   secretLoading.value = true;
   try {
-    const result = await postPluginApi(props.api, props.pluginId, 'encryption/secret', {
+    const result = await postPluginApi(owner.api, owner.pluginId, 'encryption/secret', {
       action: 'set',
       password: form.password,
     });
+    if (!current()) return
     secretConfigured.value = Boolean(result?.configured);
     form.password = '';
     form.passwordConfirm = '';
     notify('备份口令已密文保存');
   } catch (error) {
+    if (!current() || isRequestCancellation(error)) return
     notify(error.message || '备份口令保存失败', 'error');
   } finally {
+    if (!current()) return
     secretLoading.value = false;
   }
 }
 
 async function clearPassword() {
+  if (!host.active) return
+  const owner = host.capture();
+  const sequence = ++requestSequences.clearPassword;
+  const current = () => owner.current() && sequence === requestSequences.clearPassword;
   secretLoading.value = true;
   try {
-    const result = await postPluginApi(props.api, props.pluginId, 'encryption/secret', { action: 'clear' });
+    const result = await postPluginApi(owner.api, owner.pluginId, 'encryption/secret', { action: 'clear' });
+    if (!current()) return
     secretConfigured.value = Boolean(result?.configured);
     form.password = '';
     form.passwordConfirm = '';
     notify('备份口令已清除', 'warning');
   } catch (error) {
+    if (!current() || isRequestCancellation(error)) return
     notify(error.message || '备份口令清除失败', 'error');
   } finally {
+    if (!current()) return
     secretLoading.value = false;
   }
 }
 
 async function runAutomaticBackup() {
+  if (!host.active) return
+  const owner = host.capture();
+  const sequence = ++requestSequences.runAutomaticBackup;
+  const current = () => owner.current() && sequence === requestSequences.runAutomaticBackup;
   if (runLoading.value) return
   runLoading.value = true;
   try {
-    const result = await postPluginApi(props.api, props.pluginId, 'run');
+    const result = await postPluginApi(owner.api, owner.pluginId, 'run');
+    if (!current()) return
     const backup = result?.backup || {};
     const label = backup.display_name || backup.backup_id || '自动备份';
     notify(`已完成：${label}`);
   } catch (error) {
+    if (!current() || isRequestCancellation(error)) return
     notify(error.message || '立即备份失败', 'error');
   } finally {
+    if (!current()) return
     runLoading.value = false;
   }
 }
@@ -228,6 +258,12 @@ function save() {
   });
 }
 
+watch(() => [host.sdk, host.api, host.pluginId], () => {
+  form.password = form.passwordConfirm = '';
+  secretConfigured.value = secretLoading.value = runLoading.value = false;
+  feedback.show = false;
+  if (host.active) void loadSecretStatus();
+}, { flush: 'sync' });
 onMounted(loadSecretStatus);
 
 return (_ctx, _cache) => {
@@ -719,6 +755,6 @@ return (_ctx, _cache) => {
 }
 
 };
-const Config = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-bfe72998"]]);
+const Config = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-a2dbe8ad"]]);
 
 export { Config as default };

@@ -1,12 +1,14 @@
 """备份中心插件入口。"""
 
 import re
+from pathlib import Path
 from threading import RLock
 from typing import Any, Dict, List, Tuple
 
 from app.plugins import _PluginBase
 
 from .controller.api import build_api_routes
+from .model.frontend_assets import federation_assets_path
 from .service.backup_service import BackupService
 from .service.operation_log_service import OperationLogService
 from .service.restore_service import RestoreService
@@ -21,7 +23,7 @@ class BackupCenter(_PluginBase):
     plugin_desc = "「未来道具研究所」出品 · EL PSY CONGROO！"
     plugin_icon = "backup.png"
     plugin_color = "#00897B"
-    plugin_version = "3.0.10"
+    plugin_version = "3.0.11"
     plugin_label = "系统工具,数据安全"
     plugin_author = "Kurisu"
     author_url = "https://github.com/z2561221"
@@ -116,7 +118,7 @@ class BackupCenter(_PluginBase):
     @staticmethod
     def get_render_mode() -> Tuple[str, str]:
         """声明插件使用 Vue 联邦组件渲染。"""
-        return "vue", "dist/assets"
+        return "vue", federation_assets_path(Path(__file__).resolve().parent)
 
     def get_api(self) -> List[Dict[str, Any]]:
         """返回供联邦界面调用的 Bearer API 路由。"""

@@ -1,14 +1,26 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { downloadBackup, getPluginApi, postPluginApi } from './api'
 
+import { usePluginHost } from '../host.js'
+import { isRequestCancellation } from './api'
+
 const props = defineProps({
+  hostSdk: { type: Object, default: null },
   api: { type: [Object, Function], default: null },
   pluginId: { type: String, default: 'BackupCenter' },
   showClose: { type: Boolean, default: true },
   showSettings: { type: Boolean, default: false },
   show_switch: { type: Boolean, default: false },
 })
+const host = usePluginHost(props, { onResume: refreshAll, onBack: () => {
+  if (restoreSubmitting.value) return false
+  for (const dialog of [guideDialog, restoreDialog, createDialog]) {
+    if (dialog.value) { dialog.value = false; return true }
+  }
+  return false
+} })
+const requestSequences = { loadOverview: 0, loadLogs: 0, createBackup: 0, verifyBackup: 0, deleteBackup: 0, exportBackup: 0, showGuide: 0 }
 const emit = defineEmits(['close', 'switch'])
 
 const activeTab = ref('overview')
@@ -66,12 +78,12 @@ function invalidateRestorePreview() {
 }
 
 function isCurrentPreview(target) {
-  return !pageDisposed && target?.revision === previewRevision
-    && target.api === props.api && target.pluginId === props.pluginId
+  return host.active && !pageDisposed && target?.owner?.current() && target?.revision === previewRevision
+    && target.api === host.api && target.pluginId === host.pluginId
     && target.backupId === selectedBackupId.value
 }
 
-watch([selectedBackupId, () => props.pluginId, () => props.api], invalidateRestorePreview, { flush: 'sync' })
+watch([selectedBackupId, () => host.sdk, () => host.pluginId, () => host.api], invalidateRestorePreview, { flush: 'sync' })
 
 const tabs = [
   { key: 'overview', title: '备份总览', icon: 'mdi-view-dashboard-outline' },
@@ -208,27 +220,43 @@ function scopeLabels(scope = {}) {
 }
 
 async function loadOverview() {
+  if (!host.active) return
+  const owner = host.capture()
+  const sequence = ++requestSequences.loadOverview
+  const current = () => owner.current() && sequence === requestSequences.loadOverview
   loading.value = true
   try {
-    overview.value = await getPluginApi(props.api, props.pluginId, 'overview') || {}
+    const result = await getPluginApi(owner.api, owner.pluginId, 'overview') || {}
+    if (!current()) return
+    if (!current()) return
+    overview.value = result
     if (!selectedBackupId.value && backups.value.length) {
       selectedBackupId.value = backups.value[0].backup_id
     }
   } catch (error) {
+    if (!current() || isRequestCancellation(error)) return
     notify(error.message || '备份概览加载失败', 'error')
   } finally {
+    if (!current()) return
     loading.value = false
   }
 }
 
 async function loadLogs({ silent = false } = {}) {
+  if (!host.active) return
+  const owner = host.capture()
+  const sequence = ++requestSequences.loadLogs
+  const current = () => owner.current() && sequence === requestSequences.loadLogs
   logsLoading.value = true
   try {
-    const result = await getPluginApi(props.api, props.pluginId, 'logs') || {}
+    const result = await getPluginApi(owner.api, owner.pluginId, 'logs') || {}
+    if (!current()) return
     logs.value = Array.isArray(result.logs) ? result.logs : []
   } catch (error) {
+    if (!current() || isRequestCancellation(error)) return
     if (!silent) notify(error.message || '运行日志加载失败', 'error')
   } finally {
+    if (!current()) return
     logsLoading.value = false
   }
 }
@@ -246,6 +274,10 @@ function openCreate() {
 }
 
 async function createBackup() {
+  if (!host.active) return
+  const owner = host.capture()
+  const sequence = ++requestSequences.createBackup
+  const current = () => owner.current() && sequence === requestSequences.createBackup
   if (!createScopeCount.value) {
     notify(createForm.target === 'plugin' ? '至少选择配置或数据中的一项' : '至少选择一项备份内容', 'warning')
     return
@@ -256,89 +288,126 @@ async function createBackup() {
   }
   actionLoading.value = 'create'
   try {
-    const result = await postPluginApi(props.api, props.pluginId, 'backups', {
+    const result = await postPluginApi(owner.api, owner.pluginId, 'backups', {
       target: createForm.target,
       plugin_ids: createForm.target === 'plugin' ? [createForm.pluginId] : [],
       selection: { ...createSelection.value },
     })
+    if (!current()) return
     createDialog.value = false
     selectedBackupId.value = result.backup_id
     notify(result.encrypted ? '加密备份已创建，可校验并下载' : '未加密备份已创建，可校验并下载')
     await loadOverview()
   } catch (error) {
+    if (!current() || isRequestCancellation(error)) return
     notify(error.message || '创建备份失败', 'error')
   } finally {
+    if (!current()) return
     actionLoading.value = ''
     await loadLogs({ silent: true })
   }
 }
 
 async function verifyBackup(backupId) {
+  if (!host.active) return
+  const owner = host.capture()
+  const sequence = ++requestSequences.verifyBackup
+  const current = () => owner.current() && sequence === requestSequences.verifyBackup
   actionLoading.value = `verify:${backupId}`
   try {
-    const result = await getPluginApi(props.api, props.pluginId, `backups/${encodeURIComponent(backupId)}/verify`)
+    const result = await getPluginApi(owner.api, owner.pluginId, `backups/${encodeURIComponent(backupId)}/verify`)
+    if (!current()) return
     notify(`校验通过，共验证 ${result.verified_files?.length || 0} 个文件`)
   } catch (error) {
+    if (!current() || isRequestCancellation(error)) return
     notify(error.message || '备份校验失败', 'error')
   } finally {
+    if (!current()) return
     actionLoading.value = ''
     await loadLogs({ silent: true })
   }
 }
 
 async function deleteBackup(backupId) {
+  if (!host.active) return
+  const owner = host.capture()
+  const sequence = ++requestSequences.deleteBackup
+  const current = () => owner.current() && sequence === requestSequences.deleteBackup
   const item = backups.value.find(backup => backup.backup_id === backupId)
-  if (!window.confirm(`确认删除“${backupDisplayName(item)}”？此操作不可撤销。`)) return
-  actionLoading.value = `delete:${backupId}`
   try {
-    await postPluginApi(props.api, props.pluginId, `backups/${encodeURIComponent(backupId)}/delete`)
+    if (!await host.confirm(`确认删除“${backupDisplayName(item)}”？此操作不可撤销。`, message => window.confirm(message))) return
+    if (!current()) return
+    actionLoading.value = `delete:${backupId}`
+    await postPluginApi(owner.api, owner.pluginId, `backups/${encodeURIComponent(backupId)}/delete`)
+    if (!current()) return
     if (selectedBackupId.value === backupId) selectedBackupId.value = ''
     notify('备份已删除')
     await loadOverview()
   } catch (error) {
+    if (!current() || isRequestCancellation(error)) return
     notify(error.message || '备份删除失败', 'error')
   } finally {
+    if (!current()) return
     actionLoading.value = ''
     await loadLogs({ silent: true })
   }
 }
 
 async function exportBackup(backupId) {
+  if (!host.active) return
+  const owner = host.capture()
+  const sequence = ++requestSequences.exportBackup
+  const current = () => owner.current() && sequence === requestSequences.exportBackup
   actionLoading.value = `export:${backupId}`
   try {
     const item = backups.value.find(backup => backup.backup_id === backupId)
-    await downloadBackup(
-      props.api,
-      props.pluginId,
+    const outcome = await downloadBackup(
+      owner.api,
+      owner.pluginId,
       encodeURIComponent(backupId),
       backupDownloadName(item || { backup_id: backupId }),
+      current,
+      owner.sdk,
     )
-    notify('备份包下载已开始')
+    if (!current()) return
+    if (outcome === 'cancelled' || outcome === 'stale') return
+    notify(outcome === 'shared' ? '备份包已交给所选保存或分享目标' : '备份包下载已开始')
   } catch (error) {
+    if (!current() || isRequestCancellation(error)) return
     notify(error.message || '备份包下载失败', 'error')
   } finally {
+    if (!current()) return
     actionLoading.value = ''
   }
 }
 
 async function showGuide(backupId) {
+  if (!host.active) return
+  const owner = host.capture()
+  const sequence = ++requestSequences.showGuide
+  const current = () => owner.current() && sequence === requestSequences.showGuide
   actionLoading.value = `guide:${backupId}`
   try {
-    guide.value = await getPluginApi(props.api, props.pluginId, `backups/${encodeURIComponent(backupId)}/guide`)
+    const result = await getPluginApi(owner.api, owner.pluginId, `backups/${encodeURIComponent(backupId)}/guide`)
+    if (!current()) return
+    if (!current()) return
+    guide.value = result
     selectedBackupId.value = backupId
     guideDialog.value = true
   } catch (error) {
+    if (!current() || isRequestCancellation(error)) return
     notify(error.message || '恢复教程读取失败', 'error')
   } finally {
+    if (!current()) return
     actionLoading.value = ''
   }
 }
 
 async function prepareRestore(backupId) {
-  if (pageDisposed || restoreSubmitting.value) return
+  if (!host.active || pageDisposed || restoreSubmitting.value) return
   selectedBackupId.value = backupId
   invalidateRestorePreview()
-  const target = { backupId, api: props.api, pluginId: props.pluginId, revision: previewRevision }
+  const target = { owner: host.capture(), backupId, api: host.api, pluginId: host.pluginId, revision: previewRevision }
   actionLoading.value = `preview:${backupId}`
   try {
     const result = await getPluginApi(target.api, target.pluginId, `backups/${encodeURIComponent(backupId)}/preview`)
@@ -351,7 +420,7 @@ async function prepareRestore(backupId) {
     Object.keys(restoreForm.selection).forEach(key => { restoreForm.selection[key] = false })
     restoreDialog.value = true
   } catch (error) {
-    if (!isCurrentPreview(target)) return
+    if (!isCurrentPreview(target) || isRequestCancellation(error)) return
     notify(error.message || '恢复预检失败', 'error')
   } finally {
     if (isCurrentPreview(target)) actionLoading.value = ''
@@ -359,7 +428,7 @@ async function prepareRestore(backupId) {
 }
 
 async function restoreLogical() {
-  if (pageDisposed || restoreSubmitting.value) return
+  if (!host.active || pageDisposed || restoreSubmitting.value) return
   const target = previewTarget.value
   if (!isCurrentPreview(target) || preview.value?.manifest?.backup_id !== target.backupId) {
     notify('备份选择已变化，请重新预检后恢复', 'warning')
@@ -406,11 +475,11 @@ async function restoreLogical() {
     )
     await loadOverview()
   } catch (error) {
-    if (!isCurrentPreview(target)) return
+    if (!isCurrentPreview(target) || isRequestCancellation(error)) return
     notify(error.message || '选择性恢复失败', 'error')
   } finally {
-    restoreSubmitting.value = false
-    if (!pageDisposed && target.api === props.api && target.pluginId === props.pluginId) {
+    if (target.owner.current()) restoreSubmitting.value = false
+    if (target.owner.current() && !pageDisposed && target.api === host.api && target.pluginId === host.pluginId) {
       if (actionLoading.value === 'restore') actionLoading.value = ''
       await loadLogs({ silent: true })
     }
@@ -427,6 +496,19 @@ function detachPageOverlay() {
   pageOverlay = null
 }
 
+watch(() => [host.sdk, host.api, host.pluginId], () => {
+  invalidateRestorePreview()
+  selectedBackupId.value = ''
+  overview.value = { backups: [], installed_plugin_ids: [], plugin_options: [] }
+  logs.value = []
+  guide.value = null
+  createDialog.value = guideDialog.value = false
+  feedback.show = false
+  actionLoading.value = ''
+  restoreSubmitting.value = loading.value = logsLoading.value = false
+  if (host.active) void refreshAll()
+}, { flush: 'sync' })
+
 onMounted(() => {
   attachPageOverlay()
   refreshAll()
@@ -437,12 +519,18 @@ onBeforeUnmount(() => {
   invalidateRestorePreview()
   detachPageOverlay()
 })
+onDeactivated(() => {
+  invalidateRestorePreview()
+  restoreSubmitting.value = false
+  createDialog.value = guideDialog.value = false
+  actionLoading.value = ''
+})
 </script>
 
 <template>
   <div ref="pageRoot" class="bc-page">
     <VToolbar density="comfortable" class="bc-toolbar">
-      <VIcon icon="mdi-shield-sync-outline" class="ms-3 me-2" color="primary" />
+      <VIcon icon="mdi-shield-sync-outline" class="bc-toolbar-brand ms-3 me-2" color="primary" />
       <div class="bc-toolbar-copy">
         <div class="text-h6">备份中心</div>
         <div class="text-caption text-medium-emphasis bc-toolbar-subtitle">
@@ -450,15 +538,11 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <VSpacer />
-      <VBtn v-if="settingsShortcutVisible" icon="mdi-cog-outline" variant="text" aria-label="打开配置" @click="emit('switch')">
-        <VTooltip activator="parent">打开配置</VTooltip>
-      </VBtn>
-      <VBtn icon="mdi-refresh" variant="text" aria-label="刷新" :loading="loading || logsLoading" @click="refreshAll">
-        <VTooltip activator="parent">刷新</VTooltip>
-      </VBtn>
-      <VBtn v-if="showClose" icon="mdi-close" variant="text" aria-label="关闭" @click="emit('close')">
-        <VTooltip activator="parent">关闭</VTooltip>
-      </VBtn>
+      <div class="bc-toolbar-actions">
+        <VBtn icon="mdi-refresh" variant="text" size="40" title="刷新" aria-label="刷新" :loading="loading || logsLoading" @click="refreshAll" />
+        <VBtn v-if="settingsShortcutVisible" icon="mdi-cog-outline" variant="text" size="40" title="设置" aria-label="设置" @click="emit('switch')" />
+        <VBtn v-if="showClose" icon="mdi-close" variant="text" size="40" title="关闭" aria-label="关闭" @click="host.close(() => emit('close'))" />
+      </div>
     </VToolbar>
     <VDivider />
 
@@ -965,5 +1049,16 @@ onBeforeUnmount(() => {
   .bc-dialog-subtitle { max-width: 58vw; }
   .bc-guide-layout { grid-template-columns: 1fr; overflow-y: auto; }
   .bc-guide-layout section { min-height: 320px; }
+}
+
+.bc-toolbar :deep(.v-toolbar__content) { flex-wrap: nowrap; gap: 8px; padding-right: 8px; }
+.bc-toolbar-copy { flex: 0 1 auto; }
+.bc-toolbar-copy .text-h6 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bc-toolbar-actions { display: flex; flex: 0 0 auto; flex-wrap: nowrap; gap: 4px; align-items: center; }
+.bc-toolbar-actions > :deep(.v-btn) { flex: 0 0 40px; width: 40px; min-width: 40px; height: 40px; }
+@media (max-width: 760px) {
+  .bc-toolbar-brand { display: none; }
+  .bc-toolbar-copy { margin-left: 12px; }
+  .bc-toolbar-copy .text-h6 { font-size: 16px !important; }
 }
 </style>
