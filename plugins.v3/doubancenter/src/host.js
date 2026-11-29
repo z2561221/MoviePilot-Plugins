@@ -74,4 +74,3 @@ export function usePluginHost(props, options = {}) {
     },
   }
 }
-

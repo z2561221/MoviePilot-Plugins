@@ -64,4 +64,3 @@ def test_invalid_records_remain_unavailable(bad):
     plugin, _ = instance({"subscribe_records": bad})
     with pytest.raises(ValueError):
         plugin.get_widget_data()
-

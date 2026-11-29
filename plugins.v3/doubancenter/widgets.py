@@ -48,4 +48,3 @@ def get_widget_data(plugin, key=""):
     if recent and _date(recent[0].get("time")):
         payload["subtitle"] = f"已保存记录 · 最新订阅 {_date(recent[0].get('time'))[:16]}"
     return payload
-
