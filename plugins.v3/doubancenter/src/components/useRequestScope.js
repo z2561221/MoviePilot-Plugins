@@ -1,7 +1,7 @@
 import { getCurrentInstance, nextTick, onActivated, onBeforeUnmount, onDeactivated, onScopeDispose, watch } from 'vue'
 
 // 请求归属覆盖实例切换、路由离开、KeepAlive 失活和卸载。
-export function useRequestScope(owner, onInvalidate = () => {}) {
+export function useRequestScope(owner, onInvalidate = () => {}, onResume = () => {}) {
   let active = true
   let available = true
   let disposed = false
@@ -18,12 +18,19 @@ export function useRequestScope(owner, onInvalidate = () => {}) {
     onInvalidate()
   }
   function pause() { active = false; invalidate() }
-  function resume() { if (available && !disposed) active = true }
+  function resume() {
+    if (available && !disposed) {
+      const wasInactive = !active
+      active = true
+      if (instance && wasInactive) onResume()
+    }
+  }
   function deactivate() { available = false; pause() }
+  const keys = () => { const value = owner(); return Array.isArray(value) ? value : [value] }
   function capture() {
     const generation = epoch
-    const id = owner()
-    return () => active && generation === epoch && id === owner()
+    const identity = keys()
+    return () => active && generation === epoch && identity.every((value, index) => value === keys()[index])
   }
   function wait(ms) {
     if (!active) return Promise.resolve(false)
@@ -36,7 +43,7 @@ export function useRequestScope(owner, onInvalidate = () => {}) {
     const current = capture()
     void wait(ms).then(finished => { if (finished && current()) callback() })
   }
-  watch(owner, invalidate, { flush: 'sync' })
+  watch(owner, () => { invalidate(); if (instance && active) onResume() }, { flush: 'sync' })
   const instance = getCurrentInstance()
   const cleanups = []
   if (instance) {

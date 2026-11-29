@@ -106,7 +106,7 @@ function validCustomRoute(route) {
   }
 }
 
-export function useConfigForm({ api, pluginId, initialConfig, emit }) {
+export function useConfigForm({ api, pluginId, initialConfig, emit, hostSdk = () => null }) {
   let overviewEpoch = 0
   let notificationOptionsEpoch = 0
   const form = reactive({})
@@ -342,12 +342,14 @@ export function useConfigForm({ api, pluginId, initialConfig, emit }) {
     }
   }
 
-  const requestScope = useRequestScope(pluginId, () => {
+  const requestScope = useRequestScope(() => [pluginId(), api(), hostSdk()], () => {
     overviewEpoch += 1
     notificationOptionsEpoch += 1
     notificationTypeOptions.value = [{ title: '插件', value: 'Plugin' }]
     loadingOverview.value = false
-  })
+    deleteDialog.value = false
+    overview.value = {}
+  }, loadOverview)
 
   watch(initialConfig, value => {
     Object.keys(form).forEach(key => delete form[key])

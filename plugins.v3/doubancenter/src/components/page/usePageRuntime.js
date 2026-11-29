@@ -1,6 +1,6 @@
 import { reactive, ref } from 'vue'
 import { rankNames, rankIconColors } from '../rankDisplay'
-import { getPluginApi, postPluginApi, toPosterThumbnail, openNativeSubscription } from '../api'
+import { getPluginApi, postPluginApi, toPosterThumbnail, openNativeSubscription, isApiRequestCancellation } from '../api'
 import { sourceDescriptor } from '../source'
 import { useRankMediaActions } from '../useRankMediaActions'
 import { useRankDialog } from '../useRankDialog'
@@ -8,7 +8,7 @@ import { useRequestScope } from '../useRequestScope'
 
 const INITIAL_LOAD_TIMEOUT_MS = 8000
 
-export function usePageRuntime({ api, pluginId, nativeSubscribe }) {
+export function usePageRuntime({ api, pluginId, nativeSubscribe, hostSdk = () => null }) {
   const loading = ref(false)
   const stats = ref(null)
   const historyData = ref({ items: [], total: 0, page: 1, page_size: 20, total_pages: 0 })
@@ -36,13 +36,17 @@ export function usePageRuntime({ api, pluginId, nativeSubscribe }) {
     dialogResolveToken.value += 1
     loading.value = false
   }
-  const requestScope = useRequestScope(pluginId, () => {
+  const requestScope = useRequestScope(() => [pluginId(), api(), hostSdk()], () => {
     invalidateRequests()
     actionKey.value = ''
     actionMessage.value = ''
     showDialog.value = false
     dialogResolving.value = false
-  })
+    stats.value = null
+    historyData.value = { items: [], total: 0, page: 1, page_size: 20, total_pages: 0 }
+    pendingObservations.value = []
+    rankHistory.value = {}
+  }, loadAll)
 
 
   function beginRequest() {
@@ -248,7 +252,7 @@ export function usePageRuntime({ api, pluginId, nativeSubscribe }) {
       if (archivePage.value) await loadArchive()
       else await loadAll()
     } catch (error) {
-      if (!current()) return
+      if (!current() || isApiRequestCancellation(error)) return
       actionOk.value = false
       actionMessage.value = error?.message || '操作失败'
     } finally {
@@ -321,7 +325,7 @@ export function usePageRuntime({ api, pluginId, nativeSubscribe }) {
       if (nativeSubscribe()) await subscribeViaNativeDialog(rk, item)
       else await subscribeRankItem(rk, item)
     } catch (error) {
-      if (!current()) return
+      if (!current() || isApiRequestCancellation(error)) return
       actionOk.value = false
       actionMessage.value = `订阅失败: ${error?.message || error}`
     }
