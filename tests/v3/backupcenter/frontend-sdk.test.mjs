@@ -62,4 +62,3 @@ test('页面失活后旧响应不回写，恢复后重新读取SDK',async()=>{
  assert.equal(view.state.overview.value.marker,'new')
  view.unmount()
 })
-
