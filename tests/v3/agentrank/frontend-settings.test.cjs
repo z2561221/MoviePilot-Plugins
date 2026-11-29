@@ -1,4 +1,4 @@
-/* Mount the production settings button and its actual host prop declaration. */
+/* Mount the production settings menu item and its actual host prop declaration. */
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -21,7 +21,7 @@ assert.deepEqual(compiler.compileTemplate({ source: parsed.descriptor.template.c
 
 // Keep the production expression/event intact; isolate unrelated data panes and requests.
 const propDeclaration = parsed.descriptor.scriptSetup.content.match(/const props = defineProps\(\{[\s\S]*?\n\}\)/)[0]
-const settingsButton = parsed.descriptor.template.content.match(/<VBtn\b[^>]*@click="emit\('switch'[^>]*?(?:\/>|>[\s\S]*?<\/VBtn>)/)[0]
+const settingsButton = parsed.descriptor.template.content.match(/<VListItem\b[^>]*@click="emit\('switch'[^>]*?(?:\/>|>[\s\S]*?<\/VListItem>)/)[0]
 const focused = compiler.parse(`<script setup>${propDeclaration}
 const emit = defineEmits(['switch'])
 const canManage = permission
@@ -58,7 +58,7 @@ function fixture(input = {}, permission = true) {
   const app = renderer.createApp({ render: () => vue.h(component, {
     ...props, onSwitch: (...args) => events.push(args),
   }) })
-  app.component('VBtn', { props: ['disabled'], setup(button, { attrs, slots }) {
+  app.component('VListItem', { props: ['disabled'], setup(button, { attrs, slots }) {
     return () => vue.h('button', { ...attrs, disabled: button.disabled }, slots.default?.())
   } })
   app.component('VIcon', { render: () => null })

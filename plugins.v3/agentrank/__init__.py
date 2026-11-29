@@ -1,5 +1,6 @@
 """Agent榜单中心插件入口。"""
 
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Type
 
 from app.plugins import _PluginBase
@@ -8,6 +9,7 @@ from app.sdk.events import Event, eventmanager
 
 from .controller.api import build_api_routes, config_response, status_response
 from .model.config import default_config
+from .model.frontend_assets import federation_assets_path
 from .service.lifecycle import build_services, initialize_plugin, stop_plugin
 
 
@@ -18,7 +20,7 @@ class AgentRank(_PluginBase):
     plugin_desc = "「未来道具研究所」出品 · EL PSY CONGROO！"
     plugin_icon = "agentresourceofficer.png"
     plugin_color = "#7C4DFF"
-    plugin_version = "3.0.13"
+    plugin_version = "3.0.14"
     plugin_label = "智能推荐,发现"
     plugin_author = "Kurisu"
     author_url = "https://github.com/z2561221"
@@ -48,6 +50,16 @@ class AgentRank(_PluginBase):
         """初始化插件配置与运行状态。"""
         initialize_plugin(self, config)
 
+    def get_widgets(self):
+        """返回只读桌面小组件目录。"""
+        from .widgets import get_widgets
+        return get_widgets()
+
+    def get_widget_data(self, key="", **kwargs):
+        """返回已有状态快照，不启动后台业务。"""
+        from .widgets import get_widget_data
+        return get_widget_data(self, key)
+
     def get_state(self) -> bool:
         """返回插件启用状态。"""
         return self._enabled
@@ -76,7 +88,7 @@ class AgentRank(_PluginBase):
     @staticmethod
     def get_render_mode() -> Tuple[str, str]:
         """声明插件使用 Vue 联邦组件渲染。"""
-        return "vue", "dist/assets"
+        return "vue", federation_assets_path(Path(__file__).resolve().parent)
 
     def get_sidebar_nav(self) -> List[Dict[str, Any]]:
         """返回主界面发现分区的全页入口。"""

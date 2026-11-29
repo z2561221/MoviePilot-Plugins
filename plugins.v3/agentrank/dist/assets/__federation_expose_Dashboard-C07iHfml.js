@@ -1,6 +1,6 @@
 import { importShared } from './__federation_fn_import-JrT3xvdd.js';
-import { _ as _export_sfc, i as isApiRequestCancellation } from './_plugin-vue_export-helper-DPNHBQV0.js';
-import { u as useAgentRankState, R as RecommendationActions } from './RecommendationActions-MkeIBWMS.js';
+import { _ as _export_sfc, i as isApiRequestCancellation, a as isPluginHostSDK, c as createHostEntry } from './hostEntry-CTAN-_CG.js';
+import { u as useAgentRankState, R as RecommendationActions } from './RecommendationActions-CqoZZMZq.js';
 
 const {resolveComponent:_resolveComponent,createVNode:_createVNode,withCtx:_withCtx,createTextVNode:_createTextVNode,toDisplayString:_toDisplayString,unref:_unref,openBlock:_openBlock,createBlock:_createBlock,createCommentVNode:_createCommentVNode,renderList:_renderList,Fragment:_Fragment,createElementBlock:_createElementBlock,createElementVNode:_createElementVNode} = await importShared('vue');
 
@@ -21,9 +21,10 @@ const _hoisted_10 = { class: "ar-dashboard__controls" };
 const {computed,onBeforeUnmount,onMounted,ref} = await importShared('vue');
 
 
-const _sfc_main = {
+const _sfc_main$1 = {
   __name: 'Dashboard',
   props: {
+  hostSdk: { type: Object, default: null },
   api: { type: [Object, Function], default: null },
   config: { type: Object, default: () => ({}) },
   allowRefresh: { type: Boolean, default: true },
@@ -143,7 +144,20 @@ async function runItemAction(action, successMessage) {
   }
 }
 
-function openFullBoard() {
+async function openFullBoard() {
+  const sdk = props.hostSdk;
+  if (isPluginHostSDK(sdk) && sdk.supports('navigation') && typeof sdk.navigation?.push === 'function') {
+    try {
+      const result = await sdk.navigation.push({ path: fullBoardHref.value.slice(1) });
+      if (disposed) return
+      if (result?.success === false && !isApiRequestCancellation(result)) {
+        snackbar.value = { show: true, message: result.message || '无法打开完整榜单', color: 'error' };
+      }
+    } catch (error) {
+      if (!disposed && !isApiRequestCancellation(error)) snackbar.value = { show: true, message: error.message || '无法打开完整榜单', color: 'error' };
+    }
+    return
+  }
   window.location.hash = fullBoardHref.value.slice(1);
 }
 
@@ -408,6 +422,8 @@ return (_ctx, _cache) => {
 }
 
 };
-const Dashboard = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-1cff6751"]]);
+const Component = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-5410bf1d"]]);
 
-export { Dashboard as default };
+const _sfc_main = createHostEntry(Component, { closeContainer: false });
+
+export { _sfc_main as default };

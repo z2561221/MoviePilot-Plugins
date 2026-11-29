@@ -109,5 +109,5 @@ export async function savePluginConfig(api, pluginId, payload = {}) {
 
 /** 取消是正常控制流，保留宿主原始标记供状态层和页面共同判断。 */
 export function isApiRequestCancellation(error) {
-  return Boolean(error && typeof error === 'object' && (error.__CANCEL__ || error.code === 'ERR_CANCELED' || error.name === 'AbortError' || error.name === 'CanceledError'))
+  return Boolean(error && typeof error === 'object' && (error.__CANCEL__ || ['ERR_CANCELED', 'CANCELLED', 'HOST_DISPOSED'].includes(error.code) || error.name === 'AbortError' || error.name === 'CanceledError'))
 }

@@ -2,8 +2,10 @@
 import { isApiRequestCancellation } from './api'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { getPluginApi, postPluginApi } from './api'
+import { deliverFile } from '../deliverFile'
 
 const props = defineProps({
+  hostSdk: { type: Object, default: null },
   api: { type: [Object, Function], default: null },
   pluginId: { type: String, default: '' },
   sourcePluginId: { type: String, default: '' },
@@ -171,6 +173,8 @@ const currentSubTabs = computed(() => (
 ))
 const activePromptDefinition = computed(() => promptDefinitions.find(item => item.key === promptEditor.key) || promptDefinitions[0])
 const selectedProfileId = computed(() => form.default_profile_id || form.emby_identities[0]?.profile_id || '')
+let exportRevision = 0
+watch(selectedProfileId, () => { exportRevision += 1 }, { flush: 'sync' })
 const selectedIdentity = computed(() => form.emby_identities.find(identity => identity.profile_id === selectedProfileId.value) || null)
 const profileUpdateMode = computed({
   get: () => (!form.profile_cache_enabled || form.rebuild_profile_each_run ? 'rebuild' : 'smart'),
@@ -452,26 +456,24 @@ function showActionFeedback(color, message) {
 
 async function exportProfileData() {
   if (!selectedProfileId.value || dataActionLoading.value) return
+  const owner = { api: props.api, id: props.pluginId, sdk: props.hostSdk, profile: selectedProfileId.value, revision: exportRevision }
+  const current = () => !disposed && owner.api === props.api && owner.id === props.pluginId
+    && owner.sdk === props.hostSdk && owner.profile === selectedProfileId.value && owner.revision === exportRevision
+  const label = String(selectedIdentity.value?.username || owner.profile).replace(/[^A-Za-z0-9._-]+/g, '_')
   dataActionLoading.value = 'export'
   try {
-    const data = await getApi('data/export', { profile_id: selectedProfileId.value })
+    const data = await getApi('data/export', { profile_id: owner.profile })
+    if (!current()) return
     const content = JSON.stringify(data, null, 2)
     const blob = new Blob([content], { type: 'application/json;charset=utf-8' })
-    const href = URL.createObjectURL(blob)
-    const anchor = document.createElement('a')
-    const label = String(selectedIdentity.value?.username || selectedProfileId.value).replace(/[^A-Za-z0-9._-]+/g, '_')
-    anchor.href = href
-    anchor.download = `agentrank-${label || 'profile'}-${new Date().toISOString().slice(0, 10)}.json`
-    document.body.appendChild(anchor)
-    anchor.click()
-    anchor.remove()
-    URL.revokeObjectURL(href)
-    showActionFeedback('success', '脱敏数据已导出')
+    const outcome = await deliverFile(blob, `agentrank-${label || 'profile'}-${new Date().toISOString().slice(0, 10)}.json`, owner.sdk, current)
+    if (!current() || outcome === 'cancelled' || outcome === 'stale') return
+    showActionFeedback('success', outcome === 'shared' ? '脱敏数据已交给所选保存或分享目标' : '脱敏数据下载已开始')
   } catch (error) {
-    if (isApiRequestCancellation(error)) return
+    if (!current() || isApiRequestCancellation(error)) return
     showActionFeedback('error', error?.message || '数据导出失败')
   } finally {
-    dataActionLoading.value = ''
+    if (!disposed && owner.api === props.api) dataActionLoading.value = ''
   }
 }
 
@@ -649,6 +651,13 @@ async function confirmClearProfile() {
 }
 
 onMounted(loadRuntime)
+function handleBack() {
+  for (const dialog of [fullResetDialog, learningResetDialog, clearProfileDialog]) {
+    if (dialog.value) { dialog.value = false; return true }
+  }
+  return false
+}
+defineExpose({ handleBack })
 </script>
 
 <template>
