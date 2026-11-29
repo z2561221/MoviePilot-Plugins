@@ -63,4 +63,3 @@ def test_corrupt_stats_remain_unavailable(bad):
     plugin, _ = instance({"transfer_stats": bad})
     with pytest.raises(ValueError):
         plugin.get_widget_data()
-

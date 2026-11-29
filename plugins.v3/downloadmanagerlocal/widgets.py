@@ -42,4 +42,3 @@ def get_widget_data(plugin, key=""):
                 "subValue": f"今日 {stats['today_success']}", "tone": "success",
             })
     return payload
-
