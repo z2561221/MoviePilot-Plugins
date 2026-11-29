@@ -88,4 +88,3 @@ test('完整榜单优先SDK导航，拒绝不再写hash，旧宿主仍可导航'
   if(mode==='reject')assert.equal(snackbar.value.message,'denied')
  }
 })
-

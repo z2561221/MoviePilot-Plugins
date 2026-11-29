@@ -73,4 +73,3 @@ def test_unconfigured_default_never_reads_other_profiles():
     plugin, reads = instance(config={"default_profile_id": "missing", "emby_identities": CONFIG["emby_identities"]})
     assert plugin.get_widget_data()["items"] == []
     assert reads == []
-

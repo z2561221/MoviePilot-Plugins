@@ -44,4 +44,3 @@ export function createHostEntry(Component, { closeContainer = false } = {}) {
     },
   })
 }
-

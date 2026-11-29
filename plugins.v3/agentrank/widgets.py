@@ -49,4 +49,3 @@ def get_widget_data(plugin, key=""):
             "subtitle": media_type, "trailing": f"#{index + 1}",
         })
     return payload
-
