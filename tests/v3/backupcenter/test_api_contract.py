@@ -32,6 +32,12 @@ def _verify_token() -> None:
     return None
 
 
+def _is_host_module(name: str) -> bool:
+    """识别本测试会替换的宿主命名空间。"""
+    return name == "version" or name == "app" or name.startswith("app.")
+
+
+_original_host_modules = {name: module for name, module in sys.modules.items() if _is_host_module(name)}
 _package("app", PLUGIN_DIR)
 _package("app.sdk", PLUGIN_DIR)
 config_module = ModuleType("app.sdk.config")
@@ -73,6 +79,24 @@ api_module = importlib.import_module(f"{PACKAGE_NAME}.controller.api")
 api_model = importlib.import_module(f"{PACKAGE_NAME}.model.api")
 backup_model = importlib.import_module(f"{PACKAGE_NAME}.model.backup")
 restore_module = importlib.import_module(f"{PACKAGE_NAME}.service.restore_service")
+
+_contract_host_modules = {
+    name: module for name, module in sys.modules.items()
+    if _is_host_module(name) and _original_host_modules.get(name) is not module
+}
+for _name in _contract_host_modules:
+    if _name in _original_host_modules:
+        sys.modules[_name] = _original_host_modules[_name]
+    else:
+        sys.modules.pop(_name, None)
+
+
+@pytest.fixture(autouse=True)
+def contract_host_modules(monkeypatch):
+    """仅在本模块用例执行时启用替身，收集及其他模块仍使用真实宿主。"""
+    for name, module in _contract_host_modules.items():
+        monkeypatch.setitem(sys.modules, name, module)
+
 
 BackupCenterApiController = api_module.BackupCenterApiController
 build_api_routes = api_module.build_api_routes
