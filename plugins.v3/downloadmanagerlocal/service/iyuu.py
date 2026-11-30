@@ -14,7 +14,9 @@ from bencode import bdecode
 from lxml import etree
 
 from ..adapter.auto_delete import binding_of
+from ..adapter.hddolby import is_hddolby_iyuu_site, request_hddolby_iyuu_torrent
 from ..adapter.moviepilot import (
+    SiteDownloadError,
     check_site,
     download_torrent_content,
     get_downloader_service,
@@ -41,7 +43,7 @@ from .site_tag import create_temporary_tag, forget_temporary_tag, release_tempor
 from .coordination import coordinated, operation_lock, task_blocked
 from .activity import observed
 from .auto_delete_relations import target_retired
-from .pieces import count_result as count_pieces_result
+from .pieces import count_result as count_pieces_result, torrent_metadata
 from .transfer import _transfer_stopped as _base_stopped
 
 IYUU_QUERY_CHUNK_SIZE = 100
@@ -322,11 +324,13 @@ def _iyuu_candidates(plugin, service, torrents, generation, ignore_caches=False)
         if plugin._iyuu_size and torrent_size < plugin._iyuu_size:
             continue
         category = plugin.get_category(torrent, service.type) if plugin._iyuu_auto_category else None
+        snapshot = normalize_torrent(torrent, service.name, service.type)
         hash_strs.append({
             "hash": hash_str,
             "save_path": save_path,
             "source_binding": source_binding,
-            "source_added_at": normalize_torrent(torrent, service.name, service.type).added_at,
+            "source_added_at": snapshot.added_at,
+            "source_name": snapshot.name,
             "category": category or plugin._iyuu_categoryafterseed
         })
 
@@ -387,21 +391,20 @@ def iyuu_seed_torrents(plugin, hash_strs: list, service: ServiceInfo, stop_gener
                 continue
             if not seed.get("sid") or not seed.get("info_hash"):
                 continue
-            if matched_sites is not None:
-                matched_url, _ = plugin.iyuu_helper.get_torrent_url(seed.get("sid"))
-                matched_site = get_site_indexer(get_url_domain(matched_url)) if matched_url else None
-                if matched_site and (not plugin._iyuu_sites or matched_site.get("id") in plugin._iyuu_sites):
-                    matched_sites.setdefault(current_hash, set()).add(str(matched_site.get("id")))
+            site_url, _ = plugin.iyuu_helper.get_torrent_url(seed.get("sid"))
+            site_domain = get_url_domain(site_url) if site_url else None
+            site_info = get_site_indexer(site_domain) if site_domain else None
+            if matched_sites is not None and site_info and (not plugin._iyuu_sites or site_info.get("id") in plugin._iyuu_sites):
+                matched_sites.setdefault(current_hash, set()).add(str(site_info.get("id")))
             if seed.get("info_hash") in hashs:
                 continue
             if seed.get("info_hash") in plugin._iyuu_success_caches:
                 continue
-            if seed.get("info_hash") in plugin._iyuu_error_caches or seed.get("info_hash") in plugin._iyuu_permanent_error_caches:
+            if (not is_hddolby_iyuu_site(site_info)
+                    and (seed.get("info_hash") in plugin._iyuu_error_caches
+                         or seed.get("info_hash") in plugin._iyuu_permanent_error_caches)):
                 continue
 
-            site_url, _ = plugin.iyuu_helper.get_torrent_url(seed.get("sid"))
-            site_domain = get_url_domain(site_url) if site_url else None
-            site_info = get_site_indexer(site_domain) if site_domain else None
             if not site_info or not site_info.get('url'):
                 __count(unmanaged_sites, site_url or str(seed.get("sid")))
                 continue
@@ -420,7 +423,8 @@ def iyuu_seed_torrents(plugin, hash_strs: list, service: ServiceInfo, stop_gener
                                   save_path=save_paths[current_hash], save_category=save_category.get(current_hash),
                                   source_hash=current_hash, site_info=site_info, stop_generation=generation,
                                   source_service=service, source_added_at=sources[current_hash].get("source_added_at"),
-                                  source_binding=sources[current_hash].get("source_binding"))
+                                   source_binding=sources[current_hash].get("source_binding"),
+                                   source_name=sources[current_hash].get("source_name", ""))
 
     __log_counter("跳过未维护站点", unmanaged_sites)
     __log_counter("跳过未选择站点", skipped_sites)
@@ -430,7 +434,8 @@ def iyuu_seed_torrents(plugin, hash_strs: list, service: ServiceInfo, stop_gener
 
 def iyuu_download_torrent(plugin, seed: dict, service: ServiceInfo, save_path: str, save_category: str,
                           source_hash: str = None, site_info: dict = None, stop_generation=None,
-                          source_service=None, source_added_at=None, source_binding=None):
+                          source_service=None, source_added_at=None, source_binding=None, *,
+                          source_name="", wait_for_hddolby=None, cooldown_hddolby=None):
     """从站点下载种子并添加到下载器，辅种后打站点标签"""
     generation = int(getattr(plugin, "_transfer_stop_generation", 0) or 0) if stop_generation is None else stop_generation
     if _transfer_stopped(plugin, generation):
@@ -442,7 +447,9 @@ def iyuu_download_torrent(plugin, seed: dict, service: ServiceInfo, save_path: s
         rows = source_service.instance.get_completed_torrents(ids=[source_hash])
         if not rows or len(rows) != 1:
             return False
-        source_added_at = normalize_torrent(rows[0], source_service.name, source_service.type).added_at
+        snapshot = normalize_torrent(rows[0], source_service.name, source_service.type)
+        source_added_at = snapshot.added_at
+        source_name = source_name or snapshot.name
 
     def __is_special_site(url):
         """判断下载链接是否需要追加 https 参数。"""
@@ -452,7 +459,7 @@ def iyuu_download_torrent(plugin, seed: dict, service: ServiceInfo, save_path: s
 
     plugin._iyuu_total += 1
     site_url, download_page = plugin.iyuu_helper.get_torrent_url(seed.get("sid"))
-    if not site_url or not download_page:
+    if not site_url:
         append_iyuu_cache(plugin._iyuu_error_caches, seed.get("info_hash"))
         plugin._iyuu_fail += 1
         plugin._iyuu_cached += 1
@@ -464,6 +471,12 @@ def iyuu_download_torrent(plugin, seed: dict, service: ServiceInfo, save_path: s
     if not site_info or not site_info.get('url'):
         return False
     if plugin._iyuu_sites and site_info.get('id') not in plugin._iyuu_sites:
+        return False
+    hddolby = is_hddolby_iyuu_site(site_info)
+    if not download_page and not hddolby:
+        append_iyuu_cache(plugin._iyuu_error_caches, seed.get("info_hash"))
+        plugin._iyuu_fail += 1
+        plugin._iyuu_cached += 1
         return False
 
     plugin._iyuu_realtotal += 1
@@ -478,6 +491,36 @@ def iyuu_download_torrent(plugin, seed: dict, service: ServiceInfo, save_path: s
         logger.warning(checkmsg)
         plugin._iyuu_fail += 1
         return False
+
+    if hddolby:
+        def may_request():
+            return not _transfer_stopped(plugin, generation) and (wait_for_hddolby is None or wait_for_hddolby())
+
+        expected_hash = str(seed.get("info_hash") or "").lower()
+        try:
+            if not re.fullmatch(r"[0-9a-f]{40}", expected_hash):
+                raise SiteDownloadError("杜比候选缺少有效的 IYUU info_hash", 0)
+            content = request_hddolby_iyuu_torrent(site_info, seed.get("torrent_id"), source_name, may_request)
+            if content is None or _transfer_stopped(plugin, generation):
+                return False
+            try:
+                actual_hash = torrent_metadata(content)["hash"]
+            except ValueError:
+                raise SiteDownloadError("杜比返回的内容不是有效种子", 0) from None
+            if actual_hash != expected_hash:
+                raise SiteDownloadError("杜比种子 info_hash 与 IYUU 候选不一致", 0)
+        except SiteDownloadError as error:
+            if _transfer_stopped(plugin, generation):
+                return False
+            if error.cooldown and cooldown_hddolby is not None:
+                cooldown_hddolby(error.cooldown)
+            plugin._iyuu_fail += 1
+            logger.warning(f"IYUU辅种：{error}，未添加种子")
+            return False
+        return submit_verified_torrent(
+            plugin, content, expected_hash, service, save_path, save_category, site_info,
+            source_hash, source_service, source_added_at, source_binding, generation,
+        )
 
     native_site = bool(native_iyuu_site(site_info))
     torrent_url = iyuu_get_download_url(plugin, seed=seed, site=site_info, base_url=download_page)

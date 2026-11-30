@@ -7,6 +7,7 @@ SENSITIVE_QUERY_KEYS = {
     "api_key",
     "auth",
     "authkey",
+    "downhash",
     "passkey",
     "rsskey",
     "token",
