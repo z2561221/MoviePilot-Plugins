@@ -1,16 +1,20 @@
 """issue #52 的宿主配方、辅种路径、认证隔离和失败缓存回归。"""
 
 import base64
+import hashlib
 import json
 import threading
+from contextlib import contextmanager
 from copy import deepcopy
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pytest
+from app.plugins.downloadmanagerlocal.adapter import hddolby
 from app.plugins.downloadmanagerlocal.adapter import moviepilot as adapter
 from app.plugins.downloadmanagerlocal.service import iyuu
 from app.plugins.downloadmanagerlocal.utils.sensitive import mask_sensitive_url
+from bencode import bencode
 
 
 def site(kind):
@@ -257,3 +261,109 @@ def test_late_response_rechecks_identity_and_protection(monkeypatch, change):
     assert not iyuu.iyuu_download_torrent(plugin, {"sid": 1, "torrent_id": 29664, "info_hash": "child"},
                                           service, "/seed", "", source_hash="mother", site_info=config)
     assert additions == []
+
+
+@pytest.fixture
+def hddolby_case(monkeypatch):
+    plugin, service, config, legacy_downloads, additions = runtime_case(monkeypatch, "hxpt")
+    config.update(id=19, name="杜比", url="https://www.uhddolby.com/")
+    plugin.iyuu_helper.get_torrent_url = lambda _: (config["url"], None)
+    info = {b"name": b"Movie.mkv", b"length": 1024, b"piece length": 16384, b"pieces": b"a" * 20}
+    content = bencode({b"info": info})
+    seed = {"sid": 105, "torrent_id": 36577, "info_hash": hashlib.sha1(bencode(info)).hexdigest()}
+    source = "[ 钢铁侠3 (2013) ] - 钢铁侠3.Iron.Man.3.2013.BluRay.2160p.x265-FRDS"
+    return plugin, service, config, seed, source, content, legacy_downloads, additions
+
+
+@pytest.mark.parametrize("outcome", ["matching", "mismatch", "invalid_torrent", "no_matching_id", "rate_limited", "stop_before_get"])
+def test_hddolby_selects_exact_id_and_checks_actual_info_hash(monkeypatch, hddolby_case, outcome):
+    plugin, service, config, seed, source, content, legacy_downloads, additions = hddolby_case
+    code = 429 if outcome == "rate_limited" else 200
+    if outcome == "mismatch":
+        seed["info_hash"] = "1" * 40
+    if outcome == "invalid_torrent":
+        content = b"<html>Site error</html>"
+    search_calls, download_calls, budgets, cooldowns, closed = [], [], [], [], []
+    ticket = "https://www.uhddolby.com/download.php?id=36577&downhash=test-ticket"
+
+    def browse(**kwargs):
+        search_calls.append(kwargs)
+        candidates = [
+            "https://www.uhddolby.com/download.php?id=36578&downhash=wrong-id",
+            "https://bad.invalid/download.php?id=36577&downhash=wrong-site",
+            "https://www.uhddolby.com/download.php?id=36577&id=36578&downhash=ambiguous-id",
+            "http://www.uhddolby.com/download.php?id=36577&downhash=plaintext",
+        ]
+        if outcome != "no_matching_id":
+            candidates.append(ticket)
+        return [SimpleNamespace(enclosure=value) for value in candidates]
+
+    def wait_for_request():
+        budgets.append(True)
+        return outcome != "stop_before_get" or len(budgets) == 1
+
+    @contextmanager
+    def stream(url, **kwargs):
+        download_calls.append((url, kwargs))
+        yield SimpleNamespace(status_code=code, headers={"Retry-After": "720"},
+                              iter_content=lambda **_: iter([content[:8], content[8:]]))
+
+    def get_client(**options):
+        assert options["verify"] is True
+        assert options["referer"] == "https://www.uhddolby.com/"
+        assert "headers" not in options and "cookies" not in options
+        return SimpleNamespace(get_stream=stream, close=lambda: closed.append(True))
+
+    monkeypatch.setattr(hddolby, "TorrentsChain", lambda: SimpleNamespace(browse=browse))
+    monkeypatch.setattr(hddolby, "RequestUtils", get_client)
+    result = iyuu.iyuu_download_torrent(
+        plugin, seed, service, "/seed", "", source_hash="mother", site_info=config,
+        source_name=source, wait_for_hddolby=wait_for_request, cooldown_hddolby=cooldowns.append,
+    )
+
+    assert result is (outcome == "matching")
+    assert len(additions) == int(outcome == "matching")
+    assert search_calls[0] == {"domain": "uhddolby.com", "keyword": "钢铁侠3", "page": 0}
+    assert not legacy_downloads and not plugin._iyuu_error_caches and not plugin._iyuu_permanent_error_caches
+    if outcome in ("no_matching_id", "stop_before_get"):
+        assert 1 <= len(search_calls) <= 2
+        assert not download_calls and not closed
+    else:
+        assert download_calls == [("https://www.uhddolby.com/download.php", {
+            "params": {"id": "36577", "downhash": "test-ticket"}, "allow_redirects": False})]
+        assert closed == [True]
+    assert cooldowns == ([720] if outcome == "rate_limited" else [])
+
+
+def test_hddolby_legacy_target_error_cache_cannot_block_new_transport(monkeypatch, hddolby_case):
+    plugin, service, config, seed, source, _, _, _ = hddolby_case
+    plugin._iyuu_error_caches = [seed["info_hash"], "old-other-site"]
+    plugin._iyuu_success_caches = []
+    plugin.iyuu_helper = SimpleNamespace(
+        get_seed_info=lambda _: ({"mother": {"torrent": [seed, {"sid": 2, "torrent_id": 5, "info_hash": "old-other-site"}]}}, ""),
+        get_torrent_url=lambda sid: (config["url"] if sid == 105 else "https://www.hxpt.org/", None),
+    )
+    monkeypatch.setattr(iyuu, "get_site_indexer", lambda domain: config if domain == "www.uhddolby.com" else site("hxpt"))
+    calls = []
+    iyuu.iyuu_seed_torrents(plugin, [{"hash": "mother", "source_name": source}], service,
+                          candidate_handler=lambda candidate, *_: calls.append(candidate))
+    assert calls == [seed] and plugin._iyuu_error_caches == [seed["info_hash"], "old-other-site"]
+
+
+def test_hddolby_masks_ticket_but_keeps_identity():
+    value = "https://www.uhddolby.com/download.php?id=36577&downhash=test-ticket"
+    assert mask_sensitive_url(value) == "https://www.uhddolby.com/download.php?id=36577&downhash=***"
+
+
+def test_hddolby_title_fallback_is_lazy_and_bounded(monkeypatch):
+    calls = []
+
+    def parse(title):
+        calls.append(title)
+        return SimpleNamespace(cn_name="钢铁侠3", en_name="Iron Man 3", title="Another title")
+
+    monkeypatch.setattr(hddolby, "MetaInfo", parse)
+    terms = hddolby._search_terms("[ 钢铁侠3 (2013) ] - Iron.Man.3.2013.BluRay")
+    assert next(terms) == "钢铁侠3" and not calls
+    assert list(terms) == ["Iron Man 3"]
+    assert calls == ["Iron.Man.3.2013.BluRay"]

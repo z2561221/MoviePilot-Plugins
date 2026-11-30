@@ -478,9 +478,18 @@ def _query_iyuu(execution, service, sources, matched_sites):
             target, target_path = _target_service(plugin, source_service, source)
             if target_path != source["save_path"]:
                 raise ValueError("IYUU 跨下载器路径不同，等待路径映射适配")
+            download_options = {}
+            if iyuu.is_hddolby_iyuu_site(site):
+                site_budget = f"iyuu_hddolby:{site['id']}"
+                download_options = {
+                    "source_name": source.get("source_name", ""),
+                    "wait_for_hddolby": lambda: execution.wait_budget(site_budget, 1),
+                    "cooldown_hddolby": lambda seconds: execution.cooldown(site_budget, seconds),
+                }
             accepted = iyuu.iyuu_download_torrent(
                 plugin, seed, target, target_path, source.get("category"), source["hash"], site,
                 execution.generation, source_service, source["source_added_at"], source["source_binding"],
+                **download_options,
             )
             execution.record("added" if accepted else "skipped", "已添加，等待校验" if accepted else "已存在或未提交", source, site, seed["info_hash"])
             if accepted:
