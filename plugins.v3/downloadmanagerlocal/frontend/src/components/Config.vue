@@ -1333,9 +1333,9 @@ defineExpose({ handleBack })
 <template>
   <div class="dm-config">
     <VCard flat class="dm-card">
-    <VAlert v-if="permissionStatus !== 'granted'" :type="permissionStatus === 'error' ? 'warning' : 'info'" variant="tonal" density="compact" :data-permission-status="permissionStatus">
-      {{ permissionStatus === 'loading' ? '正在核验管理权限…' : permissionStatus === 'denied' ? '当前登录身份没有管理权限，页面为只读模式。' : permissionError }}
-      <VBtn v-if="permissionStatus !== 'loading'" size="small" variant="text" class="ml-2" @click="loadPermissions(true)">重新检查</VBtn>
+    <VAlert v-if="permissionStatus === 'denied' || permissionStatus === 'error'" :type="permissionStatus === 'error' ? 'warning' : 'info'" variant="tonal" density="compact" :data-permission-status="permissionStatus">
+      {{ permissionStatus === 'denied' ? '当前登录身份没有管理权限，页面为只读模式。' : permissionError }}
+      <VBtn size="small" variant="text" class="ml-2" @click="loadPermissions(true)">重新检查</VBtn>
     </VAlert>
       <VCardItem class="dm-header" :inert="saving">
         <template #prepend>

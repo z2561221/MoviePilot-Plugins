@@ -1067,13 +1067,18 @@ test('rejected ignore keeps the reminder visible and exposes the failure', async
 })
 
 for (const name of ['Config', 'Page']) {
-  test(`${name} waits for permission evidence and only shows read-only after an explicit denial`, async () => {
+  test(`${name} checks permission silently and only shows read-only after an explicit denial`, async () => {
     const pending = []
-    const view = fixture(name, { initialConfig: {} }, { permissions: () => new Promise(resolve => pending.push(resolve)) })
+    const view = fixture(name, { initialConfig: {}, show_switch: true }, { permissions: () => new Promise(resolve => pending.push(resolve)) })
     try {
       const status = () => view.all(node => node.props['data-permission-status'] && view.visible(node))[0]
-      assert.equal(status().props['data-permission-status'], 'loading')
-      assert(view.text().includes('正在核验管理权限'))
+      const manage = () => view.all(node => node.type === 'VBtn' &&
+        (name === 'Config' ? view.text(node) === '保存配置' : node.props['aria-label'] === '设置'))[0]
+      assert.equal(Boolean(status()), false)
+      assert(!view.text().includes('正在核验管理权限'))
+      assert.equal(manage().props.disabled, true)
+      if (name === 'Config') await manage().props.onClick()
+      assert.deepEqual(view.writes, [])
       assert(!view.text().includes('当前登录身份没有管理权限'))
       pending.shift()({ can_manage: false })
       await settle()
@@ -1082,11 +1087,13 @@ for (const name of ['Config', 'Page']) {
       const retry = view.all(node => node.type === 'VBtn' && view.text(node) === '重新检查' && view.visible(node))[0]
       const request = retry.props.onClick()
       await settle()
-      assert.equal(status().props['data-permission-status'], 'loading')
+      assert.equal(Boolean(status()), false)
+      assert.equal(manage().props.disabled, true)
       pending.shift()({ can_manage: true })
       await request
       await settle()
-      assert.equal(status(), undefined)
+      assert.equal(Boolean(status()), false)
+      assert.equal(manage().props.disabled, false)
       assert(!view.text().includes('只读模式'))
       assert.deepEqual(view.writes, [])
       assert.deepEqual(view.errors, [])
@@ -1102,7 +1109,7 @@ for (const name of ['Config', 'Page']) {
       await settle()
       pending.shift().resolve({ can_manage: true })
       await settle()
-      assert.equal(status().props['data-permission-status'], 'loading')
+      assert.equal(Boolean(status()), false)
       const cancellation = new Error('cancelled')
       cancellation.name = 'AbortError'
       pending.shift().reject(cancellation)
@@ -1121,7 +1128,7 @@ for (const name of ['Config', 'Page']) {
       pending.shift().resolve({ can_manage: true })
       await success
       await settle()
-      assert.equal(status(), undefined)
+      assert.equal(Boolean(status()), false)
       assert.deepEqual(view.writes, [])
       assert.deepEqual(view.errors, [])
     } finally { view.close() }
