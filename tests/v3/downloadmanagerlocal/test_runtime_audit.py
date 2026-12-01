@@ -171,16 +171,17 @@ def test_reseed_initialization_failure_releases_worker_ownership(environment):
 
 def test_reseed_result_read_does_not_mutate_the_stored_page():
     """只读状态投影不能把原始添加回执改写为校验回执。"""
+    task_id = "a" * 32
     stored = {
-        reseed.TASK_KEY: {"task_id": "task", "status": "completed", "result_count": 1},
-        "reseed_result_0": {"task_id": "task", "items": [
+        reseed.TASK_KEY: {"task_id": task_id, "status": "completed", "result_count": 1},
+        "reseed_result_0": {"task_id": task_id, "items": [
             {"state": "added", "message": "等待校验", "downloader": "QB", "target_hash": "hash"},
         ]},
         "reseed_verification": {"QB::hash": {"state": "seeding", "message": "已做种"}},
     }
     plugin = SimpleNamespace(get_data=lambda key: stored.get(key))
     before = deepcopy(stored)
-    result = reseed.results(plugin, "task")
+    result = reseed.results(plugin, task_id)
     assert result["items"][0]["state"] == "seeding"
     assert stored == before
 

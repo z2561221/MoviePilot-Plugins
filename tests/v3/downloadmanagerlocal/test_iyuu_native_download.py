@@ -367,3 +367,15 @@ def test_hddolby_title_fallback_is_lazy_and_bounded(monkeypatch):
     assert next(terms) == "钢铁侠3" and not calls
     assert list(terms) == ["Iron Man 3"]
     assert calls == ["Iron.Man.3.2013.BluRay"]
+
+
+
+def test_fetch_error_exposes_typed_receipt_without_changing_boolean_contract(monkeypatch):
+    """实际取种失败的 403 保留为获取阶段原因，不臆断认证失效。"""
+    from app.plugins.downloadmanagerlocal.model.reseed_outcome import capture
+    plugin, service, config, _downloads, additions = runtime_case(monkeypatch, "piggo", "HTTP 403")
+    with capture() as outcome:
+        accepted = iyuu.iyuu_download_torrent(plugin, {"sid": 1, "torrent_id": 29664, "info_hash": "child"},
+                                             service, "/seed", "", source_hash="mother", site_info=config)
+    assert accepted is False and not additions
+    assert outcome == {"state": "failed", "message": "HTTP 403", "stage": "fetch", "reason_code": "torrent_fetch_failed"}

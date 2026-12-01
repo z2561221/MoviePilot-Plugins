@@ -713,3 +713,149 @@ def test_retry_wait_respects_persisted_cooldown_and_cancel(environment, monkeypa
     execution.cancel.wait.reset_mock()
     assert execution.wait_budget("iyuu", 15) is False
     execution.cancel.wait.assert_not_called()
+
+
+
+def test_history_retains_previous_round_and_filters_before_pagination(environment, monkeypatch):
+    """新轮次不会覆盖旧结果，默认关注筛选在全量数据上进行。"""
+    def scan(run):
+        for number in range(105):
+            run.record("skipped", "目标任务已存在", {"hash": str(number), "source_name": "母种"})
+        run.record("failed", "HTTP 403", {"source_name": "失败母种"}, {"name": "高清杜比"},
+                   stage="fetch", reason_code="torrent_fetch_failed")
+    monkeypatch.setattr(reseed, "_run_sources", scan)
+    first, _ = execute(environment)
+    second, _ = execute(environment)
+    result = reseed.results(environment.plugin, first["task_id"], 0, 15, "important")
+    assert result["total"] == 1 and result["items"][0]["source_name"] == "失败母种"
+    assert result["counts"] == {"added": 0, "failed": 1, "pending": 0, "skipped": 105}
+    assert [item["task_id"] for item in reseed.history(environment.plugin)["items"]] == [second["task_id"], first["task_id"]]
+    assert len(reseed.results(environment.plugin, first["task_id"], 100, 15)["items"]) == 6
+
+
+def test_failed_history_save_preserves_current_round(environment, monkeypatch):
+    """上一轮持久化失败时不得启动新轮次覆盖当前记录。"""
+    from app.plugins.downloadmanagerlocal.storage import reseed_history
+    first, _ = execute(environment, preview=True)
+    save = environment.plugin.save_data
+    def fail_index(key, value):
+        if key == reseed_history.INDEX_KEY:
+            raise OSError("storage unavailable")
+        save(key, value)
+    environment.plugin.save_data = fail_index
+    with pytest.raises(OSError):
+        reseed.start(environment.plugin, "new-round")
+    assert reseed.status(environment.plugin)["task_id"] == first["task_id"]
+    assert reseed.results(environment.plugin, first["task_id"])["total"] == 2
+
+
+def test_legacy_result_is_unknown_and_sensitive_text_never_leaves_records(environment):
+    """旧模糊回执不猜原因，认证 URL 和头字段在读写两层隐藏。"""
+    task = reseed.start(environment.plugin, "privacy", preview=True)
+    run = reseed.ReseedRun(environment.plugin, task)
+    run.record("failed", "HTTP 403 https://example.invalid/a?passkey=secret Cookie: session=private", {"source_name": "电影"})
+    run.record("skipped", "已存在或未提交")
+    run.flush()
+    saved = environment.stored["reseed_result_0"]["items"][0]["message"]
+    assert "secret" not in saved and "private" not in saved and "HTTP 403" in saved
+    result = reseed.results(environment.plugin, task["task_id"], state="pending")
+    assert result["total"] == 1 and result["items"][0]["reason_code"] == "legacy_unknown"
+
+
+def test_history_retention_cleans_only_own_expired_pages(environment, monkeypatch):
+    """保留策略只作用于新归档键，不动校验或恢复记录。"""
+    from app.plugins.downloadmanagerlocal.storage import reseed_history
+    deleted = []
+    environment.plugin.del_data = lambda key: deleted.append(key) or environment.stored.pop(key, None)
+    monkeypatch.setattr(reseed_history, "MAX_RUNS", 3)
+    for number in range(4):
+        task = {"task_id": f"{number:032x}", "result_count": 1, "updated_at": reseed.time.time()}
+        reseed_history.archive(environment.plugin, task, [{"state": "skipped", "message": "重复"}])
+    assert len(reseed_history.index(environment.plugin)) == 2
+    assert len(deleted) == 2 and all(key.startswith("reseed_history_") for key in deleted)
+
+
+@pytest.mark.parametrize(("receipt", "state"), [(False, "failed"), (None, "pending")])
+def test_submission_failure_and_unknown_are_visible_separately(environment, receipt, state):
+    """未知提交不落入失败/跳过，明确拒绝独立展示。"""
+    environment.plugin._reseed_max_additions = 1
+    environment.service.instance.add_torrent = Mock(return_value=receipt)
+    task, result = execute(environment)
+    assert result["items"][0]["state"] == state
+    assert task[state] == 1 and task["skipped"] == 0
+    assert result["items"][0]["downloader"] == "QB"
+
+
+def test_iyuu_fetch_failure_survives_boolean_return_into_task_results(environment, monkeypatch):
+    """底层 False 携带具体原因后，本轮失败计数和明细一致。"""
+    from app.plugins.downloadmanagerlocal.model.reseed_outcome import rejected
+    environment.plugin._pieces_site_keys = ""
+    def query(plugin, sources, service, *args, **kwargs):
+        kwargs["candidate_handler"]({"info_hash": "a" * 40, "torrent_id": 9}, sources[0], service, environment.sites[0])
+    monkeypatch.setattr(iyuu, "iyuu_seed_torrents", query)
+    monkeypatch.setattr(iyuu, "iyuu_download_torrent", lambda *args, **kwargs:
+                        rejected("failed", "站点返回 HTTP 403", "fetch", "torrent_fetch_failed"))
+    task, result = execute(environment)
+    assert task["failed"] == 1 and task["skipped"] == 0
+    assert result["items"][0]["message"] == "站点返回 HTTP 403"
+    assert result["items"][0]["source_name"] == "movie.mkv"
+    assert result["items"][0]["source_downloader"] == "QB"
+
+
+def test_history_response_models_and_admin_permissions(environment):
+    """API 输出匹配裸模型，历史与结果端点均保持管理员权限。"""
+    from app.plugins.downloadmanagerlocal.controller import reseed as controller
+    from app.plugins.downloadmanagerlocal.model.reseed import HistoryPage, ResultPage
+    task, _ = execute(environment, preview=True)
+    assert isinstance(controller.history(environment.plugin, 0, 20), HistoryPage)
+    result = controller.results(environment.plugin, task["task_id"], 0, 15, "all")
+    assert isinstance(result, ResultPage) and result.task.task_id == task["task_id"]
+    assert all(route["dependencies"] for route in controller.routes(environment.plugin))
+
+
+def test_archived_pending_receives_its_own_postprocess_and_verification(environment, monkeypatch):
+    """跨轮续办更新原结果，后来的同 hash 校验不污染已归档轮次。"""
+    original = iyuu._postprocess_iyuu_target
+    monkeypatch.setattr(iyuu, "_postprocess_iyuu_target", lambda *a, **kw: False)
+    first, result = execute(environment)
+    assert result["counts"]["pending"] == 1
+    identity = result["items"][0]["target_hash"]
+    second = reseed.start(environment.plugin, "second-round")
+    monkeypatch.setattr(iyuu, "_postprocess_iyuu_target", original)
+    iyuu._resume_iyuu_postprocess(environment.plugin, 0)
+    updated = reseed.results(environment.plugin, first["task_id"])
+    assert updated["counts"]["added"] == 1 and updated["counts"]["pending"] == 0
+    queue = recheck.load_seed_recheck_queue(environment.plugin)
+    item = queue[f"QB::{identity}"]
+    assert item["reseed_task_id"] == first["task_id"]
+    recheck.record_verification(environment.plugin, "QB", identity, "seeding", "校验已达 100%，已开始做种", item)
+    # 同一目标被另一轮重新核验，不能覆盖上一轮已经保存的回执。
+    recheck.record_verification(environment.plugin, "QB", identity, "verification_failed", "后一次校验失败",
+                               {**item, "reseed_task_id": second["task_id"]})
+    previous = reseed.results(environment.plugin, first["task_id"])["items"][0]
+    assert previous["state"] == "seeding" and previous["stage"] == "verification"
+    assert len(environment.additions) == 1
+
+
+def test_unknown_submission_later_confirmed_absent_updates_old_round(environment):
+    """未知提交后续确认未落地，原轮次转为失败，不重复添加。"""
+    environment.plugin._reseed_max_additions = 1
+    environment.service.instance.add_torrent = Mock(return_value=None)
+    first, result = execute(environment)
+    assert result["counts"]["pending"] == 1
+    reseed.start(environment.plugin, "next-round")
+    iyuu._resume_iyuu_postprocess(environment.plugin, 0)
+    previous = reseed.results(environment.plugin, first["task_id"], state="failed")
+    assert previous["total"] == 1 and previous["items"][0]["reason_code"] == "submission_absent"
+    environment.service.instance.add_torrent.assert_called_once()
+
+
+def test_record_redacts_names_and_json_credentials_before_persistence(environment):
+    """名称和错误中的 JSON 认证字段不能进入新持久化记录。"""
+    task = reseed.start(environment.plugin, "redact", preview=True)
+    run = reseed.ReseedRun(environment.plugin, task)
+    run.record("failed", '{"token": "private-token", "password": "private-password"}',
+               {"source_name": "https://example.invalid/private-name", "source_downloader": "token=private-source"},
+               {"name": "passkey=private-site"}, downloader="token=private-target")
+    run.flush()
+    assert "private-" not in str(environment.stored["reseed_result_0"])

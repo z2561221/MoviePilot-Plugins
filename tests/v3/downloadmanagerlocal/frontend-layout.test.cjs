@@ -372,34 +372,58 @@ test('Pieces-hash passkey lines select generic sites without a separate site pic
   } finally { view.close() }
 })
 
-test('reseed displays progress from the existing IYUU task without a separate start', async () => {
-  const task = { task_id: 'iyuu', status: 'running', phase: '查询 IYUU', scanned: 100, result_count: 0 }
-  const view = fixture('ReseedTask', {}, {
-    get: { 'reseed/status': () => task },
-  })
+test('reseed records use shared history rows, server filters and details', async () => {
+  const task = { task_id: 'iyuu', status: 'partial', message: '本轮任务结束', scanned: 184, matched: 301, created_at: 1700000000 }
+  const requests = []
+  const view = fixture('ReseedTask', {}, { get: {
+    'reseed/history': () => ({ items: [task], total: 1, retention_days: 30, max_runs: 100 }),
+    'reseed/results': options => {
+      requests.push(options.params)
+      return { task_id: 'iyuu', task, items: [{ source_name: '电影母种', site: '高清杜比', state: 'failed',
+        message: '站点返回 HTTP 403', stage: 'fetch', downloader: 'QB2' }], total: 32,
+        counts: { added: 3, failed: 1, pending: 0, skipped: 297 } }
+    },
+  } })
   try {
     await settle()
     assert.equal(view.writes.length, 0)
-    assert(view.text().includes('查询 IYUU'))
-    assert(!view.text().includes('匹配预览'))
-    assert(!view.text().includes('运行辅助铺种'))
+    assert(view.text().includes('站点返回 HTTP 403'))
+    assert(view.text().includes('高清杜比'))
+    assert(view.all(n => n.props.class === 'dm-history-summary').length === 1)
+    assert.equal(requests[0].state, 'important')
+    const pagination = view.all(n => n.type === 'VPagination')[0]
+    assert.equal(pagination.props.length, 3)
+    pagination.props['onUpdate:modelValue'][0](2)
+    await pagination.props['onUpdate:modelValue'][1]()
+    await settle()
+    assert.equal(requests.at(-1).offset, 15)
+    view.all(n => n.type === 'VBtn' && view.text(n) === '明细')[0].props.onClick()
+    await settle()
+    assert(view.text().includes('获取种子'))
+    const filter = view.all(n => n.type === 'VSelect' && n.props.label === '处理结果')[0]
+    filter.props['onUpdate:modelValue']('skipped')
+    await settle()
+    assert.equal(requests.at(-1).state, 'skipped')
+    assert.equal(requests.at(-1).offset, 0)
     assert.deepEqual(view.errors, [])
   } finally { view.close() }
 })
 
-test('reseed stop addresses the current task and preserves failure feedback', async () => {
-  const view = fixture('ReseedTask', {}, {
-    get: { 'reseed/status': () => ({ task_id: 'iyuu-current', status: 'running', phase: '查询 IYUU' }) },
-    post: async () => { throw new Error('504 回执超时') },
-  })
+test('reseed history retains the selected previous round on refresh', async () => {
+  const runs = [{ task_id: 'new', status: 'completed' }, { task_id: 'old', status: 'completed' }]
+  const requests = []
+  const view = fixture('ReseedTask', {}, { get: {
+    'reseed/history': () => ({ items: runs }),
+    'reseed/results': options => { requests.push(options.params); return { task_id: options.params.task_id,
+      task: runs.find(r => r.task_id === options.params.task_id), items: [], total: 0, counts: { skipped: 4 } } },
+  } })
   try {
     await settle()
-    const button = () => view.all(node => node.type === 'VBtn' && view.text(node) === '停止')[0]
-    await button().props.onClick()
+    view.all(n => n.type === 'VSelect' && n.props.label === '执行轮次')[0].props['onUpdate:modelValue']('old')
     await settle()
-    assert(view.text().includes('504 回执超时'))
-    assert.equal(view.writes[0].path, 'reseed/stop')
-    assert.equal(view.writes[0].body.task_id, 'iyuu-current')
+    assert.equal(requests.at(-1).task_id, 'old')
+    assert(view.text().includes('本轮均为跳过记录'))
+    assert.equal(view.writes.length, 0)
   } finally { view.close() }
 })
 
@@ -407,31 +431,40 @@ test('reseed late response cannot overwrite another plugin instance', async () =
   let resolveOld
   let reads = 0
   const old = new Promise(resolve => { resolveOld = resolve })
-  const view = fixture('ReseedTask', {}, {
-    get: { 'reseed/status': () => ++reads === 1 ? old : { status: 'idle', phase: '新实例' } },
-  })
+  const view = fixture('ReseedTask', {}, { get: {
+    'reseed/history': () => ++reads === 1 ? old : { items: [] },
+  } })
   try {
     await settle()
     view.props.pluginId = 'AnotherInstance'
     await settle()
-    resolveOld({ status: 'completed', phase: '旧实例完成', result_count: 0 })
+    resolveOld({ items: [{ task_id: 'old', status: 'completed' }] })
     await settle()
-    assert(view.text().includes('新实例'))
-    assert(!view.text().includes('旧实例完成'))
+    assert(view.text().includes('暂无铺种记录'))
+    assert(!view.reads.includes('reseed/results'))
   } finally { view.close() }
 })
 
-test('reseed stop requires management permission', async () => {
-  const view = fixture('ReseedTask', {}, {
-    get: { 'reseed/status': () => ({ task_id: 'iyuu-current', status: 'running', phase: '查询 IYUU' }) },
-  })
+test('reseed records do not request protected data without management permission', async () => {
+  const view = fixture('ReseedTask', { canManage: false })
   try {
     await settle()
-    const button = view.all(node => node.type === 'VBtn' && view.text(node) === '停止')[0]
-    view.props.canManage = false
-    await settle()
-    await button.props.onClick()
+    assert(view.text().includes('需要管理员权限'))
+    assert.equal(view.reads.length, 0)
     assert.equal(view.writes.length, 0)
+  } finally { view.close() }
+})
+
+test('detail page mounts reseed records only when selected and closes requests on leaving', async () => {
+  const view = fixture('Page', {}, { get: { 'reseed/history': () => ({ items: [] }) } })
+  try {
+    await settle()
+    assert(!view.reads.includes('reseed/history'))
+    view.all(n => n.type === 'VListItem' && view.text(n).includes('铺种记录'))[0].props.onClick()
+    await settle()
+    assert(view.reads.includes('reseed/history'))
+    assert(view.text().includes('暂无铺种记录'))
+    assert.deepEqual(view.errors, [])
   } finally { view.close() }
 })
 
