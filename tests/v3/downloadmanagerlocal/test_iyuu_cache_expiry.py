@@ -1,0 +1,186 @@
+"""失败缓存到期、迁移与停止保护的行为回归。"""
+
+from copy import deepcopy
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from app.plugins.downloadmanagerlocal.service import config as config_service
+from app.plugins.downloadmanagerlocal.service import iyuu, iyuu_cache
+
+NOW = 2_000_000_000
+TIMES = "iyuu_failure_cache_times"
+
+
+def owner(config):
+    """配置写入使用深拷贝，模拟实例存储与重载隔离。"""
+    stored = deepcopy(config)
+    plugin = SimpleNamespace(
+        _iyuu_error_caches=list(config.get("iyuu_error_caches", [])),
+        _iyuu_permanent_error_caches=list(
+            config.get("iyuu_permanent_error_caches", [])
+        ),
+        _iyuu_success_caches=list(config.get("iyuu_success_caches", [])),
+        _iyuu_failure_cache_times=deepcopy(config.get(TIMES, {})),
+        _transfer_stop_generation=0,
+        _iyuu_retry_failed=True,
+    )
+    plugin.get_config = lambda: deepcopy(stored)
+
+    def save(*, config):
+        stored.clear()
+        stored.update(deepcopy(config))
+        return True
+
+    plugin.update_config = Mock(side_effect=save)
+    return plugin, stored
+
+
+@pytest.fixture(autouse=True)
+def fixed_clock(monkeypatch):
+    """使用固定时钟，不等待真实到期或连接站点。"""
+    monkeypatch.setattr(iyuu_cache, "time", lambda: NOW)
+
+
+def test_exact_expiry_preserves_success_and_business_settings():
+    """临时与永久分别遵守边界，其他设置和成功缓存不被清除。"""
+    config = {
+        "iyuu_error_caches": ["expired", "recent"],
+        "iyuu_permanent_error_caches": ["permanent", "not_yet"],
+        "iyuu_success_caches": ["seeded"],
+        "unknown": {"keep": True},
+        TIMES: {
+            "transient": {"expired": NOW - 86400, "recent": NOW - 86399},
+            "permanent": {"permanent": NOW - 7 * 86400, "not_yet": NOW - 86400},
+        },
+    }
+    plugin, stored = owner(config)
+    iyuu._prepare_iyuu_caches(plugin, 0)
+    assert plugin._iyuu_error_caches == ["recent"]
+    assert plugin._iyuu_permanent_error_caches == ["not_yet"]
+    assert plugin._iyuu_success_caches == stored["iyuu_success_caches"] == ["seeded"]
+    assert stored["unknown"] == config["unknown"]
+    assert stored[TIMES]["transient"] == {"recent": NOW - 86399}
+
+
+def test_legacy_migration_survives_reload_without_reset(monkeypatch):
+    """旧缓存首次正式轮起算，后续重载不会把期限无限推后。"""
+    plugin, stored = owner({"iyuu_error_caches": ["old"]})
+    iyuu._prepare_iyuu_caches(plugin, 0)
+    assert stored[TIMES]["transient"]["old"] == NOW
+    monkeypatch.setattr(iyuu_cache, "time", lambda: NOW + 86399)
+    reloaded, saved = owner(stored)
+    iyuu._prepare_iyuu_caches(reloaded, 0)
+    reloaded.update_config.assert_not_called()
+    assert saved[TIMES]["transient"]["old"] == NOW
+    monkeypatch.setattr(iyuu_cache, "time", lambda: NOW + 86400)
+    iyuu._prepare_iyuu_caches(reloaded, 0)
+    assert saved["iyuu_error_caches"] == []
+
+
+def test_disabled_expiry_and_changed_retention_use_original_time():
+    """禁用不清，调整保留期按原失败时间算而非保存时间。"""
+    plugin, _ = owner(
+        {"iyuu_error_caches": ["x"], TIMES: {"transient": {"x": NOW - 86400}}}
+    )
+    plugin._iyuu_retry_failed = False
+    iyuu._prepare_iyuu_caches(plugin, 0)
+    assert plugin._iyuu_error_caches == ["x"]
+    plugin._iyuu_retry_failed = True
+    plugin._iyuu_retry_hours = 48
+    iyuu._prepare_iyuu_caches(plugin, 0)
+    assert plugin._iyuu_error_caches == ["x"]
+    plugin._iyuu_retry_hours = 24
+    iyuu._prepare_iyuu_caches(plugin, 0)
+    assert plugin._iyuu_error_caches == []
+
+
+def test_new_failure_and_retried_failure_reset_time(monkeypatch):
+    """再次尝试才重新记时，且相邻实例不会共享失败时间。"""
+    plugin, stored = owner({})
+    other, _ = owner({})
+    iyuu._remember_iyuu_failure(plugin, "x", 0)
+    iyuu._save_batch_caches(plugin, 0)
+    assert stored[TIMES]["transient"]["x"] == NOW
+    monkeypatch.setattr(iyuu_cache, "time", lambda: NOW + 86400)
+    iyuu._prepare_iyuu_caches(plugin, 0)
+    iyuu._remember_iyuu_failure(plugin, "x", 0, permanent=True)
+    iyuu._save_batch_caches(plugin, 0)
+    assert stored[TIMES] == {"transient": {}, "permanent": {"x": NOW + 86400}}
+    assert other._iyuu_failure_cache_times == {}
+
+
+@pytest.mark.parametrize(
+    "bad_time", [None, "bad", True, float("inf"), float("nan"), -1, NOW + 100, 10**400]
+)
+def test_corrupt_or_future_time_restarts_safe_retention(bad_time):
+    """损坏、未来或回退时钟不触发错误全清，也不永久锁住失败项。"""
+    plugin, stored = owner(
+        {"iyuu_error_caches": ["x"], TIMES: {"transient": {"x": bad_time}}}
+    )
+    iyuu._prepare_iyuu_caches(plugin, 0)
+    assert plugin._iyuu_error_caches == ["x"]
+    assert stored[TIMES]["transient"]["x"] == NOW
+
+
+@pytest.mark.parametrize("failure", [False, RuntimeError("write failed")])
+def test_failed_persistence_keeps_cache_in_memory_and_storage(failure):
+    """保存被拒或异常时原缓存仍阻挡重试，避免无记录放行。"""
+    original = {"iyuu_error_caches": ["x"], TIMES: {"transient": {"x": NOW - 86400}}}
+    plugin, stored = owner(original)
+    plugin.update_config = (
+        Mock(side_effect=failure)
+        if isinstance(failure, Exception)
+        else Mock(return_value=False)
+    )
+    with pytest.raises(RuntimeError):
+        iyuu._prepare_iyuu_caches(plugin, 0)
+    assert stored == original
+    assert plugin._iyuu_error_caches == ["x"]
+    assert plugin._iyuu_failure_cache_times == original[TIMES]
+
+
+def test_cancelled_generation_cannot_expire_or_record_failure():
+    """停止后返回的旧回包不能写入新生命周期的状态。"""
+    plugin, stored = owner({"iyuu_error_caches": ["x"]})
+    plugin._transfer_stop_generation = 1
+    iyuu._prepare_iyuu_caches(plugin, 0)
+    iyuu._remember_iyuu_failure(plugin, "late", 0)
+    assert plugin._iyuu_error_caches == ["x"]
+    assert stored == {"iyuu_error_caches": ["x"]}
+    plugin.update_config.assert_not_called()
+
+
+def test_initialization_defaults_and_manual_clear(monkeypatch):
+    """初始化不清到期项；手动全清同时清理时间，避免影响后续失败。"""
+    monkeypatch.setattr(config_service, "create_downloader_helper", lambda: None)
+    original = {"iyuu_error_caches": ["x"], TIMES: {"transient": {"x": NOW - 86400}}}
+    plugin, _ = owner(original)
+    plugin._trim_seed_cache = iyuu.trim_seed_cache
+    config_service.initialize_runtime_config(plugin, original)
+    assert plugin._iyuu_retry_failed is True
+    assert plugin._iyuu_retry_hours == 24
+    assert plugin._iyuu_permanent_retry_days == 7
+    assert plugin._iyuu_error_caches == ["x"]
+    normalized = config_service.initialize_runtime_config(
+        plugin, {**original, "iyuu_clearcache": True}
+    )
+    assert plugin._iyuu_failure_cache_times == normalized[TIMES] == {}
+    assert plugin._iyuu_error_caches == []
+    iyuu._remember_iyuu_failure(plugin, "x", 0)
+    assert plugin._iyuu_failure_cache_times["transient"]["x"] == NOW
+
+
+def test_cache_trim_also_bounds_timestamps():
+    """数量裁剪不留下无限增长的孤立时间索引。"""
+    plugin, _ = owner({"iyuu_error_caches": [str(i) for i in range(10000)]})
+    plugin._iyuu_failure_cache_times = {
+        "transient": {str(i): NOW for i in range(10000)}
+    }
+    iyuu._remember_iyuu_failure(plugin, "new", 0)
+    assert (
+        len(plugin._iyuu_error_caches)
+        == len(plugin._iyuu_failure_cache_times["transient"])
+        == 10000
+    )
+    assert "0" not in plugin._iyuu_failure_cache_times["transient"]

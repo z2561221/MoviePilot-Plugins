@@ -23,6 +23,7 @@ class TaskResult(BaseModel):
     added: int = 0
     skipped: int = 0
     failed: int = 0
+    pending: int = 0
     result_count: int = 0
     submission_count: int = 0
     addition_limit: int = 20
@@ -43,6 +44,30 @@ class ResultItem(BaseModel):
     site: str = ""
     target_hash: str = ""
     downloader: str = ""
+    source_name: str = ""
+    source_downloader: str = ""
+    provider: str = "iyuu"
+    stage: str = ""
+    reason_code: str = ""
+    recorded_at: float = 0
+
+
+class HistoryPage(BaseModel):
+    """当前及保留轮次的轻量摘要。"""
+
+    items: list[TaskResult] = Field(default_factory=list)
+    total: int = 0
+    retention_days: int = 30
+    max_runs: int = 100
+
+
+class ResultCounts(BaseModel):
+    """完整结果集的互斥分类，分页前计算。"""
+
+    added: int = 0
+    failed: int = 0
+    pending: int = 0
+    skipped: int = 0
 
 
 class ResultPage(BaseModel):
@@ -51,3 +76,5 @@ class ResultPage(BaseModel):
     task_id: str
     items: list[ResultItem] = Field(default_factory=list)
     total: int = 0
+    task: TaskResult = Field(default_factory=TaskResult)
+    counts: ResultCounts = Field(default_factory=ResultCounts)

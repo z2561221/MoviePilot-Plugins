@@ -51,7 +51,7 @@ class DownloadManagerLocal(_PluginBase):
     # 插件颜色
     plugin_color = "#4CAF50"
     # 插件版本
-    plugin_version = "3.3.24"
+    plugin_version = "3.3.25"
     # 插件作者
     plugin_author = "Kurisu"
     # 作者主页
@@ -198,6 +198,7 @@ class DownloadManagerLocal(_PluginBase):
         self._upload_limit_site_rules = {}
         self._iyuu_downloaders = []
         self._iyuu_sites = []
+        self._iyuu_failure_cache_times = {}
         self._iyuu_error_caches = []
         self._iyuu_success_caches = []
         self._iyuu_permanent_error_caches = []

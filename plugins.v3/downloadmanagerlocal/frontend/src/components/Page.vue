@@ -5,6 +5,7 @@ import { getPluginApi, postPluginApi, isApiRequestCancellation, getManagementPer
 import HistoryRow from './HistoryRow.vue'
 import SyncDeletePane from './SyncDeletePane.vue'
 import AutoDeletePane from './AutoDeletePane.vue'
+import ReseedTask from './ReseedTask.vue'
 
 const props = defineProps({
   hostSdk: { type: Object, default: null },
@@ -27,6 +28,7 @@ const activeTab = ref('overview')
 const syncPendingOnly = ref(false)
 const syncDeletePane = ref(null)
 const autoDeletePane = ref(null)
+const reseedPane = ref(null)
 const overview = ref(null)
 const diagnostics = ref(null)
 const records = ref([])
@@ -80,6 +82,7 @@ watch(() => [props.pluginId, props.api, activeTab.value], () => {
 
 const tabs = [
   { key: 'overview', title: '运行总览', icon: 'mdi-view-dashboard-outline' },
+  { key: 'reseed', title: '铺种记录', icon: 'mdi-sprout-outline' },
   { key: 'history', title: '命名历史', icon: 'mdi-history' },
   { key: 'archive', title: '归档记录', icon: 'mdi-archive-outline' },
   { key: 'sync_delete', title: '同步删除', icon: 'mdi-delete-outline' },
@@ -398,6 +401,7 @@ function openOverviewModule(tab) {
 }
 
 async function refreshActive() {
+  if (activeTab.value === 'reseed') return reseedPane.value?.refresh()
   if (activeTab.value === 'sync_delete') return syncDeletePane.value?.refresh()
   if (activeTab.value === 'auto_delete') return autoDeletePane.value?.refresh()
   if (activeTab.value === 'overview') return loadOverview()
@@ -639,9 +643,9 @@ defineExpose({ handleBack })
 
 <template>
   <div class="dm-page">
-    <VAlert v-if="permissionStatus !== 'granted'" :type="permissionStatus === 'error' ? 'warning' : 'info'" variant="tonal" density="compact" :data-permission-status="permissionStatus">
-      {{ permissionStatus === 'loading' ? '正在核验管理权限…' : permissionStatus === 'denied' ? '当前登录身份没有管理权限，页面为只读模式。' : permissionError }}
-      <VBtn v-if="permissionStatus !== 'loading'" size="small" variant="text" class="ml-2" @click="loadPermissions(true)">重新检查</VBtn>
+    <VAlert v-if="permissionStatus === 'denied' || permissionStatus === 'error'" :type="permissionStatus === 'error' ? 'warning' : 'info'" variant="tonal" density="compact" :data-permission-status="permissionStatus">
+      {{ permissionStatus === 'denied' ? '当前登录身份没有管理权限，页面为只读模式。' : permissionError }}
+      <VBtn size="small" variant="text" class="ml-2" @click="loadPermissions(true)">重新检查</VBtn>
     </VAlert>
     <VToolbar density="comfortable" class="dm-toolbar">
       <VIcon icon="mdi-download" class="dm-toolbar-brand ms-3 me-2" color="primary" />
@@ -849,6 +853,10 @@ defineExpose({ handleBack })
               </div>
             </div>
           </section>
+        </section>
+
+        <section v-else-if="activeTab === 'reseed'" class="dm-pane">
+          <ReseedTask ref="reseedPane" :can-manage="canManage" :api="props.api" :plugin-id="props.pluginId" />
         </section>
 
         <section v-else-if="activeTab === 'sync_delete'" class="dm-pane">

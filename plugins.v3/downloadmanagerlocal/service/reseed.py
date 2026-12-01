@@ -23,6 +23,8 @@ from ..adapter.moviepilot import (
     pieces_hash_url,
     request_pieces_torrent,
 )
+from ..model.reseed_outcome import capture
+from ..storage import reseed_history
 from ..utils.config import is_iyuu_active
 from ..utils.torrent_adapter import normalize_torrent
 from . import iyuu, pieces
@@ -88,10 +90,13 @@ def start(plugin, request_id="", preview=False, *,
         current = _load(plugin, TASK_KEY)
         if current.get("status") in ACTIVE or getattr(plugin, "_reseed_worker", None) is not None:
             return status(plugin)
+        if current.get("task_id"):
+            previous_rows = _result_rows(plugin, current)
+            reseed_history.archive(plugin, current, previous_rows)
         task_id = uuid4().hex
         task = {"task_id": task_id, "mode": mode, "preview": preview, "status": "queued",
                 "phase": "等待执行", "scanned": 0, "matched": 0, "added": 0,
-                "failed": 0, "skipped": 0, "result_count": 0, "message": "任务已提交",
+                "failed": 0, "pending": 0, "skipped": 0, "result_count": 0, "message": "任务已提交",
                 "submission_count": 0, "addition_limit": addition_limit, "source_limit": source_limit,
                 "created_at": time.time(), "updated_at": time.time()}
         plugin._reseed_cancel = threading.Event()
@@ -118,25 +123,74 @@ def status(plugin):
     return task or {"status": "idle", "phase": "尚未运行"}
 
 
-def results(plugin, task_id, offset=0, limit=100):
-    """按页读取当前任务结果，避免大响应阻塞界面。"""
-    task = status(plugin)
-    if task.get("task_id") != task_id:
-        raise ValueError("任务结果已更新，请刷新")
-    offset = max(0, int(offset))
-    limit = min(PAGE_SIZE, max(1, int(limit)))
-    end = min(offset + limit, task.get("result_count", 0))
-    rows = []
-    for page in range(offset // PAGE_SIZE, (end + PAGE_SIZE - 1) // PAGE_SIZE):
-        payload = _load(plugin, f"reseed_result_{page}")
-        if payload.get("task_id") == task_id:
-            rows.extend(deepcopy(payload.get("items", [])[max(0, offset - page * PAGE_SIZE):end - page * PAGE_SIZE]))
-    verifications = _load(plugin, "reseed_verification")
+def history(plugin, offset=0, limit=20):
+    """仅读取实例内当前轮次与已归档摘要。"""
+    with _lock(plugin):
+        current = deepcopy(_load(plugin, TASK_KEY))
+        items = reseed_history.index(plugin)
+        if current.get("task_id"):
+            items = [current, *[item for item in items if item["task_id"] != current["task_id"]]]
+        for item in items:
+            for key in ("phase", "message"):
+                item[key] = reseed_history.safe_text(item.get(key, ""))
+        return {"items": items[offset:offset + limit], "total": len(items),
+                "retention_days": reseed_history.RETENTION_DAYS, "max_runs": reseed_history.MAX_RUNS}
+
+
+def _result_rows(plugin, task, archived=False):
+    """脱敏旧数据，合并原轮次的后续回执，不猜测旧布尔结果。"""
+    rows = reseed_history.rows(plugin, task, archived)
+    receipts = reseed_history.receipts(plugin, task["task_id"])
+    verifications = {} if archived else _load(plugin, "reseed_verification")
     for row in rows:
-        verification = verifications.get(f"{row.get('downloader', '')}::{row.get('target_hash', '')}")
-        if row.get("state") == "added" and verification:
-            row.update(state=verification["state"], message=verification["message"])
-    return {"task_id": task_id, "items": rows, "total": task.get("result_count", 0)}
+        if row.get("message") in {"已存在或未提交", "已存在或等待核对提交结果"}:
+            row.update(state="pending", message="旧记录未保存具体原因，提交结果待核实", reason_code="legacy_unknown")
+        identity = f"{row.get('downloader', '')}::{row.get('target_hash', '')}"
+        receipt = receipts.get(identity)
+        if receipt and row.get("state") in {"pending", "added", "checking", "verified", "seeding", "verification_failed"}:
+            row.update(receipt)
+        verification = verifications.get(identity)
+        if (row.get("state") == "added" and verification
+                and not receipt
+                and verification.get("updated_at", 0) >= task.get("created_at", 0)):
+            row.update(state=verification["state"], message=verification["message"], stage="verification")
+        for key in ("message", "source_name", "site", "downloader", "source_downloader"):
+            row[key] = reseed_history.safe_text(row.get(key, ""))
+    return rows
+
+
+def _result_group(row):
+    """将处理状态映射到互斥筛选分组。"""
+    state = row.get("state")
+    if state in {"failed", "verification_failed"}:
+        return "failed"
+    if state in {"added", "checking", "verified", "seeding"}:
+        return "added"
+    return "skipped" if state == "skipped" else "pending"
+
+
+def results(plugin, task_id, offset=0, limit=100, state="all"):
+    """先按整个轮次筛选，再分页；不请求站点或下载器。"""
+    if state not in {"all", "important", "added", "failed", "pending", "skipped"}:
+        raise ValueError("铺种结果筛选无效")
+    with _lock(plugin):
+        current = deepcopy(_load(plugin, TASK_KEY))
+        archived = current.get("task_id") != task_id
+        task = next((item for item in reseed_history.index(plugin) if item["task_id"] == task_id), None) if archived else current
+        if not task:
+            raise ValueError("铺种轮次不存在或已超出保留范围，请刷新")
+        rows = _result_rows(plugin, task, archived)
+        for key in ("phase", "message"):
+            task[key] = reseed_history.safe_text(task.get(key, ""))
+        counts = dict.fromkeys(("added", "failed", "pending", "skipped"), 0)
+        for row in rows:
+            counts[_result_group(row)] += 1
+        task.update(counts)
+        filtered = [row for row in rows if state == "all" or _result_group(row) == state
+                    or (state == "important" and _result_group(row) != "skipped")]
+        offset, limit = max(0, int(offset)), min(PAGE_SIZE, max(1, int(limit)))
+        return {"task_id": task_id, "items": filtered[offset:offset + limit], "total": len(filtered),
+                "task": task, "counts": counts}
 
 
 def stop(plugin, task_id=None):
@@ -207,13 +261,17 @@ class ReseedRun:
             self.task["updated_at"] = time.time()
             self.plugin.save_data(TASK_KEY, self.task)
 
-    def record(self, state, message, source=None, site=None, target_hash="", downloader=""):
+    def record(self, state, message, source=None, site=None, target_hash="", downloader="", *,
+               stage="", reason_code="", provider="iyuu"):
         """缓冲脱敏结果，完整页落盘并更新进度。"""
         self.task[state] = self.task.get(state, 0) + 1
-        self.buffer.append({"state": state, "message": message,
+        self.buffer.append({"state": state, "message": reseed_history.safe_text(message),
                             "source_hash": (source or {}).get("hash", ""),
-                            "site": (site or {}).get("name", ""), "target_hash": target_hash,
-                            "downloader": downloader})
+                            "site": reseed_history.safe_text((site or {}).get("name", "")), "target_hash": target_hash,
+                            "downloader": reseed_history.safe_text(downloader), "source_name": reseed_history.safe_text((source or {}).get("source_name", "")),
+                            "source_downloader": reseed_history.safe_text((source or {}).get("source_downloader", "")),
+                            "recorded_at": time.time(), "stage": stage or self.task.get("phase", ""),
+                            "reason_code": reason_code, "provider": provider})
         if len(self.buffer) == PAGE_SIZE:
             self.flush()
 
@@ -235,7 +293,7 @@ class ReseedRun:
         """仅将正式 Pieces 查询或候选处理的明确失败计入独立统计。"""
         if not self.task["preview"] and not self.stopped():
             pieces.count_result(self.plugin, success=False)
-        self.record("failed", message, source, site)
+        self.record("failed", message, source, site, provider="pieces")
 
     def wait_budget(self, key, interval):
         """在请求前保存下次允许时间，重载与手动运行共享限额。"""
@@ -275,12 +333,15 @@ def run(plugin, task_id):
         task.update(status="cancelled" if execution.stopped() else "completed",
                     phase="已停止" if execution.stopped() else "本轮完成",
                     message="已添加任务由校验队列继续处理" if task["added"] else "本轮任务结束")
-        if task["failed"] and task["status"] == "completed":
+        if (task["failed"] or task.get("pending")) and task["status"] == "completed":
             task["status"] = "partial"
         if task.get("scan_pending") and not execution.stopped():
             task.update(phase="本轮结束，扫描未完成", message="已保留扫描断点，下轮继续未完成批次")
     except Exception as error:
         message = str(error) if isinstance(error, ValueError) else f"任务执行失败（{type(error).__name__}）"
+        message = reseed_history.safe_text(message)
+        if execution is not None:
+            execution.record("failed", message, stage="run", reason_code="run_failed")
         task.update(status="failed", phase="运行失败", message=message)
         logger.error(f"辅助铺种：{message}")
     finally:
@@ -380,6 +441,7 @@ def _run_sources(execution):
         task["scan_pending"] = True
     iyuu._reset_iyuu_run_counters(plugin)
     if not task["preview"]:
+        iyuu._prepare_iyuu_caches(plugin, execution.generation)
         iyuu._resume_iyuu_postprocess(plugin, execution.generation)
     from ..iyuu_helper import IyuuHelper
 
@@ -468,7 +530,8 @@ def _query_iyuu(execution, service, sources, matched_sites):
         if execution.task["preview"]:
             execution.record("skipped", "IYUU 命中，预览未添加", source, site, seed["info_hash"])
             return
-        if not _allow_candidate(execution, site, seed.get("torrent_id")):
+        source = {**source, "source_downloader": source_service.name}
+        if not _allow_candidate(execution, site, seed.get("torrent_id"), source):
             return
         try:
             target_name = getattr(plugin, "_iyuu_auto_downloader", "") or source_service.name
@@ -486,17 +549,20 @@ def _query_iyuu(execution, service, sources, matched_sites):
                     "wait_for_hddolby": lambda: execution.wait_budget(site_budget, 1),
                     "cooldown_hddolby": lambda seconds: execution.cooldown(site_budget, seconds),
                 }
-            accepted = iyuu.iyuu_download_torrent(
-                plugin, seed, target, target_path, source.get("category"), source["hash"], site,
-                execution.generation, source_service, source["source_added_at"], source["source_binding"],
-                **download_options,
-            )
-            execution.record("added" if accepted else "skipped", "已添加，等待校验" if accepted else "已存在或未提交", source, site, seed["info_hash"])
+            with capture() as outcome:
+                accepted = iyuu.iyuu_download_torrent(
+                    plugin, seed, target, target_path, source.get("category"), source["hash"], site,
+                    execution.generation, source_service, source["source_added_at"], source["source_binding"],
+                    **download_options,
+                )
+            _record_submission(execution, accepted, outcome, source, site, seed["info_hash"], target.name)
             if accepted:
                 execution.counts[str(site["id"])] = execution.counts.get(str(site["id"]), 0) + 1
         except Exception as error:
             message = str(error) if isinstance(error, ValueError) else "IYUU 候选添加失败"
-            execution.record("failed", message, source, site)
+            execution.record("failed", message, source, site, seed["info_hash"],
+                             getattr(plugin, "_iyuu_auto_downloader", "") or source_service.name,
+                             stage="prepare", reason_code="candidate_failed")
 
     for attempt in range(QUERY_ATTEMPTS):
         error = iyuu.iyuu_seed_torrents(plugin, sources, service, execution.generation,
@@ -621,14 +687,26 @@ def _query_pieces(execution, service, sources, source_rows, sites, matched_sites
                         break
 
 
-def _allow_candidate(execution, site, torrent_id):
+def _record_submission(execution, accepted, outcome, source, site, target_hash, downloader, provider="iyuu"):
+    """记录明确回执；旧调用方没有原因时保留待核实，不伪装成跳过。"""
+    if accepted:
+        message = "已添加，已提交后处理" if provider == "iyuu" else "已暂停添加并提交校验"
+        outcome = {"state": "added", "message": message, "stage": "postprocess", "reason_code": "accepted"}
+    elif not outcome:
+        outcome = {"state": "pending", "message": "未取得明确处理回执，请核对目标任务",
+                   "stage": "submission", "reason_code": "unknown"}
+    execution.record(outcome["state"], outcome["message"], source, site, target_hash, downloader,
+                     stage=outcome["stage"], reason_code=outcome["reason_code"], provider=provider)
+
+
+def _allow_candidate(execution, site, torrent_id, source=None):
     """按站点种子去重并限制本轮实际新增总数。"""
     identity = (str(site["id"]), str(torrent_id))
     if identity in execution.seen:
-        execution.record("skipped", "候选已处理", site=site)
+        execution.record("skipped", "候选已处理", source, site, reason_code="duplicate")
         return False
     if execution.limit_reached():
-        execution.record("skipped", "达到本轮新增上限", site=site)
+        execution.record("skipped", "达到本轮新增上限", source, site, reason_code="limit")
         return False
     execution.seen.add(identity)
     return True
@@ -684,14 +762,15 @@ def _pieces_candidate(execution, service, source, metadata, site, torrent_id, bu
         if execution.stopped():
             return False
         execution.save(f"添加 {site['name']} 候选")
-        accepted = iyuu.submit_verified_torrent(
-            plugin, content, target_meta["hash"], target, target_path, source.get("category"), site,
-            source["hash"], service, source["source_added_at"], source["source_binding"],
-            execution.generation, provider="pieces", source_path=source["save_path"],
-            verified_metadata=metadata,
-        )
-        execution.record("added" if accepted else "skipped", "已暂停添加并提交校验" if accepted else "已存在或等待核对提交结果",
-                         source, site, target_meta["hash"], target.name)
+        with capture() as outcome:
+            accepted = iyuu.submit_verified_torrent(
+                plugin, content, target_meta["hash"], target, target_path, source.get("category"), site,
+                source["hash"], service, source["source_added_at"], source["source_binding"],
+                execution.generation, provider="pieces", source_path=source["save_path"],
+                verified_metadata=metadata,
+            )
+        _record_submission(execution, accepted, outcome, {**source, "source_downloader": service.name},
+                           site, target_meta["hash"], target.name, "pieces")
         if accepted:
             execution.counts[str(site["id"])] = execution.counts.get(str(site["id"]), 0) + 1
         return True

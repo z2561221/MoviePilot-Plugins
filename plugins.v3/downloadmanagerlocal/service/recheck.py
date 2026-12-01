@@ -9,7 +9,8 @@ from typing import Any
 from app.sdk.logging import logger
 
 from ..adapter.moviepilot import get_downloader_service
-from ..model.state import SEED_RECHECK_QUEUE_KEY
+from ..model.state import IYUU_PENDING_KEY, SEED_RECHECK_QUEUE_KEY
+from ..storage.reseed_history import record_receipt
 from ..utils.official_tag import official_label
 from ..utils.torrent_adapter import get_hash, get_label
 from .coordination import coordinated, operation_stopped, task_blocked
@@ -94,15 +95,23 @@ def register_seed_recheck(plugin, downloader, hashes, source):
                 "last_check": existing.get("last_check", 0),
                 "max_wait_minutes": plugin._seed_max_wait_minutes,
             }
+            pending = plugin.get_data(IYUU_PENDING_KEY) or {}
+            for item in pending.values():
+                if (isinstance(item, dict) and item.get("downloader") == downloader
+                        and clean_hash in {item.get("download_id"), item.get("expected_hash")}
+                        and item.get("reseed_task_id")):
+                    queue[key].update(reseed_task_id=item["reseed_task_id"], expected_hash=item["expected_hash"])
+                    break
         plugin.save_data(SEED_RECHECK_QUEUE_KEY, queue)
         if source == "pieces":
             for hash_text in hashes:
-                record_verification(plugin, downloader, hash_text, "checking", "已添加，等待校验完成")
+                record_verification(plugin, downloader, hash_text, "checking", "已添加，等待校验完成",
+                                    queue.get(_queue_key(downloader, hash_text)))
     logger.info(f"做种校验：注册 {len(hashes)} 个待校验任务，来源={source}，下载器={downloader}")
     ensure_seed_recheck_worker(plugin)
 
 
-def record_verification(plugin, downloader, torrent_hash, state, message):
+def record_verification(plugin, downloader, torrent_hash, state, message, item=None):
     """保存 Pieces 校验回执供任务页读取，不再次访问下载器。"""
     with _queue_lock(plugin):
         records = plugin.get_data("reseed_verification") or {}
@@ -112,6 +121,8 @@ def record_verification(plugin, downloader, torrent_hash, state, message):
         records.pop(key, None)
         records[key] = {"state": state, "message": message, "updated_at": time.time()}
         plugin.save_data("reseed_verification", dict(list(records.items())[-2000:]))
+        if item:
+            record_receipt(plugin, item, state, message, "verification", state)
 
 
 def ensure_seed_recheck_worker(plugin):
@@ -274,7 +285,7 @@ def process_seed_recheck_once(plugin, queue, stop_event=None):
             if seed_is_timeout(item, plugin._seed_max_wait_minutes):
                 queue.pop(queue_key, None)
                 if item.get("source") == "pieces":
-                    record_verification(plugin, downloader_name, hash_text, "verification_failed", "校验等待超时，任务保持暂停")
+                    record_verification(plugin, downloader_name, hash_text, "verification_failed", "校验等待超时，任务保持暂停", item)
                 changed = True
                 logger.info(f"做种校验：{hash_text} 等待超时（{plugin._seed_max_wait_minutes}分钟），已移出队列")
                 continue
@@ -285,7 +296,7 @@ def process_seed_recheck_once(plugin, queue, stop_event=None):
                     progress = task.get("progress", 0) if downloader_type == "qbittorrent" else getattr(task, "percent_done", 0)
                     if float(progress or 0) < 1:
                         continue
-                    record_verification(plugin, downloader_name, hash_text, "verified", "校验已达 100%")
+                    record_verification(plugin, downloader_name, hash_text, "verified", "校验已达 100%", item)
                 if not getattr(plugin, "_seed_autostart", True):
                     if item.get("source") == "pieces":
                         queue.pop(queue_key, None)
@@ -298,7 +309,7 @@ def process_seed_recheck_once(plugin, queue, stop_event=None):
                         raise RuntimeError("下载器未确认开始做种成功")
                     logger.info(f"做种校验：{hash_text} 校验完成，已自动开始做种，来源={item.get('source')}")
                     if item.get("source") == "pieces":
-                        record_verification(plugin, downloader_name, hash_text, "seeding", "校验已达 100%，已开始做种")
+                        record_verification(plugin, downloader_name, hash_text, "seeding", "校验已达 100%，已开始做种", item)
                     queue.pop(queue_key, None)
                     changed = True
                 except Exception as exc:
@@ -306,7 +317,7 @@ def process_seed_recheck_once(plugin, queue, stop_event=None):
                 continue
             if seed_is_error(state, downloader_type):
                 if item.get("source") == "pieces":
-                    record_verification(plugin, downloader_name, hash_text, "verification_failed", "校验失败，请检查数据路径，任务保持暂停")
+                    record_verification(plugin, downloader_name, hash_text, "verification_failed", "校验失败，请检查数据路径，任务保持暂停", item)
                 item["attempts"] = item.get("attempts", 0) + 1
                 item["last_check"] = time.time()
                 item["updated_at"] = time.time()
