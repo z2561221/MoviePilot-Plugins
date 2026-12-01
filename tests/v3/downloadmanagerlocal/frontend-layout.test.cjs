@@ -1206,3 +1206,40 @@ test('edits typed during a host save survive its readback and can be saved again
     assert.equal(stored.speed_monitor_interval_seconds, 61)
   } finally { view.close() }
 })
+
+
+test('failure cache retry settings keep shared layout, defaults and saved draft', async () => {
+  const view = fixture('Config', {}, { stored: { unknown: 'keep' } })
+  try {
+    await settle()
+    const find = (type, text) => view.all(node => node.type === type && view.text(node) === text && view.visible(node))[0]
+    const field = label => view.all(node => node.props.label === label && view.visible(node))[0]
+    await find('VListItem', 'IYUU铺种').props.onClick()
+    await settle()
+    await find('button', '高级选项').props.onClick()
+    await settle()
+    const toggle = field('失败缓存自动到期重试')
+    const temporary = () => field('临时失败保留（小时）')
+    const permanent = () => field('永久失败保留（天）')
+    assert.equal(toggle.props.modelValue, true)
+    assert.equal(temporary().props.modelValue, 24)
+    assert.equal(permanent().props.modelValue, 7)
+    assert.equal(temporary().props.density, 'compact')
+    assert.equal(permanent().props.variant, 'outlined')
+    temporary().props['onUpdate:modelValue'](48)
+    permanent().props['onUpdate:modelValue'](14)
+    toggle.props['onUpdate:modelValue'](false)
+    await settle()
+    assert.equal(temporary().props.disabled, true)
+    assert.equal(permanent().props.disabled, true)
+    await find('VBtn', '保存配置').props.onClick()
+    await settle()
+    const saved = view.writes.find(item => item.path === 'plugin/ScopedInstance').body
+    assert.equal(saved.iyuu_retry_failed, false)
+    assert.equal(saved.iyuu_retry_hours, 48)
+    assert.equal(saved.iyuu_permanent_retry_days, 14)
+    assert.equal(saved.unknown, 'keep')
+    assert.equal(saved.iyuu_onlyonce, false)
+    assert(view.text().includes('旧缓存从升级后的首次正式运行起计时'))
+  } finally { view.close() }
+})

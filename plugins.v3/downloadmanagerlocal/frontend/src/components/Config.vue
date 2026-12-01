@@ -171,6 +171,7 @@ const defaults = {
   iyuu_size: 0, iyuu_auto_category: false,
   iyuu_labelsafterseed: '已整理,辅种', iyuu_categoryafterseed: '',
   iyuu_clearcache: false,
+  iyuu_retry_failed: true, iyuu_retry_hours: 24, iyuu_permanent_retry_days: 7,
   seed_autostart: true, seed_skipverify: false,
   seed_check_interval: 60, seed_max_wait_minutes: 120,
   speed_monitor_enabled: false, speed_monitor_downloaders: [], speed_monitor_mode: 'auto',
@@ -1889,7 +1890,20 @@ defineExpose({ handleBack })
 
             <!-- ═══ IYUU辅种 · 高级选项 ═══ -->
             <div v-if="activeSub === 'iyuu_advanced'" class="dm-pane">
-              <div class="dm-section-title">辅种后处理</div>
+              <div class="dm-section-title">失败重试</div>
+              <VSwitch v-model="form.iyuu_retry_failed" color="success" inset hide-details label="失败缓存自动到期重试" />
+              <VRow class="mt-2 dm-form-grid">
+                <VCol cols="12" md="6" class="dm-form-field">
+                  <VTextField v-model.number="form.iyuu_retry_hours" label="临时失败保留（小时）" type="number" min="1" max="8760"
+                    :disabled="!form.iyuu_retry_failed" density="compact" variant="outlined" hide-details />
+                </VCol>
+                <VCol cols="12" md="6" class="dm-form-field">
+                  <VTextField v-model.number="form.iyuu_permanent_retry_days" label="永久失败保留（天）" type="number" min="1" max="365"
+                    :disabled="!form.iyuu_retry_failed" density="compact" variant="outlined" hide-details />
+                </VCol>
+              </VRow>
+              <div class="dm-hint mb-3">正式铺种开始时释放到期失败缓存，随后按扫描进度重试；保留成功缓存与站点冷却。旧缓存从升级后的首次正式运行起计时。</div>
+              <div class="dm-section-title mt-4">辅种后处理</div>
               <VTextField v-model.number="form.reseed_max_additions" label="每轮最多新增任务" type="number" min="1" max="1000" density="compact" variant="outlined" hide-details class="mb-3" />
               <VTextarea v-model="form.pieces_torrent_paths" label="Transmission 种子目录（可选）" rows="2" density="compact" variant="outlined" hide-details
                 placeholder="下载器名称=/MoviePilot内可读的种子目录" />

@@ -8,6 +8,7 @@ from ..adapter.moviepilot import create_downloader_helper, list_builtin_sites
 from ..model.state import (
     IYUU_CLEAR_CACHE_KEY,
     IYUU_ERROR_CACHES_KEY,
+    IYUU_FAILURE_CACHE_TIMES_KEY,
     IYUU_PERMANENT_ERROR_CACHES_KEY,
     IYUU_SUCCESS_CACHES_KEY,
 )
@@ -142,6 +143,15 @@ def initialize_runtime_config(plugin, config: dict = None) -> dict:
     plugin._iyuu_auto_category = config.get("iyuu_auto_category", defaults["iyuu_auto_category"])
     plugin._iyuu_labelsafterseed = config.get("iyuu_labelsafterseed") or defaults["iyuu_labelsafterseed"]
     plugin._iyuu_categoryafterseed = config.get("iyuu_categoryafterseed", defaults["iyuu_categoryafterseed"])
+    plugin._iyuu_retry_failed = bool(config.get("iyuu_retry_failed", defaults["iyuu_retry_failed"]))
+    plugin._iyuu_retry_hours = safe_int(config.get("iyuu_retry_hours"), 24, 1, 8760)
+    plugin._iyuu_permanent_retry_days = safe_int(config.get("iyuu_permanent_retry_days"), 7, 1, 365)
+    config.update({
+        "iyuu_retry_failed": plugin._iyuu_retry_failed,
+        "iyuu_retry_hours": plugin._iyuu_retry_hours,
+        "iyuu_permanent_retry_days": plugin._iyuu_permanent_retry_days,
+    })
+    plugin._iyuu_failure_cache_times = deepcopy(config.get(IYUU_FAILURE_CACHE_TIMES_KEY) or {})
     plugin._iyuu_clearcache = config.get(IYUU_CLEAR_CACHE_KEY, defaults["iyuu_clearcache"])
     plugin._iyuu_permanent_error_caches = (
         [] if plugin._iyuu_clearcache else list(config.get(IYUU_PERMANENT_ERROR_CACHES_KEY) or [])
@@ -153,6 +163,8 @@ def initialize_runtime_config(plugin, config: dict = None) -> dict:
         [] if plugin._iyuu_clearcache else list(config.get(IYUU_SUCCESS_CACHES_KEY) or [])
     )
     if plugin._iyuu_clearcache:
+        plugin._iyuu_failure_cache_times = {}
+        config[IYUU_FAILURE_CACHE_TIMES_KEY] = {}
         config[IYUU_PERMANENT_ERROR_CACHES_KEY] = []
         config[IYUU_ERROR_CACHES_KEY] = []
         config[IYUU_SUCCESS_CACHES_KEY] = []

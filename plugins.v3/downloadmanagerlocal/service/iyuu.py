@@ -34,6 +34,7 @@ from ..adapter.moviepilot import (
 )
 from ..model.state import (
     IYUU_PENDING_KEY,
+    IYUU_FAILURE_CACHE_TIMES_KEY,
     iyuu_history_key,
     iyuu_source_key,
     record_iyuu_results,
@@ -44,6 +45,7 @@ from ..utils.torrent_adapter import get_label, get_tracker_urls, normalize_torre
 from .site_tag import create_temporary_tag, forget_temporary_tag, release_temporary_tag
 from .coordination import coordinated, operation_lock, task_blocked
 from .activity import observed
+from .iyuu_cache import cache_times, expire_failures, remember_failure
 from .auto_delete_relations import target_retired
 from .pieces import count_result as count_pieces_result, torrent_metadata
 from .transfer import _transfer_stopped as _base_stopped
@@ -162,6 +164,7 @@ def _run_iyuu_batch(plugin):
         return
     _reset_iyuu_run_counters(plugin)
     try:
+        _prepare_iyuu_caches(plugin, generation)
         _resume_iyuu_postprocess(plugin, generation)
         return _iyuu_auto_seed(plugin, generation)
     except Exception as e:
@@ -173,6 +176,23 @@ def _run_iyuu_batch(plugin):
             logger.error(f"IYUU辅种：异常后保存缓存失败: {save_err}", exc_info=True)
     finally:
         _flush_iyuu_stats(plugin)
+
+
+def _prepare_iyuu_caches(plugin, generation):
+    """仅正式轮在筛选前释放到期失败缓存，继续遵守取消与实例互斥。"""
+    with operation_lock(plugin):
+        if _transfer_stopped(plugin, generation):
+            return
+        removed = expire_failures(plugin)
+        if removed:
+            logger.info(f"IYUU辅种：已释放 {removed} 条到期失败缓存，后续扫描可重试")
+
+
+def _remember_iyuu_failure(plugin, info_hash, generation, *, permanent=False):
+    """网络回包后再次检查代次，避免已停止任务写入新缓存。"""
+    with operation_lock(plugin):
+        if not _transfer_stopped(plugin, generation):
+            remember_failure(plugin, info_hash, permanent=permanent)
 
 
 def _save_batch_caches(plugin, generation):
@@ -462,7 +482,7 @@ def iyuu_download_torrent(plugin, seed: dict, service: ServiceInfo, save_path: s
     plugin._iyuu_total += 1
     site_url, download_page = plugin.iyuu_helper.get_torrent_url(seed.get("sid"))
     if not site_url:
-        append_iyuu_cache(plugin._iyuu_error_caches, seed.get("info_hash"))
+        _remember_iyuu_failure(plugin, seed.get("info_hash"), generation)
         plugin._iyuu_fail += 1
         plugin._iyuu_cached += 1
         return rejected("failed", "IYUU 未提供站点下载地址", "fetch", "missing_site_url")
@@ -476,7 +496,7 @@ def iyuu_download_torrent(plugin, seed: dict, service: ServiceInfo, save_path: s
         return rejected("skipped", "站点未选择，未提交", "prepare", "site_excluded")
     hddolby = is_hddolby_iyuu_site(site_info)
     if not download_page and not hddolby:
-        append_iyuu_cache(plugin._iyuu_error_caches, seed.get("info_hash"))
+        _remember_iyuu_failure(plugin, seed.get("info_hash"), generation)
         plugin._iyuu_fail += 1
         plugin._iyuu_cached += 1
         return rejected("failed", "IYUU 未提供种子下载入口", "fetch", "missing_download_page")
@@ -527,7 +547,7 @@ def iyuu_download_torrent(plugin, seed: dict, service: ServiceInfo, save_path: s
     native_site = bool(native_iyuu_site(site_info))
     torrent_url = iyuu_get_download_url(plugin, seed=seed, site=site_info, base_url=download_page)
     if not torrent_url:
-        append_iyuu_cache(plugin._iyuu_error_caches, seed.get("info_hash"))
+        _remember_iyuu_failure(plugin, seed.get("info_hash"), generation)
         plugin._iyuu_fail += 1
         plugin._iyuu_cached += 1
         return rejected("failed", "未能取得种子下载链接", "fetch", "missing_download_url")
@@ -589,9 +609,9 @@ def iyuu_download_torrent(plugin, seed: dict, service: ServiceInfo, save_path: s
                               'cloudflare', 'timeout', 'Timeout', 'Connection', '连接', '登录', 'Cookie',
                               '换票失败', '临时下载地址失效', '存取令牌', '必读公告', '站点限流')
         if error_msg and any(keyword in error_msg for keyword in transient_keywords):
-            append_iyuu_cache(plugin._iyuu_error_caches, seed.get("info_hash"))
+            _remember_iyuu_failure(plugin, seed.get("info_hash"), generation)
         else:
-            append_iyuu_cache(plugin._iyuu_permanent_error_caches, seed.get("info_hash"))
+            _remember_iyuu_failure(plugin, seed.get("info_hash"), generation, permanent=True)
         logger.error(
             f"IYUU辅种：下载种子文件失败：站点={site_info.get('name')}，"
             f"info_hash={seed.get('info_hash')}，url={safe_torrent_url}，原因={error_msg or '未知'}"
@@ -1181,6 +1201,8 @@ def update_iyuu_config(plugin, config: dict | None = None):
     config["iyuu_permanent_error_caches"] = plugin._iyuu_permanent_error_caches
     config["iyuu_error_caches"] = plugin._iyuu_error_caches
     config["iyuu_success_caches"] = plugin._iyuu_success_caches
+    if hasattr(plugin, "_iyuu_failure_cache_times"):
+        config[IYUU_FAILURE_CACHE_TIMES_KEY] = cache_times(plugin)
     plugin.update_config(config=config)
 
 

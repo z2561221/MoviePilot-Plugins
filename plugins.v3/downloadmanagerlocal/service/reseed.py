@@ -441,6 +441,7 @@ def _run_sources(execution):
         task["scan_pending"] = True
     iyuu._reset_iyuu_run_counters(plugin)
     if not task["preview"]:
+        iyuu._prepare_iyuu_caches(plugin, execution.generation)
         iyuu._resume_iyuu_postprocess(plugin, execution.generation)
     from ..iyuu_helper import IyuuHelper
 

@@ -198,6 +198,7 @@ class DownloadManagerLocal(_PluginBase):
         self._upload_limit_site_rules = {}
         self._iyuu_downloaders = []
         self._iyuu_sites = []
+        self._iyuu_failure_cache_times = {}
         self._iyuu_error_caches = []
         self._iyuu_success_caches = []
         self._iyuu_permanent_error_caches = []

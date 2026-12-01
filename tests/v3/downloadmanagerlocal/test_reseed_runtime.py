@@ -859,3 +859,26 @@ def test_record_redacts_names_and_json_credentials_before_persistence(environmen
                {"name": "passkey=private-site"}, downloader="token=private-target")
     run.flush()
     assert "private-" not in str(environment.stored["reseed_result_0"])
+
+
+@pytest.mark.parametrize("preview", [False, True])
+def test_failure_expiry_is_formal_only_and_keeps_cooldown(environment, monkeypatch, preview):
+    """正式入口释放到期项，预览只读；两者都不能越过现有冷却。"""
+    from app.plugins.downloadmanagerlocal.service import iyuu_cache
+
+    now = 2_000_000_000
+    monkeypatch.setattr(iyuu_cache, "time", lambda: now)
+    monkeypatch.setattr(reseed.time, "time", lambda: now)
+    plugin = environment.plugin
+    plugin._iyuu_error_caches = ["old"]
+    plugin._iyuu_failure_cache_times = {"transient": {"old": now - 86400}}
+    key = "iyuu_" + hashlib.sha256(plugin._iyuu_token.encode()).hexdigest()
+    environment.stored[reseed.LIMITS_KEY] = {key: now + 300}
+    ready = Mock(return_value=(True, ""))
+    plugin.iyuu_helper.ensure_ready = ready
+    execute(environment, preview=preview)
+    assert plugin._iyuu_error_caches == (["old"] if preview else [])
+    assert environment.stored[reseed.LIMITS_KEY] == {key: now + 300}
+    assert environment.additions == []
+    ready.assert_not_called()
+    assert plugin.update_config.call_count == (0 if preview else 1)
