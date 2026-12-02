@@ -326,7 +326,7 @@ def test_hddolby_selects_exact_id_and_checks_actual_info_hash(monkeypatch, hddol
     assert search_calls[0] == {"domain": "uhddolby.com", "keyword": "钢铁侠3", "page": 0}
     assert not legacy_downloads and not plugin._iyuu_error_caches and not plugin._iyuu_permanent_error_caches
     if outcome in ("no_matching_id", "stop_before_get"):
-        assert 1 <= len(search_calls) <= 2
+        assert 1 <= len(search_calls) <= 6
         assert not download_calls and not closed
     else:
         assert download_calls == [("https://www.uhddolby.com/download.php", {
@@ -363,11 +363,100 @@ def test_hddolby_title_fallback_is_lazy_and_bounded(monkeypatch):
         return SimpleNamespace(cn_name="钢铁侠3", en_name="Iron Man 3", title="Another title")
 
     monkeypatch.setattr(hddolby, "MetaInfo", parse)
-    terms = hddolby._search_terms("[ 钢铁侠3 (2013) ] - Iron.Man.3.2013.BluRay")
+    terms = hddolby._search_terms("[ 钢铁侠3 (2013) ] - opaque-release")
     assert next(terms) == "钢铁侠3" and not calls
     assert list(terms) == ["Iron Man 3"]
-    assert calls == ["Iron.Man.3.2013.BluRay"]
+    assert calls == ["opaque-release"]
 
+
+
+@pytest.mark.parametrize("source,expected", [
+    ("[ 甄嬛传 (2011) - S01 ] - 后宫·甄嬛传.Empresses.in.the.Palace.S01.2011.2160p.WEB-DL",
+     ["甄嬛传", "Empresses in the Palace"]),
+    ("[蜘蛛侠：英雄无归 (2021)] - 蜘蛛侠：英雄无归.Spider-Man.No.Way.Home.2021.UHD.BluRay",
+     ["蜘蛛侠：英雄无归", "Spider-Man No Way Home"]),
+    ("[阿凡达：火与烬 (2025)] - Avatar.Fire.and.Ash.2025.2160p.WEB-DL",
+     ["阿凡达：火与烬", "Avatar Fire and Ash"]),
+])
+def test_hddolby_release_title_survives_metadata_parser_unavailable(monkeypatch, source, expected):
+    """真实失败样本即使无法解析元数据，也能去掉季年并补英文片名。"""
+    def unavailable(**_kwargs):
+        """模拟宿主识别模块暂时不可用。"""
+        raise RuntimeError("metadata parser unavailable")
+
+    monkeypatch.setattr(hddolby, "MetaInfo", unavailable)
+    assert list(hddolby._search_terms(source)) == expected
+
+
+@pytest.mark.parametrize("matching_page", [1, 2])
+def test_hddolby_recovers_exact_torrent_from_later_search_page(monkeypatch, hddolby_case, matching_page):
+    """目标在后续页时仍取到同编号种子，并沿用实际 hash 核验后添加。"""
+    plugin, service, config, seed, source, content, _legacy, additions = hddolby_case
+    calls = []
+
+    def browse(**kwargs):
+        """前页只返回其他编号，指定页才返回目标编号。"""
+        page = kwargs["page"]
+        calls.append(page)
+        identity = seed["torrent_id"] if page == matching_page else 40000 + page
+        return [SimpleNamespace(enclosure=f"https://www.uhddolby.com/download.php?id={identity}&downhash=test-ticket")]
+
+    @contextmanager
+    def stream(*_args, **_kwargs):
+        """仅返回当前用例构造的种子，不访问站点。"""
+        yield SimpleNamespace(status_code=200, headers={}, iter_content=lambda **_: iter([content]))
+
+    monkeypatch.setattr(hddolby, "TorrentsChain", lambda: SimpleNamespace(browse=browse))
+    monkeypatch.setattr(hddolby, "RequestUtils", lambda **_: SimpleNamespace(get_stream=stream, close=lambda: None))
+    assert iyuu.iyuu_download_torrent(plugin, seed, service, "/seed", "", source_hash="mother",
+                                      site_info=config, source_name=source)
+    assert calls == list(range(matching_page + 1))
+    assert len(additions) == 1
+
+
+@pytest.mark.parametrize("page_kind,expected_pages", [
+    ("empty", [0, 0]),
+    ("repeated", [0, 1, 0, 1]),
+    ("distinct", [0, 1, 2, 0, 1, 2]),
+])
+def test_hddolby_missing_id_stops_on_empty_repeated_or_page_limit(monkeypatch, hddolby_case,
+                                                               page_kind, expected_pages):
+    """空页或重复页停止当前关键词，正常分页也不能超过六次搜索。"""
+    _plugin, _service, config, seed, source, _content, _legacy, _additions = hddolby_case
+    pages = []
+
+    def browse(**kwargs):
+        """模拟空页、站点忽略页码或始终未出现目标的正常分页。"""
+        page = kwargs["page"]
+        pages.append(page)
+        if page_kind == "empty":
+            return []
+        identity = 40000 if page_kind == "repeated" else 40000 + page
+        return [SimpleNamespace(enclosure=f"https://www.uhddolby.com/download.php?id={identity}&downhash=ticket-{page}")]
+
+    monkeypatch.setattr(hddolby, "TorrentsChain", lambda: SimpleNamespace(browse=browse))
+    monkeypatch.setattr(hddolby, "RequestUtils", lambda **_: pytest.fail("找不到同编号时不能取种"))
+    with pytest.raises(adapter.SiteDownloadError, match="未返回对应编号"):
+        hddolby.request_hddolby_iyuu_torrent(config, seed["torrent_id"], source, lambda: True)
+    assert pages == expected_pages
+
+
+def test_hddolby_cancellation_before_next_page_prevents_more_requests(monkeypatch, hddolby_case):
+    """翻页前取消后不能发下一页、换关键词或创建下载客户端。"""
+    _plugin, _service, config, seed, source, _content, _legacy, _additions = hddolby_case
+    calls = []
+    budgets = iter([True, False])
+
+    def browse(**kwargs):
+        """第一页返回其他编号，让下一步进入分页等待。"""
+        calls.append(kwargs)
+        return [SimpleNamespace(enclosure="https://www.uhddolby.com/download.php?id=40000&downhash=test-ticket")]
+
+    monkeypatch.setattr(hddolby, "TorrentsChain", lambda: SimpleNamespace(browse=browse))
+    monkeypatch.setattr(hddolby, "RequestUtils", lambda **_: pytest.fail("已取消时不能创建下载客户端"))
+    assert hddolby.request_hddolby_iyuu_torrent(config, seed["torrent_id"], source,
+                                               lambda: next(budgets)) is None
+    assert len(calls) == 1
 
 
 def test_fetch_error_exposes_typed_receipt_without_changing_boolean_contract(monkeypatch):
