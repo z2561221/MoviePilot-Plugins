@@ -9,6 +9,7 @@ const vm = require('node:vm')
 const frontend = resolve(__dirname, '../../../plugins.v3/downloadmanagerlocal/frontend')
 const requireFrontend = createRequire(resolve(frontend, 'package.json'))
 const vue = requireFrontend('vue')
+const paginationHelpers = requireFrontend('./src/components/historyPagination.js')
 const compiler = requireFrontend('vue/compiler-sfc')
 const source = readFileSync(resolve(frontend, 'src/components/AutoDeletePane.vue'), 'utf8')
 const parsed = compiler.parse(source)
@@ -25,9 +26,9 @@ function fixture({ get, post, crypto = webcrypto } = {}) {
       ? [{ title: 'QB', value: 'QB', type: 'qbittorrent' }]
       : path.startsWith('auto_delete/history') ? { items: [], total: 0 } : { active: false, state: 'disabled' }))
   const script = parsed.descriptor.scriptSetup.content.replace(/^import .*$/gm, '')
-  const context = { ...vue, URLSearchParams, JSON, Number, Set, Date, console,
+  const context = { ...vue, ...paginationHelpers, ...requireFrontend('./src/components/historyTime.js'), URLSearchParams, JSON, Number, Set, Date, console,
     crypto,
-    defineProps: () => props, defineEmits: () => (name, data) => events.push({ name, data }), defineExpose: () => {},
+    defineProps: () => props, defineEmits: () => (name, data) => events.push({ name, data }), defineExpose: () => {}, useId: () => 'auto-delete-contract',
     onBeforeUnmount: callback => cleanups.push(callback), setInterval: callback => (timers.push(callback), timers.length), clearInterval: () => {},
     document: { visibilityState: 'visible' }, isApiRequestCancellation: reason => reason?.name === 'AbortError',
     getPluginApi: (...args) => { reads.push(args[2]); return getApi(...args) }, postPluginJsonApi: (_api, id, path, body) => {
@@ -37,7 +38,7 @@ function fixture({ get, post, crypto = webcrypto } = {}) {
   }
   vm.createContext(context)
   const scope = vue.effectScope()
-  scope.run(() => vm.runInContext(script + '\nglobalThis.view = {settings, revision, saved, dirty, historyLoading, previewResult, busy, error, message, confirmRule, confirmJobs, selectedJobs, confirmEvidence, acceptHistory, addRule, duplicate, numberValue, save, preview, activate, run, stop, load}', context))
+  scope.run(() => vm.runInContext(script + '\nglobalThis.view = {settings, revision, saved, dirty, historyLoading: {get value(){return history.state.loading}}, previewResult, busy, error, message, confirmRule, confirmJobs, selectedJobs, confirmEvidence, acceptHistory, addRule, duplicate, numberValue, save, preview, activate, run, stop, load}', context))
   return { props, bodies, events, reads, timers, view: context.view, close: () => { cleanups.forEach(callback => callback()); scope.stop() } }
 }
 
@@ -65,12 +66,30 @@ test('numeric zero remains an explicit threshold and blank becomes null', async 
   } finally { instance.close() }
 })
 
+test('rule-local preview submits only that rule without changing the complete draft', async () => {
+  const rules = [
+    { id: 'first', name: '第一条', enabled: true, mode: 'debug', action: 'torrent', conditions: {} },
+    { id: 'second', name: '第二条', enabled: true, mode: 'debug', action: 'torrent', conditions: {} },
+  ]
+  const instance = fixture({ get: async (_api, _id, path) => path === 'auto_delete/config'
+    ? { settings: { ...defaults(), rules }, revision: 1 } : {} })
+  try {
+    await settle()
+    await instance.view.preview(instance.view.settings.value.rules[1])
+    assert.equal(instance.bodies.length, 1)
+    assert.equal(instance.bodies[0].path, 'auto_delete/preview')
+    assert.deepEqual(instance.bodies[0].body.settings.rules.map(rule => rule.id), ['second'])
+    assert.equal(instance.view.settings.value.rules.length, 2)
+    assert.equal(instance.view.dirty.value, false)
+  } finally { instance.close() }
+})
+
 test('seed time supports half an hour without converting the stored unit', async () => {
   const instance = fixture()
   try {
     await settle()
     const rule = { conditions: { seed_hours_min: 168 } }
-    assert(source.includes("['seed_hours_min', '最少做种小时']"))
+    assert(source.includes("['seed_hours_min', '最少做种', '小时']"))
     assert.equal(rule.conditions.seed_hours_min, 168)
     instance.view.numberValue(rule, 'seed_hours_min', 0.5)
     assert.equal(rule.conditions.seed_hours_min, 0.5)

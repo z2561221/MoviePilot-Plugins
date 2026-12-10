@@ -536,7 +536,7 @@ def _collect_ready_seed_hashes(
                 transfer_source = plugin.service_info(source_name) if source_name else None
             torrent_hash = get_hash(torrent, downloader_type)
             if has_iyuu_history(downloader_name, torrent_hash, {}, snapshot):
-                source = "IYUU铺种"
+                source = "IYUU 辅种"
             elif has_transfer_history(downloader_name, torrent_hash, transfer_source, {}, snapshot):
                 source = "转移做种"
             else:
@@ -575,7 +575,7 @@ def _resolve_seed_source(
             if label.strip()
         ]
         if any(label in labels for label in iyuu_labels):
-            return "IYUU铺种"
+            return "IYUU 辅种"
     if plugin._torrent_tags and any(label in labels for label in plugin._torrent_tags):
         return "转移做种"
     return None

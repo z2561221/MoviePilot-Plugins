@@ -1,5 +1,7 @@
 """下载中心全部模块的只读运行摘要，开关不等于正在执行。"""
 
+import os
+
 from app.sdk.logging import logger
 
 from ..model.state import IYUU_PENDING_KEY, TRANSFER_SCHEDULE_KEY
@@ -10,6 +12,48 @@ from ..utils.official_tag import official_label
 from .activity import activity_snapshot
 from .auto_delete import status_result as auto_delete_status
 from .recheck import load_seed_recheck_queue
+
+
+def _transfer_blockers(plugin, downloaders):
+    """返回会阻止已启用转移做种的配置问题。"""
+    if not getattr(plugin, "_enabled", False) or not getattr(plugin, "_transfer_enabled", False):
+        return []
+
+    blockers = []
+    for role, label in (("from", "源下载器"), ("to", "目标下载器")):
+        status = downloaders.get(role, {})
+        if status.get("available"):
+            continue
+        if status.get("configured"):
+            detail = f"{status['name']} 不可用，请检查下载器连接"
+        else:
+            detail = "请在转移做种的基础设置中选择下载器"
+        blockers.append({
+            "key": role,
+            "title": f"{label}{'不可用' if status.get('configured') else '未配置'}",
+            "detail": detail,
+        })
+
+    path = getattr(plugin, "_fromtorrentpath", "")
+    if not path:
+        blockers.append({
+            "key": "source_path",
+            "title": "源种子目录未配置",
+            "detail": "请填写 MoviePilot 可以读取的种子文件保存路径",
+        })
+    else:
+        try:
+            # 只打开目录，不枚举种子，不触发下载器任务。
+            with os.scandir(path):
+                if not os.access(path, os.R_OK | os.X_OK):
+                    raise PermissionError
+        except (OSError, TypeError, ValueError):
+            blockers.append({
+                "key": "source_path",
+                "title": "源种子目录不可访问",
+                "detail": "请检查目录是否存在、已挂载并允许 MoviePilot 读取",
+            })
+    return blockers
 
 
 def build_module_overview(plugin, diagnostics, cards, speed, upload):
@@ -46,18 +90,20 @@ def build_module_overview(plugin, diagnostics, cards, speed, upload):
                         "detail": error or detail, "metrics": metrics, "pending": pending, "error": error})
 
     transfer = cards["transfer"]
+    transfer_issues = _transfer_blockers(plugin, diagnostics.get("downloaders", {}))
     pending_runs = getattr(plugin, "_transfer_pending_runs", {}) or {}
-    append("transfer", "转移做种", transfer["enabled"], transfer["active"],
+    append("transfer", "转移做种", transfer["enabled"], transfer["active"] and not transfer_issues,
            getattr(plugin, "_transfer_running_generation", None) is not None,
            f"整理完成后延迟 {getattr(plugin, '_delay_minutes', 0)} 分钟；兜底扫描{'开启' if transfer['fallback_enabled'] else '关闭'}",
            {"今日成功": transfer["today_success"], "今日兜底": transfer["today_fallback"],
             "截至昨日累计": max(0, transfer["success_total"] - transfer["today_success"]),
             "待到期": len(pending_runs) or len(transfer_schedule.get("items", {}))})
+    modules[-1]["blockers"] = transfer_issues
     iyuu = cards["iyuu"]
     from ..utils.config import is_iyuu_active
 
     ready = is_iyuu_active(plugin)
-    append("iyuu", "IYUU铺种", iyuu["enabled"], ready, bool(activity.get("iyuu")) or getattr(plugin, "_reseed_worker", None) is not None,
+    append("iyuu", "IYUU 辅种", iyuu["enabled"], ready, bool(activity.get("iyuu")) or getattr(plugin, "_reseed_worker", None) is not None,
            "定时辅种已配置" if getattr(plugin, "_iyuu_cron", "") else "等待手动或相关事件触发",
            {"今日成功": iyuu["today_success"], "今日失败": iyuu["today_fail"],
             "截至昨日累计": max(0, iyuu["success_total"] - iyuu["today_success"]), "待后处理": len(iyuu_pending)},

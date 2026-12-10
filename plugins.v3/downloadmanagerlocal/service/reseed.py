@@ -23,11 +23,14 @@ from ..adapter.moviepilot import (
     pieces_hash_url,
     request_pieces_torrent,
 )
+from ..adapter.reseed import verify_data_files
 from ..model.reseed_outcome import capture
 from ..storage import reseed_history
 from ..utils.config import is_iyuu_active
 from ..utils.torrent_adapter import normalize_torrent
 from . import iyuu, pieces
+from .reseed_results import page_results, project_row
+from .reseed_state import task_lock as _lock
 
 TASK_KEY = "reseed_task"
 LIMITS_KEY = "reseed_site_limits"
@@ -37,15 +40,6 @@ PAGE_SIZE = 100
 QUERY_ATTEMPTS = 3
 QUERY_RETRY_DELAYS = (6, 15)
 ACTIVE = {"queued", "running", "cancelling"}
-_INIT_LOCK = threading.Lock()
-
-
-def _lock(plugin):
-    """获取当前插件实例任务锁。"""
-    with _INIT_LOCK:
-        if not hasattr(plugin, "_reseed_lock"):
-            plugin._reseed_lock = threading.RLock()
-        return plugin._reseed_lock
 
 
 def _load(plugin, key):
@@ -54,7 +48,7 @@ def _load(plugin, key):
     if value is None:
         return {}
     if not isinstance(value, dict):
-        raise ValueError("辅助铺种状态数据格式错误")
+        raise ValueError("辅种状态数据格式错误")
     return value
 
 
@@ -79,7 +73,7 @@ def start(plugin, request_id="", preview=False, *,
     with _lock(plugin):
         event = getattr(plugin, "_event", None)
         if not is_iyuu_active(plugin) or (event is not None and event.is_set()):
-            raise ValueError("IYUU 铺种已停止或配置发生变化")
+            raise ValueError("IYUU 辅种已停止或配置发生变化")
         remembered = _load(plugin, REQUESTS_KEY)
         previous = remembered.get(request_id)
         if previous:
@@ -106,7 +100,7 @@ def start(plugin, request_id="", preview=False, *,
         try:
             accepted = add_plugin_once_job(
                 plugin.__class__.__name__, "auxiliary_reseed", plugin._run_reseed_task,
-                "IYUU铺种", delay_seconds=0, func_kwargs={"task_id": task_id},
+                "IYUU 辅种", delay_seconds=0, func_kwargs={"task_id": task_id},
             )
         except Exception:
             accepted = False
@@ -142,54 +136,26 @@ def _result_rows(plugin, task, archived=False):
     rows = reseed_history.rows(plugin, task, archived)
     receipts = reseed_history.receipts(plugin, task["task_id"])
     verifications = {} if archived else _load(plugin, "reseed_verification")
-    for row in rows:
-        if row.get("message") in {"已存在或未提交", "已存在或等待核对提交结果"}:
-            row.update(state="pending", message="旧记录未保存具体原因，提交结果待核实", reason_code="legacy_unknown")
-        identity = f"{row.get('downloader', '')}::{row.get('target_hash', '')}"
-        receipt = receipts.get(identity)
-        if receipt and row.get("state") in {"pending", "added", "checking", "verified", "seeding", "verification_failed"}:
-            row.update(receipt)
-        verification = verifications.get(identity)
-        if (row.get("state") == "added" and verification
-                and not receipt
-                and verification.get("updated_at", 0) >= task.get("created_at", 0)):
-            row.update(state=verification["state"], message=verification["message"], stage="verification")
-        for key in ("message", "source_name", "site", "downloader", "source_downloader"):
-            row[key] = reseed_history.safe_text(row.get(key, ""))
-    return rows
-
-
-def _result_group(row):
-    """将处理状态映射到互斥筛选分组。"""
-    state = row.get("state")
-    if state in {"failed", "verification_failed"}:
-        return "failed"
-    if state in {"added", "checking", "verified", "seeding"}:
-        return "added"
-    return "skipped" if state == "skipped" else "pending"
+    return [project_row(row, task, receipts, verifications) for row in rows]
 
 
 def results(plugin, task_id, offset=0, limit=100, state="all"):
     """先按整个轮次筛选，再分页；不请求站点或下载器。"""
     if state not in {"all", "important", "added", "failed", "pending", "skipped"}:
-        raise ValueError("铺种结果筛选无效")
+        raise ValueError("辅种结果筛选无效")
     with _lock(plugin):
         current = deepcopy(_load(plugin, TASK_KEY))
         archived = current.get("task_id") != task_id
         task = next((item for item in reseed_history.index(plugin) if item["task_id"] == task_id), None) if archived else current
         if not task:
-            raise ValueError("铺种轮次不存在或已超出保留范围，请刷新")
-        rows = _result_rows(plugin, task, archived)
+            raise ValueError("辅种轮次不存在或已超出保留范围，请刷新")
+        offset, limit = max(0, int(offset)), min(PAGE_SIZE, max(1, int(limit)))
+        verifications = {} if archived else _load(plugin, "reseed_verification")
+        selected, total, counts = page_results(plugin, task, archived, offset, limit, state, verifications)
         for key in ("phase", "message"):
             task[key] = reseed_history.safe_text(task.get(key, ""))
-        counts = dict.fromkeys(("added", "failed", "pending", "skipped"), 0)
-        for row in rows:
-            counts[_result_group(row)] += 1
         task.update(counts)
-        filtered = [row for row in rows if state == "all" or _result_group(row) == state
-                    or (state == "important" and _result_group(row) != "skipped")]
-        offset, limit = max(0, int(offset)), min(PAGE_SIZE, max(1, int(limit)))
-        return {"task_id": task_id, "items": filtered[offset:offset + limit], "total": len(filtered),
+        return {"task_id": task_id, "items": selected, "total": total,
                 "task": task, "counts": counts}
 
 
@@ -208,7 +174,7 @@ def stop(plugin, task_id=None):
             try:
                 remove_plugin_once_job(plugin.__class__.__name__, "auxiliary_reseed")
             except RuntimeError:
-                logger.warning("辅助铺种：宿主调度器未初始化，已设置任务停止信号")
+                logger.warning("辅种：宿主调度器未初始化，已设置任务停止信号")
         if task.get("status") in ACTIVE:
             task.update(status="cancelled" if task["status"] == "queued" else "cancelling", message="已请求停止")
             plugin.save_data(TASK_KEY, task)
@@ -238,6 +204,7 @@ class ReseedRun:
         self.counts = {}
         self.seen = set()
         self.existing_targets = {}
+        self.iyuu_site_directory = None
         self.metadata = _load(plugin, "reseed_metadata_cache")
         self.empty_matches = {key: expiry for key, expiry in _load(plugin, "reseed_empty_matches").items()
                               if isinstance(expiry, (int, float)) and expiry > time.time()}
@@ -343,7 +310,7 @@ def run(plugin, task_id):
         if execution is not None:
             execution.record("failed", message, stage="run", reason_code="run_failed")
         task.update(status="failed", phase="运行失败", message=message)
-        logger.error(f"辅助铺种：{message}")
+        logger.error(f"辅种：{message}")
     finally:
         try:
             if execution is not None:
@@ -361,19 +328,6 @@ def run(plugin, task_id):
                 if getattr(plugin, "_reseed_worker", None) is worker:
                     plugin._reseed_worker = None
                     plugin._reseed_execution = None
-
-
-def reserve_submission(plugin, generation):
-    """实际提交前登记本轮名额，旧入口和旧实例保留原有调用约定。"""
-    execution = getattr(plugin, "_reseed_execution", None)
-    if execution is None or getattr(plugin, "_reseed_worker", None) is not threading.current_thread():
-        return True
-    with _lock(plugin):
-        if execution.generation != generation or execution.stopped() or execution.limit_reached():
-            return False
-        execution.task["submission_count"] += 1
-        execution.save()
-        return True
 
 
 def _completed_sources(service):
@@ -410,7 +364,7 @@ def _scan_progress(execution, services, sites):
     if progress.get("context") != signature:
         progress = {"context": signature, "services": {}}
     if not isinstance(progress.get("services"), dict):
-        raise ValueError("铺种扫描断点格式错误")  # noqa: TRY004 持久数据损坏属于可展示的业务错误。
+        raise ValueError("辅种扫描断点格式错误")  # noqa: TRY004 持久数据损坏属于可展示的业务错误。
     return progress
 
 
@@ -450,6 +404,8 @@ def _run_sources(execution):
         execution.record("skipped", "IYUU 正在冷却，本轮等待")
         return
     plugin.iyuu_helper = plugin.iyuu_helper or IyuuHelper(plugin._iyuu_token)
+    if isinstance(plugin.iyuu_helper, IyuuHelper):
+        plugin.iyuu_helper.refresh_sites()
     ready, _ = plugin.iyuu_helper.ensure_ready()
     if not ready:
         execution.cooldown(budget_key, max(60, getattr(plugin.iyuu_helper, "retry_after", 300) or 300))
@@ -460,7 +416,7 @@ def _run_sources(execution):
                 return
             cursor = progress["services"].get(service.name, {}) if progress else {}
             if not isinstance(cursor, dict) or not isinstance(cursor.get("after", ""), str):
-                raise ValueError("铺种扫描断点格式错误")  # noqa: TRY004 保持持久数据校验的业务错误语义。
+                raise ValueError("辅种扫描断点格式错误")  # noqa: TRY004 保持持久数据校验的业务错误语义。
             if cursor.get("done"):
                 task["resumed"] = True
                 continue
@@ -780,25 +736,3 @@ def _pieces_candidate(execution, service, source, metadata, site, torrent_id, bu
         message = str(error) if isinstance(error, ValueError) else f"候选处理失败（{type(error).__name__}）"
         execution.pieces_failure(message, source, site)
         return False
-
-
-def verify_data_files(service, source_hash, metadata):
-    """核对下载器的实际文件名和大小，拒绝重命名后的不明确映射。"""
-    files = service.instance.get_files(source_hash)
-    if isinstance(files, dict):
-        files = list(files.values())
-    if not files:
-        raise ValueError("下载器未返回可核验的文件清单")
-    actual = []
-    for item in files:
-        if isinstance(item, dict):
-            name = item.get("name")
-            length = item.get("size", item.get("length"))
-        else:
-            name = getattr(item, "name", None)
-            length = getattr(item, "size", getattr(item, "length", None))
-        if not name or length is None:
-            raise ValueError("下载器文件清单缺少路径或长度")
-        actual.append([str(name).replace("\\", "/"), int(length)])
-    if sorted(actual) != sorted(metadata["files"]):
-        raise ValueError("数据文件已重命名或布局变化，无法复用目标路径")

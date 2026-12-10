@@ -56,6 +56,8 @@ def initialize_runtime_config(plugin, config: dict = None) -> dict:
     for key, value in upload_limit_config.items():
         setattr(plugin, f"_{key}", value)
 
+    config.pop("speed_monitor_notification_type", None)
+    config.pop("speed_monitor_notify_type", None)
     config.update(monitor_config)
     config.update(upload_limit_config)
     defaults = PLUGIN_CONFIG_DEFAULTS
@@ -87,7 +89,7 @@ def initialize_runtime_config(plugin, config: dict = None) -> dict:
     plugin._fromtorrentpath = config.get("fromtorrentpath", defaults["fromtorrentpath"])
     plugin._nopaths = config.get("nopaths", defaults["nopaths"])
     plugin._transferemptylabel = config.get("transferemptylabel", defaults["transferemptylabel"])
-    plugin._add_torrent_tags = config.get("add_torrent_tags") or ""
+    plugin._add_torrent_tags = config.get("add_torrent_tags", defaults["add_torrent_tags"])
     plugin._torrent_tags = (
         plugin._add_torrent_tags.strip().split(",")
         if plugin._add_torrent_tags

@@ -1,7 +1,7 @@
 """下载管理插件 - API 路由实现"""
 
 from datetime import datetime
-from typing import TypeVar
+from typing import Literal, TypeVar
 
 from app import schemas
 from app.sdk.logging import logger
@@ -24,10 +24,10 @@ from ..model.api import (
     TagCleanupExecuteResult,
     TagCleanupScanRequest,
     TagCleanupScanResult,
-    TagCompletionExecuteRequest,
     TagCompletionCancelRequest,
-    TagCompletionScanRequest,
+    TagCompletionExecuteRequest,
     TagCompletionResultResponse,
+    TagCompletionScanRequest,
     TagCompletionTaskResult,
     UploadLimitDisableResult,
     UploadLimitReallocateResult,
@@ -50,13 +50,6 @@ from ..service.site_tag import (
     execute_tag_cleanup,
     scan_and_clean_tags,
 )
-from ..service.tag_completion import (
-    cancel_tag_completion_task,
-    get_tag_completion_result,
-    get_tag_completion_status,
-    submit_tag_completion_execute,
-    submit_tag_completion_scan,
-)
 from ..service.speed_baseline import suggest_thresholds
 from ..service.speed_decision import resolve_reference_speed
 from ..service.speed_monitor import (
@@ -64,6 +57,14 @@ from ..service.speed_monitor import (
     load_speed_monitor_runtime_snapshot,
     reset_speed_monitor_baseline,
 )
+from ..service.tag_completion import (
+    cancel_tag_completion_task,
+    get_tag_completion_result,
+    get_tag_completion_status,
+    submit_tag_completion_execute,
+    submit_tag_completion_scan,
+)
+from ..service.transfer import submit_transfer_once, transfer_status
 from ..service.upload_limit_worker import stop_upload_limit_worker
 from ..service.upload_limiter import (
     get_upload_limit_status,
@@ -72,9 +73,40 @@ from ..service.upload_limiter import (
     run_upload_limit_cycle,
     scan_upload_limit_site_tags,
 )
+from ..storage.rename_history import page as rename_page
+from ..storage.rename_history import save_records
 from ..utils.config import is_iyuu_active, is_speed_monitor_active
 
 BusinessModelT = TypeVar("BusinessModelT", bound=ApiBusinessModel)
+
+
+class TransferStatusResult(BaseModel):
+    """单次转移任务与当前生效配置的只读投影，不表示成功转移数量。"""
+
+    state: Literal["idle", "queued", "running", "stopping", "stopped", "failed", "disabled", "blocked"]
+    task_id: str
+    plugin_enabled: bool
+    transfer_enabled: bool
+    ready: bool
+    message: str
+
+
+def api_transfer_status(plugin) -> TransferStatusResult:
+    """读取本实例转移状态，不扫描或操作真实下载器。"""
+    return TransferStatusResult.model_validate(transfer_status(plugin))
+
+
+def api_transfer_run(plugin, payload: EmptyRequest) -> schemas.Response[TransferStatusResult]:
+    """管理权限由路由依赖核验；受理单次任务但不保存任何配置。"""
+    try:
+        status = TransferStatusResult.model_validate(submit_transfer_once(plugin))
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except OSError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    return schemas.Response[TransferStatusResult](success=True, message=status.message, data=status)
 
 
 def _request_dict(payload: BaseModel | dict | None) -> dict:
@@ -564,37 +596,13 @@ def api_tag_completion_cancel(plugin, payload: TagCompletionCancelRequest):
     )
 
 
+@serialized_rename_state
 def api_rename_history(plugin, page: int = 1, page_size: int = 15):
-    """返回重命名历史记录（支持分页）"""
+    """只从分页副本读取当前页；旧索引未就绪时保持兼容读取。"""
     page = max(1, int(page or 1))
     page_size = min(100, max(1, int(page_size or 15)))
-    records = plugin.get_data(RENAME_RECORDS_KEY) or {}
     retry_state = plugin.get_data(RENAME_RETRY_STATE_KEY) or {}
-    archived_hashes = {
-        record_hash
-        for record_hash, state in retry_state.items()
-        if isinstance(state, dict) and state.get("archived")
-    } if isinstance(retry_state, dict) else set()
-    items = []
-    for record_hash, record in records.items():
-        if not isinstance(record, dict):
-            continue
-        if record_hash in archived_hashes:
-            continue
-        item = dict(record)
-        item["hash"] = item.get("hash") or record_hash
-        items.append(item)
-    all_items = sorted(items, key=lambda x: x.get("time", ""), reverse=True)
-    total = len(all_items)
-    start = (page - 1) * page_size
-    end = start + page_size
-    return RenamePageResult.model_validate({
-        "total": total,
-        "page": page,
-        "page_size": page_size,
-        "total_pages": max(1, -(-total // page_size)),
-        "items": all_items[start:end]
-    })
+    return RenamePageResult.model_validate(rename_page(plugin, page, page_size, retry_state=retry_state))
 
 
 @serialized_rename_state
@@ -603,7 +611,7 @@ def api_delete_rename_history(plugin, hash: str = ""):
     records = plugin.get_data(RENAME_RECORDS_KEY) or {}
     if hash in records:
         del records[hash]
-        plugin.save_data(RENAME_RECORDS_KEY, records)
+        save_records(plugin, records, {hash})
         return _operation_response(
             {"code": 0, "msg": "已删除", "hash": hash},
             HashActionResult,
@@ -672,7 +680,7 @@ def api_recovery_torrent(plugin, hash: str = ""):
         record["success"] = True
         record["time"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         records[hash] = record
-        plugin.save_data(RENAME_RECORDS_KEY, records)
+        save_records(plugin, records, {hash})
         logger.info(f"种子恢复成功: {hash} → {original_name}")
         return _operation_response(
             {"code": 0, "msg": f"已恢复为: {original_name}", "hash": hash},

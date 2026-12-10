@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from queue import Empty, Full, Queue
-from threading import Event, RLock, Thread
+from threading import Event, RLock, Thread, current_thread
 from time import time
 from uuid import uuid4
 
@@ -220,13 +220,13 @@ def start_runtime(plugin):
             logger.info(f"同步删除执行器已启动：保留 {len(runtime.store.summaries())} 条历史，等待 Emby 删除通知")
 
 
-def stop_runtime(plugin):
+def stop_runtime(plugin, join_timeout=5.0):
     """关闭准入，当前操作返回后旧 worker 不再继续下一项删除。"""
     runtime = getattr(plugin, "_sync_delete_runtime", None)
     if runtime:
         runtime.stop.set()
-        if runtime.thread:
-            runtime.thread.join(timeout=5)
+        if runtime.thread and runtime.thread is not current_thread():
+            runtime.thread.join(timeout=max(0.0, float(join_timeout)))
 
 
 def receive_webhook(plugin, event):

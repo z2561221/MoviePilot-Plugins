@@ -26,7 +26,8 @@ def test_split_downloader_history_cleans_actual_destination(monkeypatch):
         )),
     )
     monkeypatch.setattr(iyuu, "get_url_domain", lambda url: "example.invalid")
-    monkeypatch.setattr(iyuu, "get_site_indexer", lambda domain: {"url": "https://example.invalid", "id": 1})
+    monkeypatch.setattr(iyuu, "load_iyuu_site_directory",
+                        lambda: lambda _: ({"url": "https://example.invalid", "id": 1}, ""))
     monkeypatch.setattr(iyuu, "iyuu_auto_service_info", lambda p: target)
     def submit(plugin, **kwargs):
         added.append(kwargs["service"].name)

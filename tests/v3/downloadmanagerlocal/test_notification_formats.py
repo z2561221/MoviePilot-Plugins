@@ -40,7 +40,7 @@ def test_speed_alert_routes_html_and_keeps_risk_with_long_fields(monkeypatch):
     ])
     messages = []
     plugin = SimpleNamespace(
-        _speed_monitor_telegram_userid="1001", _speed_monitor_notification_type="Plugin",
+        _speed_monitor_telegram_userid="1001", _speed_monitor_notify=True,
         post_message=lambda **kwargs: messages.append(kwargs),
     )
     session = SimpleNamespace(

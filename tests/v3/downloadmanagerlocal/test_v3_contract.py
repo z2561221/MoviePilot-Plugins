@@ -27,8 +27,10 @@ def test_all_plugin_routes_declare_concrete_v3_models() -> None:
 
     routes = plugin.get_api()
 
-    assert len(routes) == 45
+    assert len(routes) == 47
     assert {route["path"] for route in routes} == {
+        "/transfer/status",
+        "/transfer/run",
         "/reseed/status",
         "/reseed/history",
         "/reseed/results",
@@ -78,6 +80,7 @@ def test_all_plugin_routes_declare_concrete_v3_models() -> None:
         assert route["auth"] == "bear"
         assert route.get("response_model") not in {None, dict, list}
     bare_paths = {
+        "/transfer/status",
         "/sync_delete/options",
         "/sync_delete/history",
         "/permissions",

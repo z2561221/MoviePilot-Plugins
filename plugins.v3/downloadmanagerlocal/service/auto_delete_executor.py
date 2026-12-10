@@ -76,7 +76,7 @@ def refetch(runtime, snapshot, rules):
 
 def validate_live_match(runtime, job, rule, current, *, existing):
     """新任务复核全部条件，旧暂停任务只沿用用户接受的动态历史依据。"""
-    from .auto_delete import evidence_digest
+    from ..model.auto_delete_policy import evidence_digest
 
     if evidence_digest(job) != job["evidence_fingerprint"]:
         raise ValueError("暂停前证据不完整或已变化")

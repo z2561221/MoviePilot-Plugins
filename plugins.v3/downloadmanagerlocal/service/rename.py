@@ -1,6 +1,5 @@
 """种子重命名服务实现。"""
 
-import json
 import re
 from datetime import datetime
 from pathlib import Path
@@ -11,10 +10,13 @@ from app.schemas.types import MediaType
 from app.sdk.logging import logger
 from app.sdk.media import MetaBase, MetaInfo, resolve_media_identity
 from bencode import bdecode
+from sqlalchemy.exc import SQLAlchemyError
 
 from ..adapter.moviepilot import get_download_history_by_hash
-from ..model.state import IYUU_SOURCE_KEY_PREFIX, RENAME_RECORDS_KEY, iyuu_source_key
+from ..model.state import RENAME_RECORDS_KEY, iyuu_source_key
 from ..service.archive import get_rename_retry_state, serialized_rename_state
+from ..storage.iyuu_legacy_relations import legacy_scope, legacy_source_hash
+from ..storage.rename_history import save_records
 from ..utils.name_cleaner import (
     clean_torrent_original_name,
     collect_retry_rename_hashes,
@@ -31,8 +33,8 @@ def _set_meta_attr(meta: MetaBase, attr: str, value: str) -> None:
     try:
         if hasattr(meta, attr):
             setattr(meta, attr, value)
-    except Exception:
-        pass
+    except (AttributeError, TypeError, ValueError) as error:
+        logger.debug(f"命名元数据字段不可写（{type(error).__name__}）")
 
 
 def _clean_meta_for_rename(meta: MetaBase) -> None:
@@ -104,7 +106,7 @@ def save_rename_record(plugin, torrent_hash: str, original_name: str, after_name
         "reason": reason,
         "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
-    plugin.save_data(RENAME_RECORDS_KEY, records)
+    save_records(plugin, records, {torrent_hash})
     if success:
         clear_state = getattr(plugin, "clear_rename_retry_state", None)
         if callable(clear_state):
@@ -274,11 +276,6 @@ def _build_original_name_candidate_items(
     return candidates
 
 
-def _get_original_torrent_name_candidates(plugin, torrent_hash: str) -> list:
-    """读取源 .torrent 中可用于识别的原始名称候选。"""
-    return [item["name"] for item in _build_original_name_candidate_items(plugin, torrent_hash)]
-
-
 def _score_original_name_candidate(value) -> int:
     """根据发布名特征和污染特征给候选原始名称打分。"""
     if isinstance(value, dict):
@@ -363,32 +360,8 @@ def _is_iyuu_seed_tags(plugin, tags: list) -> bool:
 
 
 def _find_iyuu_source_hash_from_files(plugin, torrent_hash: str) -> str:
-    """从插件数据文件中反查辅种 hash 对应的母种 hash。"""
-    get_data_path = getattr(plugin, "get_data_path", None)
-    if not callable(get_data_path):
-        return ""
-    try:
-        data_dir = Path(get_data_path())
-    except Exception:
-        return ""
-    if not data_dir.exists() or not data_dir.is_dir():
-        return ""
-    for path in data_dir.glob("iyuu_*"):
-        if path.name.startswith(IYUU_SOURCE_KEY_PREFIX) or not path.is_file():
-            continue
-        source_hash = path.stem.replace("iyuu_", "", 1)
-        if not source_hash or source_hash == path.stem:
-            source_hash = path.name.replace("iyuu_", "", 1)
-        if not source_hash:
-            continue
-        try:
-            history = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        for item in history or []:
-            if isinstance(item, dict) and torrent_hash in (item.get("torrents") or []):
-                return source_hash
-    return ""
+    """旧文件关系在同一补刀批次只建立一次反向索引。"""
+    return legacy_source_hash(plugin, torrent_hash)
 
 
 def _find_iyuu_source_hash(plugin, torrent_hash: str) -> str:
@@ -400,8 +373,8 @@ def _find_iyuu_source_hash(plugin, torrent_hash: str) -> str:
         source_hash = plugin.get_data(iyuu_source_key(hash_text))
         if source_hash:
             return str(source_hash)
-    except Exception:
-        pass
+    except (OSError, ValueError, TypeError, RuntimeError, SQLAlchemyError) as error:
+        logger.debug(f"辅种反向关系读取失败，检查兼容记录（{type(error).__name__}）")
     return _find_iyuu_source_hash_from_files(plugin, hash_text)
 
 
@@ -507,6 +480,7 @@ def rename_torrent(plugin, dl, dl_type: str, torrent_hash: str, torrent_name: st
         return False
 
 
+@legacy_scope
 def retry_failed_renames(plugin, to_service):
     """对目标下载器中之前重命名失败的种子进行补刀并返回逐项统计。"""
     generation = int(getattr(plugin, "_transfer_stop_generation", 0) or 0)
@@ -733,11 +707,11 @@ def rename_iyuu_torrent_by_source_record(plugin, dl, dl_type, torrent_hash, torr
             dl.qbc.torrents_rename(torrent_hash=torrent_hash, new_torrent_name=new_name)
         else:
             dl.rename_torrent(torrent_hash, new_name)
-        logger.info(f"IYUU铺种重命名成功(复用母种): {torrent_name} → {new_name}")
+        logger.info(f"IYUU 辅种重命名成功(复用母种): {torrent_name} → {new_name}")
         save_rename_record(plugin, torrent_hash, torrent_name, new_name, True, "")
         return new_name
     except Exception as e:
-        logger.error(f"IYUU铺种重命名失败(复用母种) hash={torrent_hash}: {e}")
+        logger.error(f"IYUU 辅种重命名失败(复用母种) hash={torrent_hash}: {e}")
         return None
 
 

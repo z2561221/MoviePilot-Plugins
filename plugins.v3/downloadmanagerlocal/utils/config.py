@@ -19,7 +19,7 @@ SPEED_MONITOR_CONFIG_DEFAULTS = {
     "speed_monitor_consecutive_abnormal_samples": 2,
     "speed_monitor_manual_speed_bps": {},
     "speed_monitor_floor_speed_bps": {},
-    "speed_monitor_notification_type": "Plugin",
+    "speed_monitor_notify": True,
 }
 
 UPLOAD_LIMIT_CONFIG_DEFAULTS = {
@@ -77,7 +77,7 @@ PLUGIN_CONFIG_DEFAULTS = {
     "iyuu_nopaths": "",
     "iyuu_size": 0,
     "iyuu_auto_category": False,
-    "iyuu_labelsafterseed": "已整理,辅种",
+    "iyuu_labelsafterseed": "🌱铺种",
     "iyuu_categoryafterseed": "",
     "seed_autostart": True,
     "seed_skipverify": False,
@@ -216,9 +216,9 @@ def normalize_speed_monitor_config(config: dict | None) -> dict:
     if mode not in {"auto", "manual"}:
         mode = SPEED_MONITOR_CONFIG_DEFAULTS["speed_monitor_mode"]
 
-    notification_type = source.get("speed_monitor_notification_type")
-    if not isinstance(notification_type, str) or not notification_type.strip():
-        notification_type = SPEED_MONITOR_CONFIG_DEFAULTS["speed_monitor_notification_type"]
+    notify = source.get("speed_monitor_notify")
+    if not isinstance(notify, bool):
+        notify = SPEED_MONITOR_CONFIG_DEFAULTS["speed_monitor_notify"]
 
     return {
         "speed_monitor_enabled": bool(source.get("speed_monitor_enabled", False)),
@@ -248,7 +248,7 @@ def normalize_speed_monitor_config(config: dict | None) -> dict:
         "speed_monitor_floor_speed_bps": _positive_speed_mapping(
             source.get("speed_monitor_floor_speed_bps")
         ),
-        "speed_monitor_notification_type": notification_type.strip(),
+        "speed_monitor_notify": notify,
     }
 
 

@@ -4,20 +4,39 @@ from __future__ import annotations
 
 import html
 import time
+from contextlib import nullcontext
 from typing import Any
 
-from contextlib import nullcontext
-
 from ..adapter.auto_delete import binding_of
-from ..utils.torrent_adapter import TORRENT_ACTIVE, delete_torrent_with_files, normalize_torrent
+from ..utils.torrent_adapter import (
+    TORRENT_ACTIVE,
+    delete_torrent_with_files,
+    normalize_torrent,
+)
 from .coordination import operation_lock, operation_stopped, task_blocked
 from .speed_notification import (
     build_speed_monitor_callback,
+    is_telegram_channel,
     original_message_kwargs,
     parse_speed_monitor_callback,
-    resolve_notification_type,
+    plugin_notification_type,
     validate_speed_monitor_callback,
 )
+
+
+def handle_speed_message_action_event(plugin: Any, event: Any) -> bool:
+    """识别当前插件 Telegram 回调并转交后续速度监控处理器。"""
+    event_data = getattr(event, "event_data", None) or {}
+    if event_data.get("plugin_id") != plugin.__class__.__name__:
+        return False
+    if not is_telegram_channel(event_data.get("channel")):
+        return False
+    if not parse_speed_monitor_callback(event_data.get("text")):
+        return False
+    handler = getattr(plugin, "_speed_monitor_callback_handler", None)
+    if callable(handler):
+        return bool(handler(event_data))
+    return process_speed_message_action(plugin, event_data)
 
 
 def _find_alert_by_token(runtime: Any, token: str) -> dict | None:
@@ -84,10 +103,7 @@ def _post_action_card(
     except ImportError:
         pass
     kwargs = {
-        "mtype": resolve_notification_type(
-            getattr(plugin, "_speed_monitor_notification_type", "Plugin"),
-            notification_type,
-        ),
+        "mtype": plugin_notification_type(notification_type),
         "title": title,
         "text": html.escape(text),
         "parse_mode": "HTML",
@@ -110,7 +126,8 @@ def _post_action_card(
     }
     if _edit_action_card(plugin, edit_kwargs):
         return
-    plugin.post_message(**kwargs)
+    if getattr(plugin, "_speed_monitor_notify", True):
+        plugin.post_message(**kwargs)
 
 
 def _edit_action_card(

@@ -7,6 +7,7 @@ from functools import wraps
 from threading import RLock
 
 from ..model.state import RENAME_RECORDS_KEY, RENAME_RETRY_STATE_KEY
+from ..storage.rename_history import save_records
 
 _LOCK_INIT = RLock()
 
@@ -191,7 +192,7 @@ def restore_rename_archive(plugin, torrent_hash: str) -> dict:
     record = records.get(hash_text)
     if isinstance(record, dict):
         record["time"] = restored_at
-        plugin.save_data(RENAME_RECORDS_KEY, records)
+        save_records(plugin, records, {hash_text})
     return {"code": 0, "msg": "已恢复，后续将重新参与补刀", "hash": hash_text}
 
 

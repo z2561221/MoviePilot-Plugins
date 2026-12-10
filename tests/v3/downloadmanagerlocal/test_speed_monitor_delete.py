@@ -71,7 +71,7 @@ class FakeDownloader:
 class FakePlugin:
     """提供回调动作所需的运行态、下载器和消息接口。"""
 
-    _speed_monitor_notification_type = "Plugin"
+    _speed_monitor_notify = True
 
     def __init__(self, runtime, downloader, downloader_type="qbittorrent"):
         """绑定速度监控运行态和 fake 下载器。"""

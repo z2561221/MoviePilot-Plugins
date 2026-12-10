@@ -2,10 +2,7 @@
 
 import hashlib
 import re
-import time
 from contextlib import suppress
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 from pathlib import PurePosixPath
 
 from app.sdk.logging import logger
@@ -13,6 +10,7 @@ from bencode import bdecode
 
 from ..adapter.moviepilot import is_flux_site, pieces_hash_url, request_pieces_res
 from ..model.state import record_pieces_result
+from ..utils.http import retry_after_seconds
 
 MAX_TORRENT_BYTES = 16 * 1024 * 1024
 
@@ -22,7 +20,7 @@ def count_result(plugin, *, success: bool) -> None:
     with suppress(Exception):
         record_pieces_result(plugin, success=success)
         return
-    logger.warning("辅助铺种统计未能写入；不重放本次铺种操作")
+    logger.warning("辅种补查统计未能写入；不重放本次辅种操作")
 
 
 def parse_site_keys(text: str, sites: list[dict]) -> list[dict]:
@@ -61,7 +59,7 @@ def parse_site_keys(text: str, sites: list[dict]) -> list[dict]:
             raise ValueError(f"第 {line_number} 行重复站点的配置不一致")
         resolved[identity] = site
     if not resolved:
-        raise ValueError("请填写辅助铺种站点的查询路径与凭据")
+        raise ValueError("请填写辅种补查站点的查询路径与凭据")
     return list(resolved.values())
 
 
@@ -119,6 +117,13 @@ def _path_component(value: bytes) -> str:
     return text
 
 
+def torrent_info_hash(content: bytes) -> str:
+    """Hash the original info bytes without imposing Pieces layout requirements."""
+    if not 0 < len(content) <= MAX_TORRENT_BYTES:
+        raise ValueError("torrent 内容为空或超过大小限制")
+    return hashlib.sha1(_raw_info(content)).hexdigest()
+
+
 def torrent_metadata(content: bytes) -> dict:
     """解析整种指纹、真实 info hash 和按分片顺序排列的文件布局。"""
     if not isinstance(content, bytes) or not 0 < len(content) <= MAX_TORRENT_BYTES:
@@ -164,22 +169,6 @@ def verify_target(source: dict, target: dict) -> None:
     """要求目标与来源分片及完整文件路径逐项一致。"""
     if any(source[key] != target[key] for key in ("pieces_hash", "piece_length", "total", "files")):
         raise ValueError("目标分片、大小或文件布局与来源不一致")
-
-
-def retry_after_seconds(headers: dict, default: int = 300) -> int:
-    """解析限流响应头，兼容秒数、HTTP 日期和重置时间戳。"""
-    raw = str(headers.get("Retry-After") or "").strip()
-    try:
-        if raw.isdecimal():
-            return max(1, int(raw))
-        if raw:
-            return max(1, int((parsedate_to_datetime(raw) - datetime.now(timezone.utc)).total_seconds()))
-        reset = float(headers.get("X-RateLimit-Reset") or 0)
-        if reset > time.time():
-            return max(1, int(reset - time.time()))
-    except (ValueError, TypeError, OverflowError):
-        pass
-    return default
 
 
 def query_site(site: dict, fingerprints: list[str]) -> tuple[dict, int, str]:

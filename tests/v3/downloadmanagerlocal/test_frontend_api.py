@@ -9,6 +9,26 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 API_MODULE = REPO_ROOT / "plugins.v3/downloadmanagerlocal/frontend/src/components/api.js"
 
 
+def test_v33_frontend_shell_units_and_help_contract() -> None:
+    config = (API_MODULE.parent / "Config.vue").read_text(encoding="utf-8")
+    page = (API_MODULE.parent / "Page.vue").read_text(encoding="utf-8")
+    form = (API_MODULE.parent / "form-layout.css").read_text(encoding="utf-8")
+    for source in [config, page]:
+        assert 'density="comfortable" height="64" class="dm-toolbar"' in source
+        assert 'density="compact" nav' in source
+        assert 'class="dm-progress-slot"' in source
+    assert "currentSubs.value.length > 1" in config
+    assert '<VDivider v-if="showSubtabs"' in config
+    for label, suffix in [("新种宽限", "分钟"), ("总上限", "KiB/s"),
+                          ("时长倍数", "倍"), ("检查间隔", "秒")]:
+        assert f'label="{label}" suffix="{suffix}"' in config
+    assert "grid-template-columns: minmax(0, 1fr) auto" in form
+    assert "border-inline-start: 3px" not in form
+    for help_name in ["辅种补查格式", "命名变量", "标签映射语法"]:
+        assert f'aria-label="{help_name}"' in config
+    assert 'aria-label="周期语法"' not in config
+
+
 def test_page_ignores_stale_history_and_unmounted_errors() -> None:
     """执行实际页面脚本，验证乱序响应和销毁后错误不能回写。"""
     script = r'''
@@ -21,7 +41,7 @@ def test_page_ignores_stale_history_and_unmounted_errors() -> None:
       const getApi = (api, id, path) => new Promise((resolve, reject) => pending.push({path, resolve, reject}));
       const build = new Function('ref', 'computed', 'watch', 'onMounted', 'onBeforeUnmount',
         'defineProps', 'defineEmits', 'getPluginApi', 'postPluginApi',
-        source + '\nreturn {loadHistory, page, records, error, loading, nextPage, overview, overviewFeatureCards};');
+        source + '\nreturn {loadHistory, namingHistory, records, overview, overviewFeatureCards};');
       globalThis.document = { removeEventListener() {} };
       const state = build(value => ({value}), get => ({get value() { return get(); }}), () => {},
         () => {}, fn => cleanups.push(fn), () => props, () => () => {}, getApi, () => {});
@@ -33,20 +53,30 @@ def test_page_ignores_stale_history_and_unmounted_errors() -> None:
       assert.equal(state.overviewFeatureCards.value[1].desc, '成功 0 · 失败 0 · 累计 110');
       const first = state.loadHistory(), second = state.loadHistory();
       pending[1].resolve({items: [{hash: 'page1'}], total: 45}); await second;
-      state.nextPage();
+      const next = state.loadHistory(2);
       pending[2].resolve({items: [{hash: 'page2'}], total: 45});
-      await new Promise(resolve => setImmediate(resolve));
+      await next;
       pending[0].resolve({items: [{hash: 'old-page1'}], total: 45}); await first;
-      assert.equal(state.page.value, 2);
+      assert.equal(state.namingHistory.state.page, 2);
       assert.equal(state.records.value[0].hash, 'page2');
       const last = state.loadHistory();
       for (const cleanup of cleanups) cleanup();
+      paginationScope.stop();
       pending[3].reject(new Error('late error')); await last;
-      assert.equal(state.error.value, '');
+      assert.equal(state.namingHistory.state.error, '');
       assert.equal(state.records.value[0].hash, 'page2');
     '''
     result = _run_node(script)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_detail_has_six_tabs_and_keeps_diagnostics_off_the_frontend() -> None:
+    source = (API_MODULE.parent / "Page.vue").read_text(encoding="utf-8")
+    tabs = source.split("const tabs = [", 1)[1].split("]", 1)[0]
+    assert tabs.count("{ key:") == 6
+    assert "diagnostics" not in source
+    assert 'props.show_switch && canManage' in source
+    assert ':loading="activeLoading"' in source
 
 
 def test_overview_uses_one_request_and_rejects_stale_instance_response() -> None:
@@ -86,11 +116,21 @@ def _run_node(script: str) -> subprocess.CompletedProcess[str]:
     """用 Node ESM 执行一段 API helper 合同断言。"""
     script = (
         f"import {{isApiRequestCancellation as requestCancelled}} from {API_MODULE.as_uri()!r};\n"
+        f"import {{HISTORY_PAGE_SIZE, useHistoryPagination}} from {(API_MODULE.parent / 'historyPagination.js').as_uri()!r};\n"
+        f"import {{moduleOverviewStatus}} from {(API_MODULE.parent / 'overviewStatus.js').as_uri()!r};\n"
+        f"import {{formatHistoryTime}} from {(API_MODULE.parent / 'historyTime.js').as_uri()!r};\n"
+        f"import {{effectScope}} from {(API_MODULE.parents[2] / 'node_modules/vue/dist/vue.runtime.esm-bundler.js').as_uri()!r};\n"
+        "const paginationScope = effectScope();\n"
+        "globalThis.HISTORY_PAGE_SIZE = HISTORY_PAGE_SIZE;\n"
+        "globalThis.useHistoryPagination = () => paginationScope.run(useHistoryPagination);\n"
         "globalThis.isApiRequestCancellation = requestCancelled;\n"
+        "globalThis.moduleOverviewStatus = moduleOverviewStatus;\n"
+        "globalThis.formatHistoryTime = formatHistoryTime;\n"
         "globalThis.defineExpose = exposed => {\n"
         "  if (typeof exposed.handleBack !== 'function') throw new Error('missing handleBack');\n"
         "};\n"
-        "globalThis.getManagementPermission = async () => ({can_manage:true});\n" + script
+        "globalThis.getManagementPermission = async () => ({can_manage:true});\n"
+        "globalThis.useId = () => 'contract-instance';\n" + script
     )
     return subprocess.run(
         ["node", "--input-type=module", "--eval", script],
@@ -162,9 +202,10 @@ def test_page_actions_do_not_write_back_after_instance_change_or_cancellation() 
           const props={pluginId:'A',api:{}};
           const request=(...args)=>new Promise((resolve,reject)=>pending.push({args,resolve,reject}));
           const build=new Function('ref','computed','watch','onMounted','onBeforeUnmount','defineProps','defineEmits','getPluginApi','postPluginApi',
-            source+'\nreturn {doRecovery,doDelete,doRetryRenames,doRetryRename,restoreArchive,deleteArchive,actionMsg,activeTab};');
+            source+'\nreturn {doRecovery,doDelete,doRetryRenames,doRetryRename,restoreArchive,deleteArchive,actionMsg,activeTab,loadPermissions};');
           const state=build(value=>({value}),get=>({get value(){return get()}}),(source,cb)=>watchers.push(cb),
             ()=>{},fn=>cleanups.push(fn),()=>props,()=>()=>{},request,request);
+          await state.loadPermissions();
           const work=state[action]('hash');
           if(cancelled)pending[0].reject({code:'ERR_CANCELED',message:'cancelled'});
           else {props.pluginId='B';watchers[0]();pending[0].resolve({code:0,msg:'old result'});}
@@ -200,9 +241,9 @@ def test_config_waiting_actions_never_write_to_a_new_instance() -> None:
         const saved=state.queueUploadSiteRulesSave({site:{limit_kib:2}});
         await Promise.resolve();await Promise.resolve();
         const work=state[action]();
-        props.pluginId='B';watchers[1].cb();
+        props.pluginId='B';watchers.find(item => String(item.source).includes('[props.pluginId, props.api]')).cb();
         const replacement={upload_limit_downloaders:['TR'],upload_limit_site_rules:{new:{limit_kib:9}}};
-        props.initialConfig=replacement;watchers[0].cb(replacement);
+        props.initialConfig=replacement;watchers.find(item => String(item.source).includes('props.initialConfig')).cb(replacement);
         pending[0].resolve({code:0,rules:{site:{limit_kib:2}}});
         await saved;await new Promise(resolve=>setImmediate(resolve));
         for(const pendingRequest of pending.slice(1))pendingRequest.resolve({code:0,rules:{}});
@@ -266,7 +307,7 @@ def test_config_save_respects_draft_instance_and_unmount() -> None:
       await tick();
       const queued = state.queueUploadSiteRulesSave(rules(200));
       props.initialConfig = {upload_limit_site_rules: rules(500)};
-      watchers[0].cb(props.initialConfig);
+      watchers.find(item => String(item.get).includes('props.initialConfig')).cb(props.initialConfig);
       pending[0].resolve({code:0,rules:rules(100)});
       await Promise.all([first,queued]);
       assert.equal(state.form.upload_limit_site_rules.Site.limit_kib, 500);
@@ -276,7 +317,7 @@ def test_config_save_respects_draft_instance_and_unmount() -> None:
       assert.equal(state.form.upload_limit_site_rules.Site.limit_kib, 600);
       const oldInstance = state.queueUploadSiteRulesSave(rules(700));await tick();
       const staleQueued = state.queueUploadSiteRulesSave(rules(800));
-      props.pluginId = 'second-instance';watchers[1].cb(props.pluginId);
+      props.pluginId = 'second-instance';watchers.find(item => String(item.get).includes('[props.pluginId, props.api]')).cb(props.pluginId);
       pending[2].reject(new Error('old instance failed'));
       await Promise.all([oldInstance,staleQueued]);
       assert.equal(pending.length, 3);

@@ -1,7 +1,7 @@
 import hashlib
 import json
 import time
-from typing import Tuple, Optional
+from typing import Optional, Tuple
 
 from app.sdk.logging import logger
 
@@ -30,7 +30,6 @@ class IyuuHelper(object):
 
     def init_config(self):
         """保留 IYUU 初始化扩展点，当前版本无需额外加载配置。"""
-        pass
 
     def ensure_ready(self) -> Tuple[bool, str]:
         """
@@ -70,7 +69,7 @@ class IyuuHelper(object):
                 headers={'token': self._token}
             )
         if ret is not None and ret.status_code == 429:
-            from .service.pieces import retry_after_seconds
+            from .utils.http import retry_after_seconds
 
             self.retry_after = retry_after_seconds(ret.headers)
             self._cooldown_until = time.time() + self.retry_after
@@ -93,30 +92,35 @@ class IyuuHelper(object):
 
     def get_torrent_url(self, sid: str) -> Tuple[Optional[str], Optional[str]]:
         """根据 IYUU 站点 id 返回站点基础地址和下载页规则。"""
+        site = self.get_site_info(sid)
+        return site.get('base_url'), site.get('download_page')
+
+    def get_site_info(self, sid) -> dict:
+        """Read one site from the same catalog snapshot as the query."""
         if not sid:
-            return None, None
+            return {}
         if not self._sites:
             self._sites = self.__get_sites()
-        if not self._sites.get(sid):
-            return None, None
-        site = self._sites.get(sid)
-        return site.get('base_url'), site.get('download_page')
+        return self._sites.get(str(sid)) or self._sites.get(sid) or {}
+
+    def refresh_sites(self) -> None:
+        """Refresh once per run and retain the last working catalog on failure."""
+        current = self.__get_sites()
+        if current and current != self._sites:
+            self._sites = current
+            self._sid_sha1 = None
 
     def __get_sites(self) -> dict:
         """
         返回支持辅种的全部站点
         :return: 站点列表、错误信息
         """
-        result, msg = self.__request_iyuu(url='/reseed/sites/index')
-        if result:
-            ret_sites = {}
-            sites = result.get('sites')
-            for site in sites:
-                ret_sites[site.get('id')] = site
-            return ret_sites
-        else:
-            logger.warning(f"IYUU获取站点列表失败：{msg}")
-            return {}
+        result, _ = self.__request_iyuu(url='/reseed/sites/index')
+        sites = result.get("sites") if isinstance(result, dict) else None
+        if isinstance(sites, list) and sites and all(isinstance(site, dict) and site.get("id") for site in sites):
+            return {str(site["id"]): site for site in sites}
+        logger.warning("IYUU 获取站点目录失败，保留上次成功目录")
+        return {}
 
     def __report_existing(self) -> Optional[str]:
         """
@@ -125,7 +129,7 @@ class IyuuHelper(object):
         """
         if not self._sites:
             self._sites = self.__get_sites()
-        sid_list = list(self._sites.keys())
+        sid_list = [site.get("id", sid) for sid, site in self._sites.items()]
         if not sid_list:
             logger.warning("IYUU汇报站点失败：站点列表为空，跳过 sid_list 为空的请求")
             return None

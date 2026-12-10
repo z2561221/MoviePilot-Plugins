@@ -34,6 +34,12 @@ from ..model.auto_delete import (
     digest,
     settings_from_config,
 )
+from ..model.auto_delete_policy import (
+    ApprovalInvalid,
+    condition_signature,
+    evidence_digest,
+    rule_fingerprint,
+)
 from ..model.upload_limit import torrent_state_key
 from ..storage.auto_delete_jobs import AutoDeleteStore, StorageError
 from .auto_delete_executor import create_job, execute_job
@@ -43,19 +49,6 @@ from .coordination import operation_stopped
 TZ = ZoneInfo("Asia/Shanghai")
 KNOWN_FAILURES = (ValueError, RuntimeError, TypeError, OSError, KeyError, AttributeError)
 PREVIEW_MAX_ITEMS = 500
-
-
-class ApprovalInvalid(ValueError):
-    """正式确认与当前规则或下载器绑定不一致。"""
-
-
-def rule_fingerprint(settings, rule, bindings):
-    """规则、优先级、下载器地址与删除范围共同约束正式确认。"""
-    payload = rule.model_dump(exclude={"name", "mode", "enabled", "revision"})
-    return digest({"rule": payload, "order": [item.id for item in settings.rules],
-                   "bindings": {name: bindings[name] for name in rule.downloaders},
-                   "source_paths": settings.source_paths if rule.action == "data" else [],
-                   "exclude_paths": settings.exclude_paths if rule.action == "data" else []})
 
 
 def sample_requirement(rule):
@@ -455,15 +448,6 @@ def snapshot_from_job(job):
     return Snapshot.model_validate(job["snapshot"])
 
 
-def evidence_digest(job):
-    """命中前证据单独固定，UI 确认时不得用旧响应替代新证据。"""
-    from ..model.auto_delete import Job
-
-    payload = Job.model_validate(job).model_dump(mode="json")
-    return digest({key: payload[key] for key in ("identity", "snapshot", "evidence", "rule_fingerprint",
-                                           "revision", "sample_evidence", "matches", "debug_rule_ids")})
-
-
 def send_notification(plugin, summary):
     """结果通知失败不改变已经核验完成的种子处置结果。"""
     try:
@@ -473,20 +457,10 @@ def send_notification(plugin, summary):
         logger.error("自动删除结果已保存，通知失败（" + type(error).__name__ + "）")
 
 
-def runtime_of(plugin):
-    """缺少可核验运行状态时拒绝管理操作。"""
-    runtime = getattr(plugin, "_auto_delete_runtime", None)
-    if runtime is None:
-        raise ValueError("自动删除未初始化：" + getattr(plugin, "_auto_delete_error", ""))
-    return runtime
-
-
 def preview(plugin, settings):
     """检查完整规则草稿，既不写配置、计数，也不改变任务。"""
     current = runtime_of(plugin)
     transient = AutoDeleteRuntime(plugin, settings, adapter=current.adapter)
-    from .auto_delete_config import condition_signature
-
     same_rules = {rule.id for rule in settings.rules if any(
         other.id == rule.id and condition_signature(settings, rule) == condition_signature(current.settings, other)
         for other in current.settings.rules)}
@@ -586,9 +560,17 @@ from .auto_delete_config import (
     activate_rule,
     apply_settings,
     config_result,
-    initialize_runtime,
+    runtime_of,
     save_settings,
     stop_module,
 )
+from .auto_delete_config import (
+    initialize_runtime as _initialize_runtime,
+)
 
 __all__ = ["activate_rule", "apply_settings", "config_result", "initialize_runtime", "save_settings", "stop_module"]
+
+
+def initialize_runtime(plugin, config, *, retained_samples=None):
+    """配置服务通过显式工厂创建扫描运行态，不反向依赖扫描模块。"""
+    return _initialize_runtime(plugin, config, retained_samples=retained_samples, runtime_factory=AutoDeleteRuntime)

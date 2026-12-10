@@ -49,5 +49,5 @@ def routes(plugin):
         ("stop", stop, "POST", Response[TaskResult]),
     ]
     return [{"path": f"/reseed/{name}", "endpoint": partial(endpoint, plugin), "methods": [method],
-             "auth": "bear", "summary": f"IYUU铺种 {name}", "response_model": model,
+             "auth": "bear", "summary": f"IYUU 辅种 {name}", "response_model": model,
              "dependencies": [Depends(require_admin)]} for name, endpoint, method, model in definitions]

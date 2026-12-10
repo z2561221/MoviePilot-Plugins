@@ -106,20 +106,13 @@ def original_message_kwargs(event_data: dict) -> dict:
     }
 
 
-def resolve_notification_type(value: Any, notification_type: Any = None) -> Any:
-    """按 MoviePilot 枚举名或显示值解析通知分类，非法值回退 Plugin。"""
+def plugin_notification_type(notification_type: Any = None) -> Any:
+    """返回 MoviePilot 的插件通知分类。"""
     if notification_type is None:
         from app.schemas.types import MessageType
 
         notification_type = MessageType
-    clean_value = str(value or "").strip()
-    members = getattr(notification_type, "__members__", {})
-    if clean_value in members:
-        return members[clean_value]
-    for member in members.values():
-        if str(getattr(member, "value", "")) == clean_value:
-            return member
-    return members["Plugin"]
+    return notification_type.Plugin
 
 
 def _human_bytes(value: Any) -> str:
@@ -285,17 +278,14 @@ def send_speed_alert(
     token_factory: Callable[[], str] | None = None,
     notification_type: Any = None,
 ) -> bool:
-    """发送一条分类异常通知并把交互身份写入告警状态。"""
+    """按开关发送插件异常通知并把交互身份写入告警状态。"""
     generation = int(getattr(plugin, "_transfer_stop_generation", 0) or 0)
-    if _notification_stopped(plugin, generation):
+    if not getattr(plugin, "_speed_monitor_notify", True) or _notification_stopped(plugin, generation):
         return False
     token_factory = token_factory or (lambda: secrets.token_urlsafe(6))
     telegram_userid = _resolve_telegram_userid(plugin)
     kwargs = {
-        "mtype": resolve_notification_type(
-            getattr(plugin, "_speed_monitor_notification_type", "Plugin"),
-            notification_type,
-        ),
+        "mtype": plugin_notification_type(notification_type),
         "title": "下载速度异常",
         "text": format_speed_alert_text(session, alert.get("decision") or {}),
     }
@@ -331,6 +321,8 @@ def dispatch_pending_speed_alerts(
     notification_type: Any = None,
 ) -> int:
     """派发全部 pending 告警，失败项保留以便下轮重试。"""
+    if not getattr(plugin, "_speed_monitor_notify", True):
+        return 0
     sent = 0
     generation = int(getattr(plugin, "_transfer_stop_generation", 0) or 0)
     for alert in runtime.alerts.values():
@@ -359,20 +351,3 @@ def dispatch_pending_speed_alerts(
             alert["notification_error"] = str(error)
             alert["updated_at"] = float(now)
     return sent
-
-
-def handle_speed_message_action_event(plugin: Any, event: Any) -> bool:
-    """识别当前插件 Telegram 回调并转交后续速度监控处理器。"""
-    event_data = getattr(event, "event_data", None) or {}
-    if event_data.get("plugin_id") != plugin.__class__.__name__:
-        return False
-    if not is_telegram_channel(event_data.get("channel")):
-        return False
-    if not parse_speed_monitor_callback(event_data.get("text")):
-        return False
-    handler = getattr(plugin, "_speed_monitor_callback_handler", None)
-    if callable(handler):
-        return bool(handler(event_data))
-    from .speed_actions import process_speed_message_action
-
-    return process_speed_message_action(plugin, event_data)

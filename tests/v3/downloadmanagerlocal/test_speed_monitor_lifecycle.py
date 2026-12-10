@@ -234,7 +234,7 @@ def test_scheduler_and_lifecycle_use_on_demand_monitor_worker():
     assert "start_speed_monitor_worker_if_needed(plugin, runtime)" in lifecycle_source
     assert '("速度监控线程", stop_speed_monitor_worker)' in lifecycle_source
     assert lifecycle_source.index('("速度监控线程", stop_speed_monitor_worker)') < lifecycle_source.index(
-        '("速度监控状态", stop_speed_monitor_runtime)'
+        '_stop_component(plugin, "速度监控状态", stop_speed_monitor_runtime)'
     )
     assert "def _scan_download_speed(self):" in entry_source
     assert "EventType.DownloadAdded" in entry_source

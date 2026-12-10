@@ -1,0 +1,11 @@
+
+.dm-reseed[data-v-e9b40ee9] { background: transparent; min-width: 0;
+}
+.dm-reseed-filters[data-v-e9b40ee9] { display: flex; flex-wrap: wrap; gap: 8px; flex: 1 1 420px; margin: 0; padding: 0; justify-content: flex-start;
+}
+.dm-reseed-filters[data-v-e9b40ee9] > :first-child { flex: 2 1 240px;
+}
+.dm-reseed-filters[data-v-e9b40ee9] > :last-child { flex: 1 1 160px;
+}
+.dm-reseed-summary[data-v-e9b40ee9] { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px;
+}

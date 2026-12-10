@@ -76,6 +76,7 @@ class ModuleRuntime(BaseModel):
     metrics: dict[str, JsonData] = Field(default_factory=dict)
     pending: int = 0
     error: str = ""
+    blockers: list[dict[str, str]] = Field(default_factory=list)
 
 
 class OverviewResult(ApiBusinessModel):

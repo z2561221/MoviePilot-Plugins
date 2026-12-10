@@ -26,6 +26,9 @@ from ..model.api import (
 )
 from .auto_delete import routes as auto_delete_routes
 from .handlers import (
+    TransferStatusResult,
+    api_transfer_run,
+    api_transfer_status,
     api_reset_speed_monitor_baseline,
     api_tag_cleanup_execute,
     api_tag_cleanup_scan,
@@ -50,6 +53,10 @@ def build_api_routes(plugin) -> List[Dict[str, Any]]:
     routes = sync_delete_routes(plugin) + auto_delete_routes(plugin) + reseed_routes(plugin) + [
         {"path": "/permissions", "endpoint": permissions, "methods": ["GET"],
          "auth": "bear", "summary": "获取当前用户管理权限", "response_model": PermissionsResult},
+        {"path": "/transfer/status", "endpoint": partial(api_transfer_status, plugin), "methods": ["GET"],
+         "auth": "bear", "summary": "读取转移做种运行状态", "response_model": TransferStatusResult},
+        {"path": "/transfer/run", "endpoint": partial(api_transfer_run, plugin), "methods": ["POST"],
+         "auth": "bear", "summary": "受理单次转移做种", "response_model": schemas.Response[TransferStatusResult]},
         {
             "path": "/downloaders",
             "endpoint": plugin.api_downloaders,

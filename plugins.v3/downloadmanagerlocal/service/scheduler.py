@@ -34,7 +34,7 @@ def build_plugin_services(plugin) -> List[Dict[str, Any]]:
             return services
         services.append({
             "id": "IYUUAutoSeed",
-            "name": "IYUU铺种服务",
+            "name": "IYUU 辅种服务",
             "trigger": trigger,
             "func": plugin.iyuu_auto_seed,
             "kwargs": {}

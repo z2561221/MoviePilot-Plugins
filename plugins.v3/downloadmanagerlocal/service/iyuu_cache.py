@@ -6,6 +6,7 @@ from time import time
 
 from ..model.state import IYUU_FAILURE_CACHE_TIMES_KEY
 from ..utils.config import safe_int
+from ..utils.indexed_cache import ensure_iyuu_indexes
 
 _KINDS = (
     ("transient", "_iyuu_error_caches", "_iyuu_retry_hours", 24, 3600, 8760),
@@ -38,12 +39,23 @@ def cache_times(plugin):
 
 def remember_failure(plugin, info_hash, *, permanent=False):
     """由调用方持实例锁并检查停止代次；实际重试再次失败才刷新时间。"""
+    ensure_iyuu_indexes(plugin)
     kind, attr, *_ = _KINDS[int(permanent)]
     values = getattr(plugin, attr)
     if info_hash not in values:
         values.append(info_hash)
-    del values[:-10000]
-    times = cache_times(plugin)
+    evicted = values[:-10000]
+    if evicted:
+        del values[:-10000]
+    times = getattr(plugin, "_iyuu_failure_cache_times", {})
+    if not isinstance(times, dict):
+        times = {}
+    for cache_kind, *_ in _KINDS:
+        if not isinstance(times.get(cache_kind), dict):
+            times[cache_kind] = {}
+    for key in evicted:
+        if isinstance(key, str) and key not in values:
+            times[kind].pop(key, None)
     times[kind][info_hash] = time()
     plugin._iyuu_failure_cache_times = times
 

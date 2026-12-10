@@ -156,7 +156,7 @@ def test_entry_registers_message_action_and_has_no_plugin_acl():
 
 def test_fake_message_action_routes_only_current_telegram_callback():
     """入口骨架只转发当前插件的 Telegram 回调。"""
-    protocol = _load_protocol()
+    from app.plugins.downloadmanagerlocal.service import speed_actions
 
     class DownloadManagerLocal:
         """提供当前插件类名与回调处理器的测试替身。"""
@@ -171,13 +171,13 @@ def test_fake_message_action_routes_only_current_telegram_callback():
 
     plugin = DownloadManagerLocal()
 
-    assert protocol.handle_speed_message_action_event(
+    assert speed_actions.handle_speed_message_action_event(
         plugin, SimpleNamespace(event_data=_event())
     ) is True
     assert plugin.calls == [_event()]
-    assert protocol.handle_speed_message_action_event(
+    assert speed_actions.handle_speed_message_action_event(
         plugin, SimpleNamespace(event_data=_event(plugin_id="OtherPlugin"))
     ) is False
-    assert protocol.handle_speed_message_action_event(
+    assert speed_actions.handle_speed_message_action_event(
         plugin, SimpleNamespace(event_data=_event(channel="email"))
     ) is False

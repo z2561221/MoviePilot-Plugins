@@ -18,7 +18,8 @@ from ..model.sync_delete import (
     text,
     within,
 )
-from .sync_delete_planner import _snapshot_file, related_nodes, relation_records
+from .sync_delete_relations import related_nodes, relation_records
+from .sync_delete_relations import snapshot_file as _snapshot_file
 
 
 def source_record_snapshot(adapter, source, source_hash, downloader="", config=None):

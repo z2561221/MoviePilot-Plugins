@@ -50,7 +50,7 @@ def _load_notification():
 class FakePlugin:
     """记录通知调用并允许切换发送失败。"""
 
-    _speed_monitor_notification_type = "Plugin"
+    _speed_monitor_notify = True
     _speed_monitor_telegram_userid = ""
 
     def __init__(self, *, fail=False):
@@ -104,29 +104,26 @@ def _runtime():
     )
 
 
-@pytest.mark.parametrize("member", list(NotificationType))
-def test_notification_type_accepts_every_enum_name_and_value(member):
-    """每个 MoviePilot 合法分类的枚举名和显示值都应原样解析。"""
-    notification = _load_notification()
+@pytest.mark.parametrize(("stored", "enabled"), [
+    ({}, True),
+    ({"speed_monitor_notification_type": "Manual"}, True),
+    ({"speed_monitor_notification_type": "invalid"}, True),
+    ({"speed_monitor_notification_type": ""}, True),
+    ({"speed_monitor_notify_type": "Download"}, True),
+    ({"speed_monitor_notify": False, "speed_monitor_notification_type": "Manual"}, False),
+    ({"speed_monitor_notify": True}, True),
+])
+def test_notification_config_preserves_legacy_behavior(stored, enabled):
+    """旧分类不代表关闭，新布尔值优先且可按原值重新读入。"""
+    _prepare_imports()
+    config = importlib.import_module("downloadmanagerlocal.utils.config")
 
-    assert notification.resolve_notification_type(
-        member.name, NotificationType
-    ) is member
-    assert notification.resolve_notification_type(
-        member.value, NotificationType
-    ) is member
+    normalized = config.normalize_speed_monitor_config(stored)
 
-
-def test_invalid_notification_type_falls_back_to_plugin():
-    """非法或空通知分类必须回退 Plugin。"""
-    notification = _load_notification()
-
-    assert notification.resolve_notification_type(
-        "invalid", NotificationType
-    ) is NotificationType.Plugin
-    assert notification.resolve_notification_type(
-        "", NotificationType
-    ) is NotificationType.Plugin
+    assert normalized["speed_monitor_notify"] is enabled
+    assert "speed_monitor_notification_type" not in normalized
+    assert "speed_monitor_notify_type" not in normalized
+    assert config.normalize_speed_monitor_config(normalized) == normalized
 
 
 def test_telegram_target_uses_moviepilot_user_settings():
@@ -182,7 +179,7 @@ def test_without_telegram_target_sends_plain_mp_notification_once():
     ) == 1
     assert len(plugin.messages) == 1
     message = plugin.messages[0]
-    assert message["mtype"] is NotificationType.Manual
+    assert message["mtype"] is NotificationType.Plugin
     assert message["parse_mode"] == "plain"
     assert "buttons" not in message
     assert "targets" not in message
@@ -191,6 +188,31 @@ def test_without_telegram_target_sends_plain_mp_notification_once():
         plugin, runtime, 110, notification_type=NotificationType
     ) == 0
     assert len(plugin.messages) == 1
+
+
+def test_disabled_notification_does_not_send_or_consume_active_alert():
+    """关闭不派发；重新开启仍可派发尚未结束的异常。"""
+    notification = _load_notification()
+    plugin = FakePlugin()
+    plugin._speed_monitor_notify = False
+    runtime = _runtime()
+    alert = runtime.alerts["qb-main:abc123:1"]
+    initial = dict(alert)
+
+    assert notification.dispatch_pending_speed_alerts(
+        plugin, runtime, 100, notification_type=NotificationType
+    ) == 0
+    assert not notification.send_speed_alert(
+        plugin, alert, _session(), now=100, notification_type=NotificationType
+    )
+    assert not plugin.messages
+    assert alert == initial
+
+    plugin._speed_monitor_notify = True
+    assert notification.dispatch_pending_speed_alerts(
+        plugin, runtime, 110, notification_type=NotificationType
+    ) == 1
+    assert plugin.messages[0]["mtype"] is NotificationType.Plugin
 
 
 def test_telegram_target_gets_short_close_and_delete_callbacks():

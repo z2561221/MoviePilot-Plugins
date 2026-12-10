@@ -12,6 +12,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const compiler = require('vue/compiler-sfc');
+const vue = require('vue');
+const paginationHelpers = require('./src/components/historyPagination.js');
 const source = fs.readFileSync('src/components/SyncDeletePane.vue', 'utf8');
 const parsed = compiler.parse(source);
 assert.equal(parsed.errors.length, 0);
@@ -21,14 +23,17 @@ assert.equal(template.errors.length, 0);
 let pending = [];
 const props = {api:{}, pluginId:'CloneA', mode:'history', form:null};
 const context = {
+  ...paginationHelpers,
+  ...require('./src/components/historyTime.js'),
   defineProps:()=>props, defineExpose:()=>{}, ref:value=>({value}),
-  computed:fn=>({get value(){return fn()}}), watch:()=>{}, onBeforeUnmount:()=>{},
+  computed:fn=>({get value(){return fn()}}), watch:()=>{}, onBeforeUnmount:()=>{}, useId:()=> 'sync-contract',
   getPluginApi:(api,id,path)=>new Promise(resolve=>pending.push({resolve,id,path})),
   postPluginJsonApi:async()=>({accepted:true}), console, Date,
 };
 vm.createContext(context);
 const code = parsed.descriptor.scriptSetup.content.replace(/^import .*$/gm,'');
-vm.runInContext(code + '\nglobalThis.test={load,rows,error,loading};',context);
+const scope = vue.effectScope();
+scope.run(() => vm.runInContext(code + '\nglobalThis.test={load,rows,history};',context));
 (async()=>{
  const first=context.test.load();
  assert.equal(pending[0].id,'CloneA');
@@ -39,9 +44,9 @@ vm.runInContext(code + '\nglobalThis.test={load,rows,error,loading};',context);
  pending[0].resolve({items:[{id:'A'}],total:1,enabled:true});
  await first;
  assert.equal(context.test.rows.value[0].id,'B');
- assert.equal(context.test.loading.value,false);
+ assert.equal(context.test.history.state.loading,false);
  assert(pending.every(item=>item.path.startsWith('sync_delete/history')));
  console.log('component compile and stale instance response checks passed');
-})().catch(error=>{console.error(error);process.exitCode=1});
+})().catch(error=>{console.error(error);process.exitCode=1}).finally(() => scope.stop());
 """
     subprocess.run(["node", "-e", script], cwd=frontend, check=True, capture_output=True, text=True)

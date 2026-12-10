@@ -134,7 +134,7 @@ def test_stop_attempts_every_cleanup_after_storage_failure(monkeypatch):
     for name in ("stop_auto_delete", "stop_sync_delete", "clear_transfer_schedule",
                  "stop_seed_recheck_worker", "stop_upload_limit_worker", "stop_speed_monitor_worker",
                  "stop_speed_monitor_runtime"):
-        monkeypatch.setattr(lifecycle, name, lambda _plugin, label=name: calls.append(label))
+        monkeypatch.setattr(lifecycle, name, lambda _plugin, label=name, **_kwargs: calls.append(label))
     lifecycle.stop_plugin_service(plugin)
     assert plugin._event.is_set()
     assert plugin._transfer_stop_generation == 5

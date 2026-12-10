@@ -1,12 +1,18 @@
 """辅种已接收目标跨故障与重载续办，绝不重复提交。"""
 
-from copy import deepcopy
 import threading
+from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
-from app.plugins.downloadmanagerlocal.model.state import IYUU_PENDING_KEY, SEED_RECHECK_QUEUE_KEY
+from app.plugins.downloadmanagerlocal.model.state import (
+    IYUU_PENDING_KEY,
+    SEED_RECHECK_QUEUE_KEY,
+)
 from app.plugins.downloadmanagerlocal.service import iyuu, recheck
+from bencode import bencode
+
+TARGET_HASH = "a" * 40
 
 
 @pytest.mark.parametrize("failure", ["journal", "accepted_save", "history", "queue", "recheck", "stop"])
@@ -35,14 +41,16 @@ def test_accepted_target_recovers_without_duplicate_submission(monkeypatch, fail
         _seed_skipverify=False, _seed_autostart=True, _seed_max_wait_minutes=120,
         _rename_enabled=False, _tag_enabled=False,
         iyuu_helper=SimpleNamespace(
-            get_seed_info=lambda hashes: ({"mother": {"torrent": [{"sid": 1, "info_hash": "child"}]}}, ""),
-            get_torrent_url=lambda sid: ("https://example.invalid", "/download"),
+            get_seed_info=lambda hashes: ({"mother": {"torrent": [
+                {"sid": 1, "info_hash": TARGET_HASH, "torrent_id": 5},
+            ]}}, ""),
+            get_torrent_url=lambda sid: ("https://example.invalid", "/download/{}"),
         ),
         get_data=lambda key=None: deepcopy(data.get(key)), save_data=save,
     )
     service = SimpleNamespace(name="QB", type="qbittorrent", instance=SimpleNamespace(
         get_completed_torrents=lambda **kw: [{"hash": "mother", "added_on": 12, "save_path": "/fake"}],
-        get_torrents=lambda **kw: ([{"hash": "child"}] if existing else [], None),
+        get_torrents=lambda **kw: ([{"hash": TARGET_HASH}] if existing else [], None),
         recheck_torrents=lambda **kw: fault["value"] != "recheck",
     ))
     plugin.service_info = lambda name: service
@@ -51,20 +59,21 @@ def test_accepted_target_recovers_without_duplicate_submission(monkeypatch, fail
     def add(*args, **kwargs):
         """只记录提交，在接收返回边界可触发停止。"""
         assert kwargs["submit"](lambda downloader: True)
-        added.append("child")
-        existing.add("child")
+        added.append(TARGET_HASH)
+        existing.add(TARGET_HASH)
         if fault["value"] == "stop":
             plugin._event.set()
-        return "child"
+        return TARGET_HASH
 
     monkeypatch.setattr(recheck, "ensure_seed_recheck_worker", lambda p: None)
     monkeypatch.setattr(iyuu, "get_url_domain", lambda url: "example.invalid")
-    monkeypatch.setattr(iyuu, "get_site_indexer", lambda domain: {"id": 1, "name": "fake", "url": "https://example.invalid"})
+    monkeypatch.setattr(iyuu, "load_iyuu_site_directory",
+                        lambda: lambda _: ({"id": 1, "name": "fake", "url": "https://example.invalid"}, ""))
     monkeypatch.setattr(iyuu, "iyuu_auto_service_info", lambda p: service)
     monkeypatch.setattr(iyuu, "check_site", lambda domain: (False, ""))
-    monkeypatch.setattr(iyuu, "iyuu_get_download_url", lambda *a, **kw: "https://example.invalid/torrent")
-    monkeypatch.setattr(iyuu, "download_torrent_content", lambda **kw: (None, b"fake", None, None, None))
-    monkeypatch.setattr(iyuu, "is_torrent_content", lambda content: True)
+    monkeypatch.setattr(iyuu, "download_torrent_content",
+                        lambda **kw: (None, bencode({b"info": {b"name": b"test"}}), None, None, None))
+    monkeypatch.setattr(iyuu, "torrent_info_hash", lambda _: TARGET_HASH)
     monkeypatch.setattr(iyuu, "iyuu_download", add)
     monkeypatch.setattr(iyuu, "is_downloader_type", lambda kind, service: kind == service.type)
     try:
@@ -75,7 +84,7 @@ def test_accepted_target_recovers_without_duplicate_submission(monkeypatch, fail
     if failure == "journal":
         assert added == []
         return
-    assert added == ["child"] and data[IYUU_PENDING_KEY]
+    assert added == [TARGET_HASH] and data[IYUU_PENDING_KEY]
 
     # 新实例只读取存储恢复身份；不依赖旧实例的内存缓存。
     fault["value"] = None
@@ -85,11 +94,11 @@ def test_accepted_target_recovers_without_duplicate_submission(monkeypatch, fail
     restored._iyuu_success_caches = []
     restored._register_seed_recheck = lambda *args: recheck.register_seed_recheck(restored, *args)
     iyuu._resume_iyuu_postprocess(restored, 1)
-    assert added == ["child"]
+    assert added == [TARGET_HASH]
     assert data[IYUU_PENDING_KEY] == {}
-    assert data["iyuu_mother"] == [{"downloader": "QB", "torrents": ["child"]}]
-    assert "QB::child" in data[SEED_RECHECK_QUEUE_KEY]
-    assert restored._iyuu_success_caches == ["child"]
+    assert data["iyuu_mother"] == [{"downloader": "QB", "torrents": [TARGET_HASH]}]
+    assert f"QB::{TARGET_HASH}" in data[SEED_RECHECK_QUEUE_KEY]
+    assert restored._iyuu_success_caches == [TARGET_HASH]
     assert restored._iyuu_success == 1
     iyuu._resume_iyuu_postprocess(restored, 1)
     assert restored._iyuu_success == 1
