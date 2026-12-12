@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgD" x1="60" y1="20" x2="452" y2="492" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#221510"/>
+      <stop offset="52%" stop-color="#140C09"/>
+      <stop offset="100%" stop-color="#090504"/>
+    </linearGradient>
+    <radialGradient id="nixieAuraD" cx="50%" cy="46%" r="54%">
+      <stop offset="0%" stop-color="#FF6D00" stop-opacity="0.52"/>
+      <stop offset="48%" stop-color="#E65100" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#090504" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glassBodyD" x1="120" y1="68" x2="392" y2="396" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF3E0" stop-opacity="0.15"/>
+      <stop offset="40%" stop-color="#FF8F00" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.38"/>
+    </linearGradient>
+    <linearGradient id="glassRimD" x1="120" y1="60" x2="392" y2="396" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFE0B2" stop-opacity="0.55"/>
+      <stop offset="45%" stop-color="#FF8A65" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.14"/>
+    </linearGradient>
+    <linearGradient id="brassD" x1="140" y1="382" x2="372" y2="444" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F6D365"/>
+      <stop offset="35%" stop-color="#C88A2E"/>
+      <stop offset="70%" stop-color="#8A5618"/>
+      <stop offset="100%" stop-color="#E0AE56"/>
+    </linearGradient>
+    <linearGradient id="brassDarkD" x1="140" y1="398" x2="372" y2="424" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6B4214"/>
+      <stop offset="50%" stop-color="#3E240B"/>
+      <stop offset="100%" stop-color="#7B4E1B"/>
+    </linearGradient>
+    <pattern id="hexMeshD" width="24" height="20.78" patternUnits="userSpaceOnUse">
+      <path d="M 6 0 L 18 0 L 24 10.39 L 18 20.78 L 6 20.78 L 0 10.39 Z"
+            fill="none" stroke="#FFAB40" stroke-opacity="0.11" stroke-width="1.2"/>
+    </pattern>
+    <clipPath id="tubeClipD">
+      <path d="M 106 236 C 106 130 162 72 256 72 C 350 72 406 130 406 236 V 384 H 106 Z"/>
+    </clipPath>
+    <filter id="nixieOuterGlow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="12" result="b1"/>
+      <feGaussianBlur stdDeviation="4.5" result="b2"/>
+      <feMerge>
+        <feMergeNode in="b1"/>
+        <feMergeNode in="b2"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="nixieCoreGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="3.5" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Dark Nixie lab squircle -->
+  <rect width="512" height="512" rx="112" fill="url(#bgD)"/>
+  <rect width="512" height="512" rx="112" fill="url(#nixieAuraD)"/>
+  <rect x="3" y="3" width="506" height="506" rx="109" fill="none" stroke="#FFB74D" stroke-opacity="0.22" stroke-width="3"/>
+
+  <!-- Subtle outer divergence measurement hairline -->
+  <circle cx="256" cy="236" r="186" fill="none" stroke="#FF8F00" stroke-opacity="0.10" stroke-width="1.8" stroke-dasharray="4 10"/>
+
+  <!-- Vacuum Nixie glass dome -->
+  <g clip-path="url(#tubeClipD)">
+    <path d="M 106 236 C 106 130 162 72 256 72 C 350 72 406 130 406 236 V 384 H 106 Z" fill="url(#glassBodyD)"/>
+    <!-- Iconic hexagonal Nixie anode mesh -->
+    <rect x="106" y="72" width="300" height="312" fill="url(#hexMeshD)"/>
+    <!-- Subtle unlit background filament ghosts (authentic Nixie depth!) -->
+    <circle cx="256" cy="236" r="114" fill="none" stroke="#5D4037" stroke-opacity="0.35" stroke-width="5"/>
+    <!-- Warm inner vacuum glow -->
+    <ellipse cx="256" cy="236" rx="135" ry="125" fill="url(#nixieAuraD)"/>
+  </g>
+
+  <!-- Glowing Nixie Filament: Counterclockwise Time-Rewind Ring -->
+  <g filter="url(#nixieOuterGlow)">
+    <path d="M 185.81 325.83 A 114.00 114.00 0 1 0 176.81 154.00" fill="none" stroke="#FF5722" stroke-width="20" stroke-linecap="round" opacity="0.85"/>
+    <path d="M 185.81 325.83 A 114.00 114.00 0 1 0 176.81 154.00" fill="none" stroke="#FF9100" stroke-width="13" stroke-linecap="round"/>
+    <path d="M 185.81 325.83 A 114.00 114.00 0 1 0 176.81 154.00" fill="none" stroke="#FFF3C4" stroke-width="4.5" stroke-linecap="round"/>
+    <!-- Glowing rewind arrowhead -->
+    <path d="M 160.39 173.91 L 182.87 118.97 L 205.67 161.39 Z"
+          fill="#FF9100" stroke="#FF6D00" stroke-width="7" stroke-linejoin="round"/>
+    <path d="M 160.39 173.91 L 182.87 118.97 L 205.67 161.39 Z"
+          fill="#FFF3C4" transform="translate(256,236) scale(0.985) translate(-256,-236)" opacity="0.82"/>
+    <!-- Nixie divergence decimal bulb -->
+    <circle cx="185.81" cy="325.83" r="11" fill="#FF6D00"/>
+    <circle cx="185.81" cy="325.83" r="5.5" fill="#FFF8E1"/>
+  </g>
+
+  <!-- Glowing Nixie Filament: Central Encrypted Vault Shield + Lock Core -->
+  <g filter="url(#nixieOuterGlow)">
+    <!-- Outer filament shield contour -->
+    <path d="M 256 168 L 314 191 V 238 C 314 278 289 306 256 320 C 223 306 198 278 198 238 V 191 Z"
+          fill="#261006" fill-opacity="0.72" stroke="#FF6D00" stroke-width="14" stroke-linejoin="round"/>
+    <path d="M 256 168 L 314 191 V 238 C 314 278 289 306 256 320 C 223 306 198 278 198 238 V 191 Z"
+          fill="none" stroke="#FFB300" stroke-width="8" stroke-linejoin="round"/>
+    <path d="M 256 168 L 314 191 V 238 C 314 278 289 306 256 320 C 223 306 198 278 198 238 V 191 Z"
+          fill="none" stroke="#FFF8E1" stroke-width="2.8" stroke-linejoin="round"/>
+  </g>
+  <g filter="url(#nixieCoreGlow)">
+    <!-- Hot white-amber keyhole filament inside shield -->
+    <circle cx="256" cy="233" r="14" fill="#FFAB00"/>
+    <circle cx="256" cy="233" r="7" fill="#FFFDE7"/>
+    <path d="M 249 243 H 263 L 266 276 C 266 279 263 282 260 282 H 252 C 249 282 246 279 246 276 Z" fill="#FFB300"/>
+    <path d="M 253 245 H 259 L 261 275 H 251 Z" fill="#FFF8E1" opacity="0.88"/>
+  </g>
+
+  <!-- Glass dome outline + left/right specular reflections -->
+  <path d="M 106 236 C 106 130 162 72 256 72 C 350 72 406 130 406 236 V 384 H 106 Z"
+        fill="none" stroke="url(#glassRimD)" stroke-width="5"/>
+  <!-- Top-left glass dome highlight -->
+  <path d="M 134 236 C 134 152 174 102 238 96" fill="none" stroke="#FFFFFF" stroke-opacity="0.34" stroke-width="9" stroke-linecap="round"/>
+  <path d="M 384 206 V 352" fill="none" stroke="#FFE0B2" stroke-opacity="0.18" stroke-width="5" stroke-linecap="round"/>
+  <!-- Glass tip seal nub (iconic Nixie tube top!) -->
+  <path d="M 236 74 C 244 54 268 54 276 74" fill="#2A1A12" stroke="url(#glassRimD)" stroke-width="4.5" stroke-linecap="round"/>
+
+  <!-- Brushed-brass Nixie socket collar & cathode pins -->
+  <rect x="170" y="420" width="12" height="24" rx="5" fill="url(#brassD)"/>
+  <rect x="206" y="420" width="12" height="24" rx="5" fill="url(#brassD)"/>
+  <rect x="250" y="420" width="12" height="24" rx="5" fill="url(#brassD)"/>
+  <rect x="294" y="420" width="12" height="24" rx="5" fill="url(#brassD)"/>
+  <rect x="330" y="420" width="12" height="24" rx="5" fill="url(#brassD)"/>
+  <rect x="98" y="382" width="316" height="24" rx="10" fill="url(#brassD)"/>
+  <rect x="114" y="404" width="284" height="18" rx="6" fill="url(#brassDarkD)" stroke="#D49A3A" stroke-opacity="0.45" stroke-width="2"/>
+  <rect x="136" y="389" width="240" height="5" rx="2.5" fill="#FFF3C4" opacity="0.42"/>
+</svg>
