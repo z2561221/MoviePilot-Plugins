@@ -2,15 +2,16 @@
 
 ## 插件定位
 
-`BackupCenter` 是面向 MoviePilot V3 的原生代际 Vue 联邦插件。宿主通过 `plugins.v3/backupcenter` 与 `package.v3.json` 加载当前 V3-only 实现，不为它建立或改动 V2 条目。当前维护版本 3.0.10，沿用已批准的 3.x 版本序列。
+`BackupCenter` 是面向 MoviePilot V3 的原生代际 Vue 联邦插件。宿主通过 `plugins.v3/backupcenter` 与 `package.v3.json` 加载当前 V3-only 实现，不为它建立或改动 V2 条目。当前版本读取源码 `plugin_version`、存在的 `plugin.json` 与 `package.v3.json` 的一致值，沿用已批准的 3.x 版本序列；本上下文不另登记易漂移的当前版号。
 
 插件不修改 MoviePilot 主程序。它负责创建可选加密的校验逻辑备份、校验并导出自说明恢复包，以及执行受限的在线选择性恢复。完整数据库恢复始终要求管理员停机，并由主程序统一管理。
 
 ## 入口与页面
 
 - 插件类：`BackupCenter`，配置前缀 `backupcenter_`，宿主最低版本 `>=3.0.0`。
-- 渲染模式：`("vue", "dist/assets")`。
+- 渲染模式：`("vue", federation_assets_path(...))`；有效清单选择 `dist/assets/r<revision>`，旧构建或坏清单才回退 `dist/assets`。保留旧内容目录与根入口兼容已缓存页面。
 - 联邦暴露：`./Config`、`./Page`、`./AppPage`；不注册独立侧栏入口。`AppPage` 负责把详情页右上角的配置快捷按钮接入配置弹窗。
+- Config / Page 通过 `layout` 向宿主申请 `76rem` / `84rem`。同实例刷新保留未保存的配置草稿，运行一次只按已保存配置执行。改口令独立提交；清除口令和删除备份均须明确确认。列表分页与多选折叠只改变呈现，不裁掉可访问的记录或恢复目标。
 - 所有业务 API 均声明 `auth: "bear"`，并在控制器内再次要求 `TokenPayload.super_user=true`；浏览器只能通过宿主注入的 `api` 客户端调用。
 - 第二阶段支持标准五段 Cron 周期自动备份，默认每周六 03:00，默认保留 5 份自动备份；新安装默认只备份插件设置、`PluginData` 与标准数据目录。每次自动任务把配置范围内的内容与全部已安装插件打成一个包，默认名称为 `自动备份-日期`。
 - 详情页只负责手动备份与单份备份恢复；配置页负责周期、周期范围、保留数量和口令设置。备份口令仅在配置页通过独立 Bearer API 设置、更新或清除；普通插件配置保存启用状态、执行时间、周期范围和保留数量。

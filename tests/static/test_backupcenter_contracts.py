@@ -94,10 +94,16 @@ def test_backupcenter_federation_contract_is_complete():
     """V3 插件格式暴露配置页、详情页和负责入口切换的全页组件。"""
     vite_source = VITE_CONFIG.read_text(encoding="utf-8")
     entrypoint_source = ENTRYPOINT.read_text(encoding="utf-8")
-    remote_source = REMOTE_ENTRY.read_text(encoding="utf-8")
+    manifest = _json(PLUGIN_DIR / "dist" / "federation.json")
+    revision = manifest["revision"]
+    assert re.fullmatch(r"[a-f0-9]{64}", revision)
+    assert manifest["path"] == f"dist/assets/r{revision}"
+    root_entry = REMOTE_ENTRY.read_text(encoding="utf-8")
+    assert f"from './r{revision}/remoteEntry.js'" in root_entry
+    remote_source = (PLUGIN_DIR / manifest["path"] / "remoteEntry.js").read_text(encoding="utf-8")
 
     assert re.search(
-        r'return\s+["\']vue["\']\s*,\s*["\']dist/assets["\']',
+        r'return\s+["\']vue["\']\s*,\s*federation_assets_path\(',
         entrypoint_source,
     )
     for expose in ("Config", "Page"):
@@ -159,7 +165,7 @@ def test_backupcenter_exposes_sanitized_operation_logs():
     assert "_limit = 200" in service
     for marker in (
         "运行日志",
-        "getPluginApi(props.api, props.pluginId, 'logs')",
+        "getPluginApi(owner.api, owner.pluginId, 'logs')",
         "formatDuration",
         "operationLabel",
         "bc-log-list",
@@ -237,7 +243,8 @@ def test_backupcenter_password_is_configured_outside_normal_plugin_config():
     assert "password" not in save_body.group("body")
     assert '"/encryption/status"' in controller
     assert '"/encryption/secret"' in controller
-    assert "postPluginApi(props.api, props.pluginId, 'encryption/secret'" in config
+    assert "postPluginApi(owner.api, owner.pluginId, 'encryption/secret'" in config
+    assert "await host.confirm(" in config
     assert "口令单独密文保存" in config
     assert "至少需要 4 个字符" in config
     assert "最低 4 位" in config
@@ -263,7 +270,7 @@ def test_backupcenter_automatic_backup_defaults_to_saturday_and_count_retention(
     assert "只清理最旧的自动备份" in config
     for marker in (
         "周期备份范围 · 已选",
-        "这里只影响每周自动备份",
+        "周期范围只影响自动备份",
         "form.auto_backup_scope",
         "至少选择一项",
     ):
@@ -301,11 +308,12 @@ def test_backupcenter_basic_settings_expose_immediate_automatic_backup():
     assert "endpoint_run_automatic_backup" in controller
     assert '("/run", controller.endpoint_run_automatic_backup, ["POST"]' in controller
     assert "plugin.run_automatic_backup()" in controller
-    assert "立即运行一次" in config
-    assert "postPluginApi(props.api, props.pluginId, 'run')" in config
+    assert '@click="runAutomaticBackup">运行一次</VBtn>' in config
+    assert "postPluginApi(owner.api, owner.pluginId, 'run')" in config
     assert "runLoading" in config
     assert ":loading=\"runLoading\"" in config
-    assert "按当前周期备份范围立即生成一份自动备份" in config
+    assert "运行一次只按已保存配置执行" in config
+    assert "runOnceDisabledReason.value) return" in config
 
 
 def test_backupcenter_scope_uses_plain_language_configuration_and_data_groups():
@@ -379,12 +387,10 @@ def test_backupcenter_restore_submit_keeps_disabled_state_readable():
     )
 
     assert 'class="bc-restore-submit"' in page
-    assert (
-        '<VCardActions class="bc-restore-actions">\n'
-        '          <VSpacer />\n'
-        '          <VBtn variant="text" @click="restoreDialog = false">取消</VBtn>'
-        in page
-    )
+    actions = re.search(r'<VCardActions class="bc-restore-actions">(.*?)</VCardActions>', page, re.S)[1]
+    assert '<VSpacer />' in actions
+    assert '@click="restoreDialog = false">取消</VBtn>' in actions
+    assert ':title="restoreDisabledReason || undefined"' in actions
     assert ':disabled="!restoreReady"' in page
     assert ".bc-restore-actions { min-height: 76px; align-items: center; padding-block: 10px; }" in page
     assert '.bc-restore-actions > :deep(.v-btn) { align-self: center; margin-block: 0; }' in page
@@ -407,27 +413,23 @@ def test_backupcenter_layout_has_stable_mobile_constraints():
 
     for source in (page, config):
         assert "@media (max-width: 760px)" in source
-    assert "overflow-x: auto" in page
-    assert "minmax(0, 1fr)" in page
-    assert "width: min(960px, calc(100vw - 48px))" in page
-    assert "height: min(660px, calc(100dvh - 48px))" in page
-    assert ":global(.bc-page-overlay)" in page
-    assert "flex: 1 1 auto" in page
-    assert "overflow-y: auto" in page
-    assert "min-height: calc(100dvh" not in page
-    assert "height: min(860px, 100dvh)" in page
-    assert "max-height: 100%" in page
-    assert ".bc-record-grid { display: grid; grid-template-columns: 1fr; gap: 12px; }" in page
+        assert "@container bc-ui (max-width: 760px)" in source
+        assert "@media (max-height: 800px)" in source
+        assert "width: 100%; max-width: 100%; padding: 0" in source
+        assert "height: min(860px, calc(100dvh - 48px))" in source
+        assert "height: min(860px, calc(100dvh - 16px))" in source
+        assert "min-height: calc(100dvh" not in source
+        assert "width: 160px" in source
+        assert "overflow-x: auto" in source and "scrollbar-width: none" in source
+    assert ":global(.bc-page-overlay)" not in page
+    assert "emit('layout', { maxWidth: '84rem' })" in page
+    assert "bc-list-viewport" in page and "112px minmax(0, 1fr)" in page
     for marker in (
         "activeMain = ref('overview')",
         "运行总览",
         "基础设置",
         "高级选项",
-        "width: min(1120px, calc(100vw - 48px))",
-        "height: clamp(760px, calc(100dvh - 48px), 860px)",
-        "width: 160px",
-        "overflow-x: auto",
-        "height: min(860px, calc(100dvh - 16px))",
+        "emit('layout', { maxWidth: '76rem' })",
     ):
         assert marker in config
 
