@@ -22,7 +22,7 @@ class BackupCenter(_PluginBase):
 
     plugin_name = "备份中心"
     plugin_desc = "「未来道具研究所」出品 · EL PSY CONGROO！"
-    plugin_icon = "backupcenter.png"
+    plugin_icon = "https://raw.githubusercontent.com/z2561221/MoviePilot-Plugins/main/icons/backupcenter.png"
     plugin_color = "#00897B"
     plugin_version = "3.1.0"
     plugin_label = "系统工具,数据安全"
