@@ -19,7 +19,7 @@
   },
   "BackupCenter": {
     "mode": "v3_only",
-    "v3_version": "3.0.12",
+    "v3_version": "3.1.0",
     "reason": "new V3-only plugin on the approved 3.x version line"
   }
 }
