@@ -5,7 +5,6 @@ import json
 import re
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[2]
 PLUGIN_DIR = ROOT / "plugins.v3" / "backupcenter"
 ENTRYPOINT = PLUGIN_DIR / "__init__.py"
@@ -140,12 +139,13 @@ def test_backupcenter_api_is_bearer_only_and_exports_offline_package():
 
 def test_backupcenter_uses_current_plugin_manager_sdk_path():
     """V3 生产代码使用当前插件管理器 SDK，避免触发兼容导入告警。"""
-    controller = API_CONTROLLER.read_text(encoding="utf-8")
-    restore_service = RESTORE_SERVICE.read_text(encoding="utf-8")
-
-    for source in (controller, restore_service):
-        assert "from app.sdk.plugin.manager import PluginManager" in source
+    host = (PLUGIN_DIR / "adapter" / "host.py").read_text(encoding="utf-8")
+    assert "from app.sdk.plugin.manager import PluginManager" in host
+    for path in PLUGIN_DIR.rglob("*.py"):
+        source = path.read_text(encoding="utf-8")
         assert "from app.sdk.plugins import PluginManager" not in source
+        if "from app.sdk.plugin.manager import PluginManager" in source:
+            assert path == PLUGIN_DIR / "adapter" / "host.py"
 
 
 def test_backupcenter_exposes_sanitized_operation_logs():
@@ -218,12 +218,13 @@ def test_backupcenter_frontend_keeps_online_and_offline_restore_separate():
 
 def test_backupcenter_plugin_selects_use_chinese_names_and_id_values():
     """插件选择器显示宿主中文名，但提交值继续使用稳定插件 ID。"""
-    controller = API_CONTROLLER.read_text(encoding="utf-8")
+    controller = (PLUGIN_DIR / "service" / "application_service.py").read_text(encoding="utf-8")
     page = (PLUGIN_DIR / "frontend" / "src" / "components" / "Page.vue").read_text(
         encoding="utf-8"
     )
 
-    assert 'manager.get_plugin_attr(plugin_id, "plugin_name")' in controller
+    host = (PLUGIN_DIR / "adapter" / "host.py").read_text(encoding="utf-8")
+    assert 'manager.get_plugin_attr(plugin_id, "plugin_name")' in host
     assert '"plugin_options": self._plugin_options(installed)' in controller
     assert ':items="createPluginOptions"' in page
     assert ':items="restorePluginOptions"' in page
@@ -287,11 +288,16 @@ def test_backupcenter_automatic_scope_is_persisted_and_used_by_scheduler():
     ).read_text(encoding="utf-8")
 
     assert '"auto_backup_scope"' in entrypoint
-    assert 'BackupScope.from_payload(self._config.get("auto_backup_scope"))' in entrypoint
-    assert "BackupCenterApiController._plugin_name_map(plugin_ids)" in entrypoint
-    assert "plugin_ids=plugin_ids" in entrypoint
+    application = (PLUGIN_DIR / "service" / "application_service.py").read_text(encoding="utf-8")
+    assert 'BackupScope.from_payload(self.plugin._config.get("auto_backup_scope"))' in application
+    assert "plugin_names=self._plugin_name_map," in application
+    assert "with self.plugin._operation_lock:" in application
+    assert "return self._application_service.run_automatic_backup()" in entrypoint
+    assert "BackupCenterApiController" not in entrypoint
+    service = (PLUGIN_DIR / "service" / "backup_service.py").read_text(encoding="utf-8")
+    assert "names = plugin_names(selected_ids) if callable(plugin_names) else plugin_names" in service
     assert '"/config"' in controller
-    assert "pluginApiPath(pluginId, 'config')" in api
+    assert "getData(api, pluginId, 'config'" in api
     assert "auto_backup_scope" in config
     assert "legacy_database_scope" in entrypoint
     assert 'for key in ("mp_settings", "app_env", "cookies")' in entrypoint
@@ -357,7 +363,7 @@ def test_backupcenter_scope_uses_plain_language_configuration_and_data_groups():
 
 def test_backupcenter_records_use_readable_names_with_stable_ids():
     """手动包按插件中文名和内容命名，自动包按日期命名。"""
-    controller = API_CONTROLLER.read_text(encoding="utf-8")
+    controller = (PLUGIN_DIR / "service" / "application_service.py").read_text(encoding="utf-8")
     service = (PLUGIN_DIR / "service" / "backup_service.py").read_text(encoding="utf-8")
     page = (PLUGIN_DIR / "frontend" / "src" / "components" / "Page.vue").read_text(
         encoding="utf-8"
@@ -366,18 +372,20 @@ def test_backupcenter_records_use_readable_names_with_stable_ids():
     assert "ManualBackupSelection.from_payload" in controller
     assert 'target == "plugin"' in controller
     assert 'manual_target=target' in controller
-    assert 'plugin_names=self._plugin_name_map(plugin_ids)' in controller
+    assert 'plugin_names=self._plugin_name_map,' in controller
+    assert 'with self.plugin._operation_lock:' in controller
     assert '"display_name": normalized_display_name' in service
     assert 'subject_name = "MoviePilot"' in service
     assert 'return f"{subject_name}-{content_label}-{local_time}"' in service
     assert 'return f"{cls._backup_kind_labels[backup_kind]}-{local_time}"' in service
     assert 'return temporary_path, f"{display_name}.zip"' in service
     assert "backupDisplayName(item)" in page
-    assert "backupOptionTitle(item)" in page
+    assert "title: backupDisplayName(item)" in page
     assert ':items="backupOptions"' in page
     assert 'label="选择一个插件"' in page
     assert ':disabled="!createReady"' in page
-    assert "backupDownloadName(item" in page
+    assert "backupDisplayName(item || { backup_id: backupId })" in page
+    assert "backupOptionTitle" not in page and "backupDownloadName" not in page
 
 
 def test_backupcenter_restore_submit_keeps_disabled_state_readable():
@@ -455,7 +463,8 @@ def test_backupcenter_context_records_non_negotiable_restore_boundaries():
     source = AGENT_CONTEXT.read_text(encoding="utf-8")
     for marker in (
         "plugins.v3/backupcenter",
-        "v3:false",
+        "V3-only",
+        "不为它建立或改动 V2 条目",
         "不修改 MoviePilot 主程序",
         "get_data/save_data/del_data",
         "SystemConfigOper.set()",

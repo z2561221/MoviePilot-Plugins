@@ -26,6 +26,7 @@ const hasLoadedLogs = ref(false)
 const overviewError = ref('')
 const logsError = ref('')
 const actionLoading = ref('')
+let actionLoadingOwner
 const overview = ref({ backups: [], installed_plugin_ids: [], plugin_options: [] })
 const logs = ref([])
 const selectedBackupId = ref('')
@@ -165,7 +166,7 @@ function openDetail(item) {
   }
 }
 const backupOptions = computed(() => backups.value.map(item => ({
-  title: backupOptionTitle(item),
+  title: backupDisplayName(item),
   value: item.backup_id,
 })))
 const selectedBackup = computed(() => (
@@ -282,14 +283,6 @@ function backupDisplayName(item = {}) {
   return explicitName || `${backupKindLabel(item.backup_kind)} · ${formatDate(item.created_at)}`
 }
 
-function backupOptionTitle(item = {}) {
-  return backupDisplayName(item)
-}
-
-function backupDownloadName(item = {}) {
-  return backupDisplayName(item)
-}
-
 function scopeLabels(scope = {}) {
   const labels = {
     mp_settings: 'MP 设置',
@@ -357,11 +350,31 @@ function openCreate() {
   createDialog.value = true
 }
 
-async function createBackup() {
+async function runScopedAction(name, loadingKey, fallback, action, { confirm, refreshLogs = false } = {}) {
   if (!host.active) return
   const owner = host.capture()
-  const sequence = ++requestSequences.createBackup
-  const current = () => owner.current() && sequence === requestSequences.createBackup
+  const sequence = ++requestSequences[name]
+  const current = () => !pageDisposed && owner.current() && sequence === requestSequences[name]
+  const loadingOwner = {}
+  try {
+    if (confirm && !await confirm()) return
+    if (!current()) return
+    actionLoadingOwner = loadingOwner
+    actionLoading.value = loadingKey
+    await action(owner, current)
+  } catch (error) {
+    if (!current() || isRequestCancellation(error)) return
+    notify(error.message || fallback, 'error')
+  } finally {
+    if (current()) {
+      if (actionLoadingOwner === loadingOwner && actionLoading.value === loadingKey) actionLoading.value = ''
+      if (refreshLogs) await loadLogs()
+    }
+  }
+}
+
+async function createBackup() {
+  if (!host.active) return
   if (!createScopeCount.value) {
     notify(createForm.target === 'plugin' ? '至少选择配置或数据中的一项' : '至少选择一项备份内容', 'warning')
     return
@@ -370,8 +383,7 @@ async function createBackup() {
     notify('请选择一个插件', 'warning')
     return
   }
-  actionLoading.value = 'create'
-  try {
+  return runScopedAction('createBackup', 'create', '创建备份失败', async (owner, current) => {
     const result = await postPluginApi(owner.api, owner.pluginId, 'backups', {
       target: createForm.target,
       plugin_ids: createForm.target === 'plugin' ? [createForm.pluginId] : [],
@@ -382,110 +394,58 @@ async function createBackup() {
     selectedBackupId.value = result.backup_id
     notify(result.encrypted ? '加密备份已创建，可校验并下载' : '未加密备份已创建，可校验并下载')
     await loadOverview()
-  } catch (error) {
-    if (!current() || isRequestCancellation(error)) return
-    notify(error.message || '创建备份失败', 'error')
-  } finally {
-    if (!current()) return
-    actionLoading.value = ''
-    await loadLogs({ silent: true })
-  }
+  }, { refreshLogs: true })
 }
 
 async function verifyBackup(backupId) {
-  if (!host.active) return
-  const owner = host.capture()
-  const sequence = ++requestSequences.verifyBackup
-  const current = () => owner.current() && sequence === requestSequences.verifyBackup
-  actionLoading.value = `verify:${backupId}`
-  try {
+  return runScopedAction('verifyBackup', `verify:${backupId}`, '备份校验失败', async (owner, current) => {
     const result = await getPluginApi(owner.api, owner.pluginId, `backups/${encodeURIComponent(backupId)}/verify`)
     if (!current()) return
     notify(`校验通过，共验证 ${result.verified_files?.length || 0} 个文件`)
-  } catch (error) {
-    if (!current() || isRequestCancellation(error)) return
-    notify(error.message || '备份校验失败', 'error')
-  } finally {
-    if (!current()) return
-    actionLoading.value = ''
-    await loadLogs({ silent: true })
-  }
+  }, { refreshLogs: true })
 }
 
 async function deleteBackup(backupId) {
-  if (!host.active) return
-  const owner = host.capture()
-  const sequence = ++requestSequences.deleteBackup
-  const current = () => owner.current() && sequence === requestSequences.deleteBackup
   const item = backups.value.find(backup => backup.backup_id === backupId)
-  try {
-    if (!await host.confirm(`确认删除“${backupDisplayName(item)}”？此操作不可撤销。`, message => typeof window !== 'undefined' && window.confirm(message))) return
-    if (!current()) return
-    actionLoading.value = `delete:${backupId}`
+  return runScopedAction('deleteBackup', `delete:${backupId}`, '备份删除失败', async (owner, current) => {
     await postPluginApi(owner.api, owner.pluginId, `backups/${encodeURIComponent(backupId)}/delete`)
     if (!current()) return
     if (selectedBackupId.value === backupId) selectedBackupId.value = ''
     if (backupDetail.value?.backup_id === backupId) backupDetailDialog.value = false
     notify('备份已删除')
     await loadOverview()
-  } catch (error) {
-    if (!current() || isRequestCancellation(error)) return
-    notify(error.message || '备份删除失败', 'error')
-  } finally {
-    if (!current()) return
-    actionLoading.value = ''
-    await loadLogs({ silent: true })
-  }
+  }, {
+    confirm: () => host.confirm(`确认删除“${backupDisplayName(item)}”？此操作不可撤销。`, message => typeof window !== 'undefined' && window.confirm(message)),
+    refreshLogs: true,
+  })
 }
 
 async function exportBackup(backupId) {
-  if (!host.active) return
-  const owner = host.capture()
-  const sequence = ++requestSequences.exportBackup
-  const current = () => owner.current() && sequence === requestSequences.exportBackup
-  actionLoading.value = `export:${backupId}`
-  try {
+  return runScopedAction('exportBackup', `export:${backupId}`, '备份包下载失败', async (owner, current) => {
     const item = backups.value.find(backup => backup.backup_id === backupId)
     const outcome = await downloadBackup(
       owner.api,
       owner.pluginId,
       encodeURIComponent(backupId),
-      backupDownloadName(item || { backup_id: backupId }),
+      backupDisplayName(item || { backup_id: backupId }),
       current,
       owner.sdk,
     )
     if (!current()) return
     if (outcome === 'cancelled' || outcome === 'stale') return
     notify(outcome === 'shared' ? '备份包已交给所选保存或分享目标' : '备份包下载已开始')
-  } catch (error) {
-    if (!current() || isRequestCancellation(error)) return
-    notify(error.message || '备份包下载失败', 'error')
-  } finally {
-    if (!current()) return
-    actionLoading.value = ''
-  }
+  })
 }
 
 async function showGuide(backupId) {
-  if (!host.active) return
-  const owner = host.capture()
-  const sequence = ++requestSequences.showGuide
-  const current = () => owner.current() && sequence === requestSequences.showGuide
-  actionLoading.value = `guide:${backupId}`
-  try {
+  return runScopedAction('showGuide', `guide:${backupId}`, '恢复教程读取失败', async (owner, current) => {
     const result = await getPluginApi(owner.api, owner.pluginId, `backups/${encodeURIComponent(backupId)}/guide`)
     if (!current()) return
     guide.value = result
     selectedBackupId.value = backupId
     backupDetailDialog.value = false
     guideDialog.value = true
-  } catch (error) {
-    if (!current() || isRequestCancellation(error)) return
-    notify(error.message || '恢复教程读取失败', 'error')
-  } finally {
-    if (!current()) return
-    actionLoading.value = ''
-  }
+  })
 }
 
 async function prepareRestore(backupId) {
@@ -509,7 +469,7 @@ async function prepareRestore(backupId) {
     if (!isCurrentPreview(target) || isRequestCancellation(error)) return
     notify(error.message || '恢复预检失败', 'error')
   } finally {
-    if (isCurrentPreview(target)) actionLoading.value = ''
+    if (isCurrentPreview(target) && actionLoading.value === `preview:${backupId}`) actionLoading.value = ''
   }
 }
 
@@ -571,7 +531,7 @@ async function restoreLogical() {
     if (target.owner.current()) restoreSubmitting.value = false
     if (target.owner.current() && !pageDisposed && target.api === host.api && target.pluginId === host.pluginId) {
       if (actionLoading.value === 'restore') actionLoading.value = ''
-      await loadLogs({ silent: true })
+      await loadLogs()
     }
   }
 }
@@ -934,8 +894,7 @@ onDeactivated(() => {
 .bc-list-viewport { flex: 1 1 auto; min-height: 0; overflow-y: hidden; }
 .bc-nav, .bc-content, .bc-list-viewport, .bc-dialog-scroll { scrollbar-width: none; }
 .bc-nav::-webkit-scrollbar, .bc-content::-webkit-scrollbar, .bc-list-viewport::-webkit-scrollbar, .bc-dialog-scroll::-webkit-scrollbar { display: none; }
-.bc-stat-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.bc-stat-grid { margin: 12px 0 18px; }
+.bc-stat-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 12px 0 18px; }
 .bc-stat, .bc-route-grid article { min-width: 0; padding: 14px; background: var(--bc-tint); border: 1px solid var(--bc-line); border-radius: 10px; }
 .bc-stat { display: flex; flex-direction: column; gap: 6px; }
 .bc-stat > div { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 13px; }

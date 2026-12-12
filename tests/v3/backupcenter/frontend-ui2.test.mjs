@@ -11,6 +11,10 @@ const vue = require('vue')
 const compiler = require('vue/compiler-sfc')
 const source = name => readFileSync(new URL(`src/components/${name}.vue`, frontend), 'utf8')
 const settle = async () => { await new Promise(resolve => setImmediate(resolve)); await vue.nextTick() }
+const scopedActions = [
+  ['createBackup', 'create'], ['verifyBackup', 'verify:lab'], ['deleteBackup', 'delete:lab'],
+  ['exportBackup', 'export:lab'], ['showGuide', 'guide:lab'],
+]
 function deferred() {
   let resolve, reject
   const promise = new Promise((yes, no) => { resolve = yes; reject = no })
@@ -355,4 +359,88 @@ test('同源顶栏、侧栏、响应式例外和五个二级弹窗保留完整�
   const dialogs = [...source('Page').matchAll(/<VDialog v-model="(\w+)"[\s\S]*?<\/VDialog>/g)]
   assert.equal(dialogs.length, 5)
   for (const [dialog] of dialogs) assert.match(dialog, /<VBtn (?=[^>]*icon="mdi-close")(?=[^>]*variant="text")(?=[^>]*size="small")/)
+})
+
+for (const [first] of scopedActions) {
+  for (const [second, secondLoading] of scopedActions) {
+    if (first === second) continue
+    for (const failFirst of [false, true]) {
+      test(`跨动作 loading 归属：${first} ${failFirst ? '失败' : '成功'}不能清除 ${second}`, async () => {
+        const requests = [], downloads = []
+        const client = {
+          get: path => {
+            if (path.endsWith('/overview')) return Promise.resolve({ backups: [{ backup_id: 'lab', display_name: '样本' }] })
+            if (path.endsWith('/logs')) return Promise.resolve({ logs: [] })
+            const pending = deferred()
+            requests.push({ ...pending, path })
+            return pending.promise
+          },
+          post: path => {
+            const pending = deferred()
+            requests.push({ ...pending, path })
+            return pending.promise
+          },
+        }
+        const originalDocument = globalThis.document
+        globalThis.document = {
+          body: { appendChild() {} },
+          createElement: () => ({ click() { downloads.push(this.download) }, remove() {} }),
+        }
+        const view = mount('Page', { hostSdk: sdk(client, { ui: { confirm: async () => true } }) })
+        const result = request => request.path.endsWith('/export') ? new Blob(['synthetic ZIP'])
+          : { backup_id: 'lab', verified_files: [], guide: '教程', checklist: '清单' }
+        try {
+          await settle()
+          view.state.createForm.pluginId = 'DemoPlugin'
+          view.state.createForm.pluginSelection.configuration = true
+          const earlier = view.state[first]('lab')
+          await settle()
+          const later = view.state[second]('lab')
+          await settle()
+          assert.equal(requests.length, 2)
+          assert.equal(view.state.actionLoading.value, secondLoading)
+          if (failFirst) requests[0].reject(new Error('earlier failed'))
+          else requests[0].resolve(result(requests[0]))
+          await earlier
+          assert.equal(view.state.actionLoading.value, secondLoading)
+          requests[1].resolve(result(requests[1]))
+          await later
+          assert.equal(view.state.actionLoading.value, '')
+          if (second === 'exportBackup' || first === 'exportBackup' && !failFirst) assert.deepEqual(downloads, ['样本.zip'])
+        } finally {
+          view.unmount()
+          if (originalDocument === undefined) delete globalThis.document
+          else globalThis.document = originalDocument
+        }
+      })
+    }
+  }
+}
+
+test('同动作旧回包及预检结束也不能清除当前新动作 loading', async () => {
+  const requests = []
+  const client = { get: path => {
+    if (path.endsWith('/overview')) return Promise.resolve({ backups: [{ backup_id: 'lab' }] })
+    if (path.endsWith('/logs')) return Promise.resolve({ logs: [] })
+    const pending = deferred()
+    requests.push({ ...pending, path })
+    return pending.promise
+  } }
+  const view = mount('Page', { api: client })
+  try {
+    await settle()
+    const first = view.state.verifyBackup('lab'), second = view.state.verifyBackup('lab')
+    requests[0].resolve({ verified_files: [] })
+    await first
+    assert.equal(view.state.actionLoading.value, 'verify:lab')
+    requests[1].resolve({ verified_files: [] })
+    await second
+    const preview = view.state.prepareRestore('lab'), guide = view.state.showGuide('lab')
+    requests[2].resolve({ manifest: { backup_id: 'lab' }, online_restore_allowed: true })
+    await preview
+    assert.equal(view.state.actionLoading.value, 'guide:lab')
+    requests[3].resolve({ guide: '教程', checklist: '清单' })
+    await guide
+    assert.equal(view.state.actionLoading.value, '')
+  } finally { view.unmount() }
 })

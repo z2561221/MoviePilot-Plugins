@@ -21,6 +21,20 @@
 
 ## 备份链路
 
+### 分层与调用入口
+
+- `__init__.py` 保留生命周期、配置归一化与薄委托；自动任务直接调用 `service/application_service.py` 的 `BackupApplicationService`，不反向调用控制器。`controller/api.py` 保留原 13 条 Bearer 路由、超级用户认证、入参及异常映射、响应模型和 `FileResponse`，不读取磁盘教程或承担操作锁编排。
+- `adapter/host.py` 的 `HostAdapter` 统一适配系统配置、插件实例目录与名称、实例配置和标准目录、目标 `PluginData`、宿主数据库恢复点、停止和重载；保留 keyword/positional 旧签名回退、显式 `False` 配置写入检查及旧配置/目录布局。服务决定范围、顺序、补偿与 `reload_required`，适配器不作业务筛选。
+- `adapter/frontend_assets.py` 负责磁盘清单与目录安全检查，替代已删除的 `model/frontend_assets.py`；模型只保存无副作用的数据和解析，不向适配器反向重导出。旧 `LEGACY_ASSETS_PATH` 与全部旧 revision 缓存目录继续保留。
+- `service/backup_service.py` 保持 `BackupService` 原参数、清单格式和稳定调用入口，按创建上下文准备、负载收集、封装发布三阶段组织。`service/backup_payload.py` 的 `BackupPayloadCollector` 收集配置、公开数据、空目录和一致性 SQLite 快照并生成负载 ZIP；原 `_copy_tree()`、`_zip_payload()` 与目录/配置旧 callable 入口保留。
+- `service/backup_catalog.py` 管理目录、清单、索引、保留数量及两份教程的完整读取，不将缺失教程当成有效半份回执。备份的系统配置过滤只排除 `plugin.*`；恢复另排除 `UserInstalledPlugins`，两套规则绝不能合并。
+
+### 操作锁边界
+
+`BackupApplicationService` 使用入口创建并在重复初始化时保留的 `plugin._operation_lock`。手动创建、自动创建及其保留清理、选择性恢复、删除、导出取材共用同一锁；校验、预检和教程读取也在锁内取得一致包内容。创建中的名称查询使用同一 `BackupCreationContext` 已选实例，不在锁外先读另一份插件清单。
+
+`delete_backup` 不能穿过 `create_export_archive` 的「校验 → 读取公开清单 → 临时 ZIP 全部取材完成」窗口；自动保留清理同样互斥。ZIP 生成后即释放锁，`FileResponse` 下载传输不持锁，源包随后被删除不影响已完成临时 ZIP；响应结束仍用后台任务删除临时文件。导出校验、清单读取或写 ZIP 任一阶段失败均不返回残包，并清理已创建的临时 ZIP。底层 `BackupService` 旧 callable 继续保留；直接调用完整操作的旧调用方仍须维持原有调用者锁约定，不另创建第二把锁。
+
 1. 在原操作锁内形成一次新鲜的 `BackupCreationContext`，读取系统配置与真实实例目录、排除同源家族，再按同一选择解析名称。仅查询插件选项时读取 `UserInstalledPlugins`，不读取完整配置。
 2. 插件配置通过 `get_config(plugin_id=...)` 读取，`PluginData` 通过公开数据接口导出，标准目录通过 `get_data_path(plugin_id=...)` 定位；旧宿主才回退旧配置/目录。`BackupCenter` 本体和全部同源分身始终从插件范围排除，避免历史备份递归嵌套。
 3. 负载 ZIP 内写入私有 manifest、逻辑数据、文件、空目录及 `docs/` 教程副本；保留存在但为空的插件根目录，缺席的目录不伪造为空目录。
@@ -30,7 +44,7 @@
 
 自动备份与手动备份使用同一种清单格式。自动包和 MoviePilot 手动包可以在恢复时选择“配置”或“数据”，并进一步选择一个或多个已打包插件。单插件手动包恢复时仍可只恢复配置或只恢复数据。
 
-`service/backup_catalog.py` 管理目录、公开清单、索引和自动保留，`backup_service.py` 继续负责收集与创建负载并保留旧调用入口。公开列表保持 `package_size` 与原字段；自动保留使用轻量清单，不递归计算体积，仍只处理最旧自动包，保护手动、应急及指定保留包。创建上下文与目录清单不做跨请求缓存。
+公开列表保持 `package_size` 与原字段；自动保留使用轻量清单，不递归计算体积，仍只处理最旧自动包，保护手动、应急及指定保留包。创建上下文与目录清单不做跨请求缓存。
 
 ## 恢复边界
 
@@ -41,12 +55,13 @@
 - 在线恢复拒绝 `BackupCenter` 本体与同源分身，避免在请求处理中停止或覆盖当前插件。
 - 解密后必须核对公开与私有 manifest 的 ID、版本、范围、插件列表和计数。
 - `service/restore_payload.py` 在安全解包和清单一致性校验后，为本次请求建立新的 `RestorePayloadPlan`。系统与插件配置 JSON 各解析一次，选中的 PluginData 行在创建宿主恢复点及停止目标之前验证；配置缺失用 `None` 保留，数据保留文件存在性、目标身份和已验证行，空根对象、显式空配置/数据列表和未包含目标键分别处理。原始数据行字典不跨阶段保留，配置写入后释放对应负载，目录阶段只保留实时补偿快照。
-- `restore_service.py` 协调当前现场 snapshot、停止/重载、写入与补偿，旧 Path callable 入口继续有效。只复用本次已解包负载，不能复用上一请求预检或现用数据作为恢复负载。
+- `service/restore_archive.py` 负责校验、按需解密及安全解包，继续复用 `RestorePayloadReader`，不引入第二套 JSON 解析器。`service/restore_directories.py` 负责目录快照、同卷暂存、`os.replace` 原子发布与失败回退；跨范围目录补偿也先在目标同卷暂存，不假定备份根与目标目录同卷。
+- `restore_service.py` 保留 `RestoreService` 门面及继承的旧 Path callable 入口，以门禁、准备恢复点与现场快照、逐范围写入、失败补偿四段组织事务。`RestoreTransaction` 只持有本次现场，失败收尾统一处理 `modified_scopes`、补偿和目标重载，保留已知与未知错误提示差异。`_restore_plugin_data()` 独立调用时仍自行读取快照并补偿；事务内通过本次 `RestorePayloadPlan.data_snapshot` 复用已经读取的快照，不重复取现场，也不缓存到服务实例。只复用本次已解包负载，不能复用上一请求预检或现用数据作为恢复负载。
 - 系统设置通过宿主 `SystemConfigOper.set()` 逐项提交；插件配置通过基类 `get_config/update_config` 访问实际实例。它们不承诺跨键全局事务，失败时按 `modified_scopes` 对已开始写入的范围补偿，补偿失败才使用应急备份回退。
 - `PluginData` 只通过插件公开的 `get_data/save_data/del_data` 接口读写；恢复前保存全部目标插件快照，任何写入异常都清理半成品并补偿回滚。
 - 插件恢复前停止当时处于运行态的目标插件，完成或失败后逐个重载；重载失败项由 `reload_required` 明确返回。
 - 恢复预检绑定请求代次、API、实例及备份 ID；选择变化或卸载后旧回包不再打开确认框，提交只使用已核验预检的 ID。
-- 重载必须同时刷新动态 API、命令与任务注册，失败进入 `reload_required`。`app.application.plugin.management.refresh_plugin_registrations` 是按宿主 `338687bee8` 验证的精确兼容例外，登记于 `.github/plugin-quality-exceptions.json`；稳定 SDK 提供等价入口后移除。守护用例为 `test_reload_rebinds_apis_to_restored_instance_and_reports_registration_failure`。
+- 重载必须同时刷新动态 API、命令与任务注册，失败进入 `reload_required`。`app.application.plugin.management.refresh_plugin_registrations` 是按宿主 `338687bee8` 验证的精确兼容例外，登记于 `.github/plugin-quality-exceptions.json`，仅允许 `adapter/host.py` 导入指定符号；稳定 SDK 提供等价入口后移除。守护用例为 `test_reload_rebinds_apis_to_restored_instance_and_reports_registration_failure`。
 - 插件标准数据目录先复制到同卷临时目录，再逐插件原子替换；多个插件目录之间不承诺全局原子性。
 - 外层 SHA-256、AES-GCM、ZIP 危险/重复路径检查、100000 成员与 20 GiB 总展开限制不能省略。目录缺失必须跳过，不能当作空目录清除现场数据。
 
@@ -77,6 +92,10 @@
 
 ## 验收
 
+- `tests/static/test_backupcenter_service_boundaries.py` 通过 AST 检查模块级、函数内、相对及别名导入，阻止 `model/` 反向依赖与磁盘 I/O、`service/` 直连外部/宿主服务 SDK、`adapter/` 反向依赖和 `controller/` 绕层；最小违规片段负向测试证明守护有效，精确放行公共日志、配置、类型及已登记适配例外。
+- `tests/static/test_backupcenter_services.py` 用事件屏障验证导出取材阻塞删除和自动清理，并覆盖校验、清单及 ZIP 阶段失败后的清理和释放锁。`tests/v3/backupcenter/test_api_contract.py` 的锁内名称注入点为 `controller.application._plugin_name_map`，不再向控制器注入宿主查询。
+- `Page.vue` 不拆子组件，五个普通动作在组件内共用 `runScopedAction`；请求代次与 loading 所有者分别守护回写和收尾。删除仍先经过 `host.confirm`，导出仍把 `isCurrent` 传到文件交付；`prepareRestore` / `restoreLogical` 保持独立预检状态机。`tests/v3/backupcenter/frontend-ui2.test.mjs` 用真实模板覆盖五动作交叉乱序成功/失败、同动作重入及预检与普通动作的 loading 归属。`api.js` 的 GET 仅合并实现，导出函数签名与独立错误文案保持不变。
+
 从插件仓根目录执行：
 
 Windows 使用 PowerShell 7 和现用 `D:/AIGC/All In Docker/MoviePilot/.venv-test/Scripts/python.exe`。明确设置匹配宿主的 `MOVIEPILOT_BACKEND_PATH`，CONFIG_DIR、TEMP、TMP、字节码和 pytest 输出均归本任务 active archive 批次。静态替身和宿主 V3 测试必须分进程运行，不把两个命名空间混进同一 pytest 会话。
@@ -84,6 +103,7 @@ Windows 使用 PowerShell 7 和现用 `D:/AIGC/All In Docker/MoviePilot/.venv-te
 ```powershell
 $mpPython = 'D:/AIGC/All In Docker/MoviePilot/.venv-test/Scripts/python.exe'
 & $mpPython -X utf8 -B -m pytest -p no:cacheprovider --confcutdir=tests/static tests/static/test_backupcenter_services.py -k restore -q
+& $mpPython -X utf8 -B -m pytest -p no:cacheprovider --confcutdir=tests/static tests/static/test_backupcenter_service_boundaries.py -q
 & $mpPython -X utf8 -B -m pytest -p no:cacheprovider --confcutdir=tests/v3/backupcenter tests/v3/backupcenter/test_api_contract.py -q
 & $mpPython -X utf8 -B -m ruff check --no-cache plugins.v3/backupcenter
 git diff --check
