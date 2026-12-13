@@ -47,9 +47,9 @@ class DownloadManagerLocal(_PluginBase):
     # 插件描述
     plugin_desc = "「未来道具研究所」出品 · EL PSY CONGROO！"
     # 插件图标
-    plugin_icon = "download.png"
+    plugin_icon = "https://raw.githubusercontent.com/z2561221/MoviePilot-Plugins/main/icons/downloadmanagerlocal.png"
     # 插件颜色
-    plugin_color = "#4CAF50"
+    plugin_color = "#1F362E"
     # 插件版本
     plugin_version = "3.4.0"
     # 插件作者
