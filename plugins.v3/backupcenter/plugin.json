@@ -7,7 +7,7 @@
   "level": 1,
   "system_version": ">=3.0.0",
   "icon": "https://raw.githubusercontent.com/z2561221/MoviePilot-Plugins/main/icons/backupcenter.png",
-  "color": "#00897B",
+  "color": "#3B2822",
   "history": {
     "v3.1.0": "[1]升级界面至UI标准2.0;[2]优化配置总览与运行一次保护;[3]改进记录日志分页与多选展示;[4]加固导出并发互斥与模块分层",
         "v3.0.11": "[1]接入宿主确认与页面保护;[2]支持手机分享备份包;[3]统一详情单行按钮",
