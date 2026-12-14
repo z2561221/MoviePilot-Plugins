@@ -39,7 +39,7 @@
       "v3.2.4": "[1]后端拆层;[2]契约守护;[3]服务边界"
     },
     "author": "Kurisu",
-    "icon": "https://raw.githubusercontent.com/z2561221/MoviePilot-Plugins/main/icons/downloadmanagerlocal.png?v=2",
+    "icon": "https://raw.githubusercontent.com/z2561221/MoviePilot-Plugins/main/icons/downloadmanagerlocal.png?v=3",
     "color": "#0284C7",
     "level": 2,
     "system_version": ">=3.2.6",
