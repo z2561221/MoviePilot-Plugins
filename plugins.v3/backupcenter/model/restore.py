@@ -1,6 +1,6 @@
 """本次已解包恢复负载的规划模型。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -19,3 +19,20 @@ class RestorePayloadPlan:
     plugin_data_present: bool
     data_plugin_ids: tuple[str, ...]
     data_rows: tuple[tuple[str, str, Any], ...]
+    data_snapshot: dict[str, list[tuple[str, Any]]] | None = None
+
+
+@dataclass
+class RestoreTransaction:
+    """仅持有本次恢复的现场快照、写入阶段和运行收尾状态。"""
+
+    payload: RestorePayloadPlan | None = None
+    manager: Any = None
+    stopped_plugins: list[str] = field(default_factory=list)
+    system_snapshot: dict[str, tuple[bool, Any]] = field(default_factory=dict)
+    config_snapshot: dict[str, tuple[bool, Any]] = field(default_factory=dict)
+    data_snapshot: dict[str, list[tuple[str, Any]]] = field(default_factory=dict)
+    file_snapshots: dict[str, Path | None] = field(default_factory=dict)
+    rollback_root: Path | None = None
+    modified_scopes: set[str] = field(default_factory=set)
+    result: dict[str, Any] = field(default_factory=dict)

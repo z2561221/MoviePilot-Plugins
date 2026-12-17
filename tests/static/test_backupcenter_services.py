@@ -11,6 +11,7 @@ import weakref
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path
+from threading import Event, RLock, Thread, current_thread
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -159,6 +160,10 @@ scheduler_module = _load(
 operation_log_module = _load(
     f"{PACKAGE_NAME}.service.operation_log_service",
     PLUGIN_DIR / "service" / "operation_log_service.py",
+)
+application_module = _load(
+    f"{PACKAGE_NAME}.service.application_service",
+    PLUGIN_DIR / "service" / "application_service.py",
 )
 
 
@@ -1673,6 +1678,183 @@ def test_restore_payload_json_is_parsed_once_and_next_request_is_fresh(tmp_path,
     assert len(reads) == 8
     assert system_values["Language"] == "second"
     assert plugin.plugin_records == {"PluginA": {}, "PluginB": {"kept": 2}}
+
+
+@pytest.mark.parametrize("competing_action", ["delete", "automatic"])
+def test_export_materialization_blocks_delete_and_automatic_pruning(tmp_path, monkeypatch, competing_action):
+    """用事件屏障验证取材锁阻止删除与自动清理，ZIP 完成即释放。"""
+    plugin = _Plugin(tmp_path)
+    backup = backup_module.BackupService(plugin, _service_settings(tmp_path))
+    manifests = [backup.create_backup(backup_model.BackupScope(plugin_settings=True), backup_kind="automatic") for _ in range(2)]
+    source_id = manifests[0]["backup_id"]
+    source_path = backup.get_backup_path(source_id)
+    materializing, release_material, competing_lock = Event(), Event(), Event()
+    completed, failures, exported = Event(), [], []
+    lock = RLock()
+
+    class OperationLock:
+        """记录竞争者已请求同一锁，避免以线程调度或睡眠假装并发。"""
+
+        def __enter__(self):
+            if current_thread().name == "competitor":
+                competing_lock.set()
+            lock.acquire()
+
+        def __exit__(self, *_args):
+            lock.release()
+
+    plugin._operation_lock = OperationLock()
+    plugin._backup_service = backup
+    plugin._operation_log_service = operation_log_module.OperationLogService(plugin)
+    plugin._config = {"auto_backup_scope": {"plugin_settings": True}, "retention_count": 1}
+    plugin.get_backup_password = lambda: ""
+    application = application_module.BackupApplicationService(plugin)
+    monkeypatch.setattr(application, "_plugin_name_map", lambda ids: dict.fromkeys(ids, "示例插件"))
+    original_write = zipfile.ZipFile.write
+
+    def write(archive, filename, *args, **kwargs):
+        """在第一次读取源包文件时阻塞，准确覆盖导出取材窗口。"""
+        if current_thread().name == "exporter" and source_path in Path(filename).parents and not materializing.is_set():
+            materializing.set()
+            assert release_material.wait(5)
+        return original_write(archive, filename, *args, **kwargs)
+
+    def export():
+        """取得完整临时包，保留到竞争操作完成后验证。"""
+        try:
+            exported.append(application.create_export_archive(source_id))
+        except Exception as error:
+            failures.append(error)
+
+    def compete():
+        """在取材期请求删除或创建加自动清理。"""
+        try:
+            if competing_action == "delete":
+                application.delete_backup(source_id)
+            else:
+                application.run_automatic_backup()
+            completed.set()
+        except Exception as error:
+            failures.append(error)
+
+    monkeypatch.setattr(zipfile.ZipFile, "write", write)
+    exporter = Thread(target=export, name="exporter")
+    competitor = Thread(target=compete, name="competitor")
+    exporter.start()
+    try:
+        assert materializing.wait(5)
+        competitor.start()
+        assert competing_lock.wait(5)
+        assert not completed.is_set()
+        assert source_path.is_dir()
+        assert not lock.acquire(blocking=False)
+    finally:
+        release_material.set()
+        exporter.join(5)
+        if competitor.ident is not None:
+            competitor.join(5)
+    assert not exporter.is_alive() and not competitor.is_alive()
+    assert failures == []
+    assert completed.is_set()
+    assert not source_path.exists()
+    archive_path, _ = exported[0]
+    with zipfile.ZipFile(archive_path) as archive:
+        assert archive.testzip() is None
+        assert any(name.endswith("/manifest.public.json") for name in archive.namelist())
+        assert any(name.endswith("/payload.zip") for name in archive.namelist())
+    archive_path.unlink()
+
+
+@pytest.mark.parametrize("failure_stage", ["verification", "manifest", "zip"])
+def test_export_failure_releases_lock_and_removes_partial_archive(tmp_path, monkeypatch, failure_stage):
+    """校验、清单或打包失败均不返回残包，操作锁仍可供下一操作使用。"""
+    plugin = _Plugin(tmp_path)
+    backup = backup_module.BackupService(plugin, _service_settings(tmp_path))
+    manifest = backup.create_backup(backup_model.BackupScope(plugin_settings=True))
+    plugin._operation_lock = RLock()
+    plugin._backup_service = backup
+    application = application_module.BackupApplicationService(plugin)
+
+    def fail(*_args, **_kwargs):
+        """在指定导出阶段注入失败。"""
+        raise RuntimeError("injected export failure")
+
+    if failure_stage == "verification":
+        monkeypatch.setattr(manifest_module.ManifestService, "verify_checksums", fail)
+    elif failure_stage == "manifest":
+        monkeypatch.setattr(manifest_module.ManifestService, "read_json", fail)
+    else:
+        monkeypatch.setattr(zipfile.ZipFile, "write", fail)
+    with pytest.raises(RuntimeError, match="injected export failure"):
+        application.create_export_archive(manifest["backup_id"])
+    assert list(backup.get_backup_root().glob(".backupcenter-export-*.zip")) == []
+    acquired = []
+
+    def next_operation():
+        """由不同线程验证锁已释放，而不是依赖可重入特性。"""
+        with plugin._operation_lock:
+            acquired.append(True)
+
+    thread = Thread(target=next_operation, daemon=True)
+    thread.start()
+    thread.join(5)
+    assert acquired == [True]
+
+
+def test_planned_plugin_data_restore_reuses_transaction_snapshot(tmp_path, monkeypatch):
+    """事务内的独立数据补偿复用既有快照，不再次读取目标现场快照。"""
+    service, _plugin, _system, _configs, _payload, _events = _logical_restore_fixture(
+        tmp_path, monkeypatch, {"plugin_data.json": {"PluginA": [{"key": "new", "value": 2}]}},
+    )
+    reads = []
+    original = service._read_plugin_data_rows
+
+    def read(plugin_id):
+        """区分准备快照与清除数据所必需的键枚举。"""
+        reads.append(plugin_id)
+        return original(plugin_id)
+
+    monkeypatch.setattr(service, "_read_plugin_data_rows", read)
+    service.restore_logical("backup-plan", backup_model.RestoreSelection(plugin_data=True), ["PluginA"])
+    assert reads == ["PluginA", "PluginA"]
+
+
+def test_directory_snapshot_rollback_replaces_file_target_without_residue(tmp_path):
+    """现场目录被失败写入变成文件时，目录补偿恢复快照并清掉回退残片。"""
+    plugin = SimpleNamespace(get_data_path=lambda plugin_id: tmp_path / "live" / plugin_id)
+    service = restore_module.RestoreService(plugin, SimpleNamespace())
+    target = plugin.get_data_path("PluginA")
+    target.parent.mkdir()
+    target.write_text("partial file", encoding="utf-8")
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    (snapshot / "state.txt").write_text("original", encoding="utf-8")
+    service._rollback_plugin_files({"PluginA": snapshot})
+    assert (target / "state.txt").read_text(encoding="utf-8") == "original"
+    assert list(target.parent.glob(".PluginA.*")) == []
+
+
+def test_atomic_directory_publish_failure_restores_previous_target(tmp_path, monkeypatch):
+    """第二次原子发布失败时立即回退原目录，不遗留半份目标。"""
+    directories = sys.modules[f"{PACKAGE_NAME}.service.restore_directories"]
+    target, staged = tmp_path / "PluginA", tmp_path / "staged"
+    target.mkdir()
+    staged.mkdir()
+    (target / "state.txt").write_text("original", encoding="utf-8")
+    (staged / "state.txt").write_text("new", encoding="utf-8")
+    original_replace = directories.os.replace
+
+    def replace(source, destination):
+        """只让暂存目录发布失败，原目录回退仍使用真实原子操作。"""
+        if source == staged:
+            raise OSError("injected publish failure")
+        return original_replace(source, destination)
+
+    monkeypatch.setattr(directories.os, "replace", replace)
+    with pytest.raises(OSError, match="injected publish failure"):
+        directories.RestoreDirectories._replace_directory(staged, target)
+    assert (target / "state.txt").read_text(encoding="utf-8") == "original"
+    assert list(tmp_path.glob(".PluginA.pre-restore-*")) == []
 
 
 @pytest.mark.parametrize("value, expected", [(None, {"old": 1}), ({}, {"old": 1}),

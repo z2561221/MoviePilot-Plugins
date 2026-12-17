@@ -1,15 +1,13 @@
 """备份中心 Bearer API 路由与稳定响应契约。"""
 
-from pathlib import Path
-from typing import Any, Callable, Dict, List, TypeVar
+from collections.abc import Callable
+from typing import Any, TypeVar
 
+from app.api.endpoints.plugin import verify_token
 from fastapi import Depends, HTTPException
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
-from app.sdk.plugin.manager import PluginManager
-# 当前部署镜像未提供 app.sdk.security，复用宿主插件 API 的公开认证依赖。
-from app.api.endpoints.plugin import verify_token
 from ..model.api import (
     AutomaticBackupData,
     BackupConfigData,
@@ -26,13 +24,13 @@ from ..model.api import (
     RestoreLogicalRequest,
     RestorePreviewData,
 )
-from ..model.backup import ManualBackupSelection, RestoreSelection, ScopeError, normalize_plugin_ids
+from ..model.backup import ScopeError
+from ..service.application_service import BackupApplicationService
 from ..service.backup_service import BackupServiceError
 from ..service.crypto_service import BackupCryptoError
 from ..service.manifest_service import ManifestError
 from ..service.restore_service import RestoreServiceError
 from ..service.secret_service import SecretServiceError
-
 
 ResultT = TypeVar("ResultT")
 
@@ -53,6 +51,7 @@ class BackupCenterApiController:
     def __init__(self, plugin: Any) -> None:
         """绑定已初始化的备份中心插件实例。"""
         self.plugin = plugin
+        self.application = getattr(plugin, "_application_service", None) or BackupApplicationService(plugin)
 
     @staticmethod
     def _require_superuser(token_payload: Any) -> None:
@@ -91,103 +90,32 @@ class BackupCenterApiController:
                 detail=mapped.message,
             ) from error
 
-    @staticmethod
-    def _plugin_options(plugin_ids: List[str]) -> List[Dict[str, str]]:
-        """返回按中文插件名排序、以插件 ID 为值的选择项。"""
-        manager = PluginManager()
-        options = []
-        for plugin_id in plugin_ids:
-            plugin_name = manager.get_plugin_attr(plugin_id, "plugin_name")
-            if not plugin_name:
-                plugin_class = manager.plugins.get(plugin_id)
-                plugin_name = getattr(plugin_class, "plugin_name", None)
-            options.append(
-                {"title": str(plugin_name or plugin_id), "value": plugin_id}
-            )
-        return sorted(options, key=lambda item: item["title"].casefold())
-
-    @classmethod
-    def _plugin_name_map(cls, plugin_ids: List[str]) -> Dict[str, str]:
-        """返回插件 ID 到当前中文名称的映射。"""
-        return {
-            str(item["value"]): str(item["title"])
-            for item in cls._plugin_options(plugin_ids)
-        }
-
-    def overview(self) -> Dict[str, Any]:
+    def overview(self) -> dict[str, Any]:
         """返回备份中心概览、加密状态与备份摘要。"""
-        backups = self.plugin._backup_service.list_backups()
-        installed = self.plugin._backup_service.available_plugin_ids()
-        encryption_configured = self.plugin._secret_service.has_password()
-        return {
-            "enabled": self.plugin.get_state(),
-            "backup_root": "插件数据目录/BackupCenter/backups",
-            "backup_count": len(backups),
-            "backups": backups,
-            "database_management": "由 MoviePilot 主程序管理",
-            "encryption_configured": encryption_configured,
-            "encryption_active": encryption_configured,
-            "installed_plugin_ids": installed,
-            "plugin_options": self._plugin_options(installed),
-            "online_restore": "仅设置、PluginData 与插件标准数据目录",
-            "database_restore": "在线恢复前自动创建宿主数据库恢复点；整库恢复使用主程序命令",
-        }
+        return self.application.overview()
 
-    def config(self) -> Dict[str, Any]:
+    def config(self) -> dict[str, Any]:
         """返回配置页所需的已保存配置和口令状态。"""
         result = dict(self.plugin._config or {})
         result["encryption_configured"] = self.plugin._secret_service.has_password()
         return result
 
-    def run_automatic_backup(self) -> Dict[str, Any]:
+    def run_automatic_backup(self) -> dict[str, Any]:
         """按当前周期备份配置立即执行一次自动备份。"""
         return self.plugin.run_automatic_backup()
 
-    def create_backup(self, payload: CreateBackupRequest) -> Dict[str, Any]:
+    def create_backup(self, payload: CreateBackupRequest) -> dict[str, Any]:
         """创建 MoviePilot 范围或单插件范围的手动备份包。"""
-        return self.plugin._operation_log_service.execute(
-            "manual_backup",
-            self._create_backup,
-            payload,
-        )
+        return self.application.create_backup(payload)
 
-    def _create_backup(self, payload: CreateBackupRequest) -> Dict[str, Any]:
-        """执行一次不重复记录日志的手动备份核心流程。"""
-        target = payload.target
-        selection = ManualBackupSelection.from_payload(
-            payload.selection.model_dump(),
-            target,
-        )
-        scope = selection.to_backup_scope()
-        if target == "plugin":
-            plugin_ids = normalize_plugin_ids(payload.plugin_ids)
-            if len(plugin_ids) != 1:
-                raise BackupCenterApiError(
-                    422, "single_plugin_required", "插件备份必须选择一个插件"
-                )
-        else:
-            plugin_ids = (
-                None
-                if scope.plugin_settings or scope.plugin_data or scope.plugin_files
-                else []
-            )
-        with self.plugin._operation_lock:
-            return self.plugin._backup_service.create_backup(
-                scope,
-                plugin_ids=plugin_ids,
-                password=self.plugin.get_backup_password(),
-                plugin_names=self._plugin_name_map,
-                manual_target=target,
-            )
-
-    def encryption_status(self) -> Dict[str, Any]:
+    def encryption_status(self) -> dict[str, Any]:
         """返回备份口令是否已经密文保存。"""
         return {"configured": self.plugin._secret_service.has_password()}
 
     def update_encryption_secret(
         self,
         payload: EncryptionSecretRequest,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """设置或清除密文保存的备份口令。"""
         action = payload.action
         if action == "clear":
@@ -198,65 +126,34 @@ class BackupCenterApiController:
             raise BackupCenterApiError(422, "invalid_secret_action", "口令操作无效")
         return {"configured": self.plugin._secret_service.has_password()}
 
-    def verify_backup(self, backup_id: str) -> Dict[str, Any]:
+    def verify_backup(self, backup_id: str) -> dict[str, Any]:
         """验证备份外层文件的 SHA-256 清单。"""
-        return self.plugin._operation_log_service.execute(
-            "verify_backup",
-            self.plugin._backup_service.verify_backup,
-            backup_id,
-        )
+        return self.application.verify_backup(backup_id)
 
-    def delete_backup(self, backup_id: str) -> Dict[str, Any]:
+    def delete_backup(self, backup_id: str) -> dict[str, Any]:
         """删除指定备份目录和索引记录。"""
-        return self.plugin._operation_log_service.execute(
-            "delete_backup",
-            self.plugin._backup_service.delete_backup,
-            backup_id,
-        )
+        return self.application.delete_backup(backup_id)
 
-    def operation_logs(self) -> Dict[str, Any]:
+    def operation_logs(self) -> dict[str, Any]:
         """返回最近的脱敏运行日志。"""
         logs = self.plugin._operation_log_service.list_logs()
         return {"logs": logs, "total": len(logs)}
 
-    def preview_restore(self, backup_id: str) -> Dict[str, Any]:
+    def preview_restore(self, backup_id: str) -> dict[str, Any]:
         """返回无需解密负载的恢复预检信息。"""
-        return self.plugin._restore_service.preview(backup_id)
+        return self.application.preview_restore(backup_id)
 
-    def restore_logical(self, payload: RestoreLogicalRequest) -> Dict[str, Any]:
+    def restore_logical(self, payload: RestoreLogicalRequest) -> dict[str, Any]:
         """执行受限的在线选择性恢复。"""
-        return self.plugin._operation_log_service.execute(
-            "restore_logical",
-            self._restore_logical,
-            payload,
-        )
+        return self.application.restore_logical(payload)
 
-    def _restore_logical(self, payload: RestoreLogicalRequest) -> Dict[str, Any]:
-        """执行一次不重复记录日志的在线选择性恢复核心流程。"""
-        selection = RestoreSelection.from_payload(payload.selection.model_dump())
-        with self.plugin._operation_lock:
-            return self.plugin._restore_service.restore_logical(
-                backup_id=payload.backup_id,
-                selection=selection,
-                plugin_ids=payload.plugin_ids,
-                password=payload.password,
-            )
-
-    def read_guide(self, backup_id: str) -> Dict[str, Any]:
+    def read_guide(self, backup_id: str) -> dict[str, Any]:
         """读取公开离线恢复教程。"""
-        backup_path: Path = self.plugin._backup_service.get_backup_path(backup_id)
-        guide = backup_path / "RECOVERY-GUIDE.md"
-        checklist = backup_path / "RECOVERY-CHECKLIST.txt"
-        if not guide.is_file() or not checklist.is_file():
-            raise BackupServiceError("备份缺少离线恢复教程")
-        return {
-            "guide": guide.read_text(encoding="utf-8"),
-            "checklist": checklist.read_text(encoding="utf-8"),
-        }
+        return self.application.read_guide(backup_id)
 
     def export_backup(self, backup_id: str) -> FileResponse:
         """导出包含教程、工具、公开摘要和备份负载的完整 ZIP。"""
-        archive_path, download_name = self.plugin._backup_service.create_export_archive(
+        archive_path, download_name = self.application.create_export_archive(
             backup_id
         )
         return FileResponse(
@@ -371,7 +268,7 @@ class BackupCenterApiController:
             ) from error
 
 
-def build_api_routes(plugin: Any) -> List[Dict[str, Any]]:
+def build_api_routes(plugin: Any) -> list[dict[str, Any]]:
     """构建供联邦 UI 使用的 Bearer API 路由。"""
     controller = BackupCenterApiController(plugin)
     plugin._api_controller = controller
@@ -390,9 +287,9 @@ def build_api_routes(plugin: Any) -> List[Dict[str, Any]]:
         ("/backups/{backup_id}/export", controller.endpoint_export_backup, ["GET"], "导出完整离线恢复包", None),
         ("/restore/logical", controller.endpoint_restore_logical, ["POST"], "执行选择性恢复", RestoreLogicalData),
     ]
-    routes: List[Dict[str, Any]] = []
+    routes: list[dict[str, Any]] = []
     for path, endpoint, methods, summary, response_model in specs:
-        route: Dict[str, Any] = {
+        route: dict[str, Any] = {
             "path": path,
             "endpoint": endpoint,
             "methods": methods,

@@ -5,15 +5,16 @@ import shutil
 import tempfile
 import uuid
 import zipfile
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Tuple
+from typing import Any, ClassVar
 
 from app.schemas.types import SystemConfigKey
 from app.sdk.config import settings
 from version import APP_VERSION
 
-from ..adapter.sqlite_snapshot import create_sqlite_snapshot, is_sqlite_database
+from ..adapter.host import HostAdapter
 from ..model.backup import (
     BackupCreationContext,
     BackupScope,
@@ -22,17 +23,17 @@ from ..model.backup import (
     normalize_plugin_ids,
 )
 from .backup_catalog import BackupCatalog
+from .backup_payload import BackupPayloadCollector
 from .crypto_service import CryptoService
 from .manifest_service import ManifestService
 from .offline_guide_service import OfflineGuideService
-from .plugin_data import normalize_plugin_data_rows
 
 
 class BackupService:
     """从宿主配置、插件数据和标准目录构造可选加密备份包。"""
 
     _format_version = 3
-    _backup_kind_labels = {
+    _backup_kind_labels: ClassVar[dict[str, str]] = {
         "manual": "手动备份",
         "automatic": "自动备份",
         "emergency": "恢复前应急备份",
@@ -42,7 +43,9 @@ class BackupService:
         """绑定运行中的插件与可注入的宿主配置。"""
         self.plugin = plugin
         self.settings = settings_obj or settings
+        self.host = HostAdapter(plugin, self.settings)
         self.catalog = BackupCatalog(plugin, self._normalize_public_manifest)
+        self.payload_collector = BackupPayloadCollector(self.host)
 
     def get_backup_root(self) -> Path:
         """返回备份中心自有数据目录中的备份根目录。"""
@@ -55,21 +58,7 @@ class BackupService:
     @staticmethod
     def _plugin_instances() -> dict:
         """读取宿主实例目录；旧宿主无入口时兼容，读取异常时停止备份。"""
-        try:
-            from app.sdk.plugin.manager import PluginManager
-            getter = getattr(PluginManager(), "get_plugin_instances", None)
-            if not callable(getter):
-                return {}
-            instances = getter()
-            if not isinstance(instances, dict):
-                raise BackupServiceError("无法核对插件实例目录")
-            return instances
-        except ImportError:
-            return {}
-        except BackupServiceError:
-            raise
-        except Exception as error:
-            raise BackupServiceError("读取插件实例目录失败，未执行备份或恢复") from error
+        return HostAdapter.plugin_instances()
 
     def backup_family_ids(self, instances: dict | None = None) -> set[str]:
         """按真实来源排除备份中心整个实例家族，不按名称前缀猜测。"""
@@ -84,7 +73,7 @@ class BackupService:
                 family.add(instance_id)
         return family
 
-    def _installed_plugin_ids(self, config: Dict[str, Any]) -> List[str]:
+    def _installed_plugin_ids(self, config: dict[str, Any]) -> list[str]:
         """读取物理插件及分身，排除备份中心本体与全部同源分身。"""
         raw = config.get(SystemConfigKey.UserInstalledPlugins.value, [])
         installed = normalize_plugin_ids(raw) if isinstance(raw, list) else []
@@ -94,32 +83,15 @@ class BackupService:
 
     def _plugin_data_path(self, plugin_id: str) -> Path:
         """返回按运行实例隔离的插件数据目录，兼容旧宿主回退路径。"""
-        getter = getattr(self.plugin, "get_data_path", None)
-        if callable(getter):
-            try:
-                return Path(getter(plugin_id=plugin_id))
-            except TypeError:
-                try:
-                    return Path(getter(plugin_id))
-                except TypeError:
-                    pass
-        return Path(self.settings.PLUGIN_DATA_PATH) / plugin_id
+        return self.host.data_path(plugin_id)
 
-    def _plugin_config(self, plugin_id: str, config: Dict[str, Any]) -> Any:
+    def _plugin_config(self, plugin_id: str, config: dict[str, Any]) -> Any:
         """通过宿主插件配置入口读取指定实例配置，旧宿主回退系统配置快照。"""
-        getter = getattr(self.plugin, "get_config", None)
-        if callable(getter):
-            try:
-                value = getter(plugin_id=plugin_id)
-            except TypeError:
-                value = getter(plugin_id)
-            if value is not None:
-                return value
-        return config.get(f"plugin.{plugin_id}")
+        return self.host.plugin_config(plugin_id, config)
 
-    def available_plugin_ids(self) -> List[str]:
+    def available_plugin_ids(self) -> list[str]:
         """返回当前允许纳入逻辑备份的已安装插件 ID。"""
-        installed = self.plugin.systemconfig.get(SystemConfigKey.UserInstalledPlugins)
+        installed = self.host.system_setting(SystemConfigKey.UserInstalledPlugins)
         return self._installed_plugin_ids({SystemConfigKey.UserInstalledPlugins.value: installed})
 
     def _creation_context(
@@ -128,7 +100,7 @@ class BackupService:
         plugin_names: Mapping[str, str] | Callable[[list[str]], Mapping[str, str]] | None,
     ) -> BackupCreationContext:
         """在调用者的操作锁内读取一次新鲜现场，随后仅供本次负载使用。"""
-        config = self.plugin.systemconfig.all()
+        config = self.host.system_settings()
         selected_ids = self._select_plugin_ids(self._installed_plugin_ids(config), plugin_ids)
         names = plugin_names(selected_ids) if callable(plugin_names) else plugin_names
         return BackupCreationContext(config, selected_ids, dict(names or {}))
@@ -136,7 +108,7 @@ class BackupService:
     @staticmethod
     def _select_plugin_ids(
         installed_ids: Iterable[str], requested_ids: Iterable[Any] | None
-    ) -> List[str]:
+    ) -> list[str]:
         """选择需要包含的已安装插件，并拒绝未知插件。"""
         installed = list(installed_ids)
         if requested_ids is None:
@@ -155,54 +127,14 @@ class BackupService:
     @staticmethod
     def _copy_tree(source: Path, destination: Path) -> int:
         """复制普通文件目录并拒绝符号链接，返回复制文件数量。"""
-        if not source.exists():
-            return 0
-        if source.is_symlink():
-            raise BackupServiceError("不允许备份符号链接目录")
-        destination.mkdir(parents=True, exist_ok=True)
-        items = list(source.rglob("*"))
-        databases: set[Path] = set()
-        for item in items:
-            if item.is_symlink():
-                raise BackupServiceError(f"不允许备份符号链接：{item.name}")
-            if item.is_file() and is_sqlite_database(item):
-                databases.add(item)
-        sidecars = {
-            database.with_name(database.name + suffix)
-            for database in databases
-            for suffix in ("-wal", "-shm", "-journal")
-        }
-        count = 0
-        for item in items:
-            if item in sidecars:
-                continue
-            relative = item.relative_to(source)
-            target = destination / relative
-            if item.is_dir():
-                target.mkdir(parents=True, exist_ok=True)
-            elif item.is_file():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if item in databases:
-                    create_sqlite_snapshot(item, target)
-                else:
-                    shutil.copy2(item, target)
-                count += 1
-        return count
+        return BackupPayloadCollector.copy_tree(source, destination)
 
     @staticmethod
     def _zip_payload(payload_root: Path, destination: Path) -> None:
         """将已准备的负载目录压缩为临时 ZIP，不暴露到最终备份包。"""
-        with zipfile.ZipFile(
-            destination,
-            "w",
-            compression=zipfile.ZIP_DEFLATED,
-            compresslevel=6,
-        ) as archive:
-            for source in sorted(payload_root.rglob("*")):
-                if source.is_file() or source.is_dir():
-                    archive.write(source, source.relative_to(payload_root.parent).as_posix())
+        BackupPayloadCollector.zip_payload(payload_root, destination)
 
-    def _append_index(self, public_manifest: Dict[str, Any]) -> None:
+    def _append_index(self, public_manifest: dict[str, Any]) -> None:
         """将不含秘密的备份摘要保存到备份中心自身数据中。"""
         self.catalog.append_index(public_manifest)
 
@@ -252,8 +184,8 @@ class BackupService:
     @classmethod
     def _normalize_public_manifest(
         cls,
-        manifest: Dict[str, Any],
-    ) -> Dict[str, Any]:
+        manifest: dict[str, Any],
+    ) -> dict[str, Any]:
         """为旧公开清单补齐只影响展示的兼容字段。"""
         normalized = dict(manifest or {})
         backup_kind = str(normalized.get("backup_kind") or "manual")
@@ -293,18 +225,18 @@ class BackupService:
         )
         return normalized
 
-    def create_backup(
+    def _prepare_creation(
         self,
         scope: BackupScope,
-        plugin_ids: Iterable[Any] | None = None,
-        emergency: bool = False,
-        backup_kind: str = "manual",
-        password: Any = None,
-        display_name: Any = None,
-        plugin_names: Mapping[str, str] | Callable[[list[str]], Mapping[str, str]] | None = None,
-        manual_target: str = "plugin",
-    ) -> Dict[str, Any]:
-        """创建明文或加密校验备份包并返回公开 manifest。"""
+        plugin_ids: Iterable[Any] | None,
+        emergency: bool,
+        backup_kind: str,
+        password: Any,
+        display_name: Any,
+        plugin_names: Mapping[str, str] | Callable[[list[str]], Mapping[str, str]] | None,
+        manual_target: str,
+    ):
+        """验证选择、读取一次创建上下文并形成公私清单的共同字段。"""
         if backup_kind not in {"manual", "automatic", "emergency"}:
             raise BackupServiceError("备份类型无效")
         if scope.database:
@@ -312,7 +244,7 @@ class BackupService:
         if emergency:
             backup_kind = "emergency"
         context = self._creation_context(plugin_ids, plugin_names)
-        config, selected_ids = context.config, context.plugin_ids
+        selected_ids = context.plugin_ids
         names = context.plugin_names
         normalized_manual_target = str(manual_target or "").strip().lower()
         if normalized_manual_target not in {"moviepilot", "plugin"}:
@@ -341,163 +273,101 @@ class BackupService:
             for plugin_id in selected_ids
         ]
         backup_id = f"backup-{created_at.strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
+        normalized_password = CryptoService.validate_password(password)
+        manifest = {
+            "format_version": self._format_version,
+            "backup_id": backup_id,
+            "display_name": normalized_display_name,
+            "created_at": created_at.isoformat(),
+            "source_mp_version": APP_VERSION,
+            "scope": scope.to_dict(),
+            "selected_plugin_ids": selected_ids,
+            "selected_plugins": selected_plugins,
+            "emergency": bool(emergency),
+            "backup_kind": backup_kind,
+            "manual_target": normalized_manual_target if backup_kind == "manual" else None,
+            "encrypted": bool(normalized_password),
+            "encryption": {"enabled": bool(normalized_password)},
+        }
+        return context, manifest, normalized_password
+
+    def _package_payload(self, payload_root: Path, backup_path: Path, manifest: dict, password: str):
+        """写入私有清单和教程，将临时 ZIP 明文或加密发布到包内。"""
+        self._write_payload_json(payload_root / "manifest.json", manifest)
+        guide = OfflineGuideService.build_guide(manifest)
+        checklist = OfflineGuideService.build_checklist(manifest)
+        docs_root = payload_root / "docs"
+        docs_root.mkdir(parents=True, exist_ok=True)
+        (docs_root / "RECOVERY-GUIDE.md").write_text(guide, encoding="utf-8")
+        (docs_root / "RECOVERY-CHECKLIST.txt").write_text(checklist, encoding="utf-8")
+        temporary_zip = payload_root.parent / "payload.zip"
+        self._zip_payload(payload_root, temporary_zip)
+        if password:
+            encryption = CryptoService.encrypt_file(temporary_zip, backup_path / "payload.enc", password)
+            payload_name = "payload.enc"
+        else:
+            shutil.copy2(temporary_zip, backup_path / "payload.zip")
+            encryption, payload_name = {"enabled": False, "format": "none"}, "payload.zip"
+        return encryption, payload_name, guide, checklist
+
+    def _publish_backup(self, backup_path: Path, manifest: dict, payload_name: str, guide: str, checklist: str) -> None:
+        """写入公开清单、离线工具、校验和与稳定索引，完成最终发布。"""
+        ManifestService.write_json(backup_path / "manifest.public.json", manifest)
+        (backup_path / "RECOVERY-GUIDE.md").write_text(guide, encoding="utf-8")
+        (backup_path / "RECOVERY-CHECKLIST.txt").write_text(checklist, encoding="utf-8")
+        copied_tools = OfflineGuideService.copy_tools(backup_path / "tools")
+        checksum_paths = [Path(payload_name), Path("manifest.public.json"), Path("RECOVERY-GUIDE.md"), Path("RECOVERY-CHECKLIST.txt")]
+        ManifestService.write_checksums(backup_path, checksum_paths + [tool.relative_to(backup_path) for tool in copied_tools])
+        self._append_index(manifest)
+
+    def create_backup(
+        self, scope: BackupScope, plugin_ids: Iterable[Any] | None = None,
+        emergency: bool = False, backup_kind: str = "manual", password: Any = None,
+        display_name: Any = None,
+        plugin_names: Mapping[str, str] | Callable[[list[str]], Mapping[str, str]] | None = None,
+        manual_target: str = "plugin",
+    ) -> dict[str, Any]:
+        """按准备、负载收集和封装发布三阶段创建备份，失败清除未完成包。"""
+        context, manifest, normalized_password = self._prepare_creation(
+            scope, plugin_ids, emergency, backup_kind, password, display_name, plugin_names, manual_target,
+        )
         backup_root = self.get_backup_root()
-        backup_path = backup_root / backup_id
+        backup_path = backup_root / manifest["backup_id"]
         if backup_path.exists():
             raise BackupServiceError("备份目录已存在")
         backup_path.mkdir(parents=True)
-        content_counts: Dict[str, int] = {
-            "mp_settings": 0,
-            "plugin_settings": 0,
-            "plugin_data": 0,
-            "plugin_files": 0,
-            "cookies": 0,
-        }
         try:
             with tempfile.TemporaryDirectory(prefix=".payload-", dir=backup_root) as temporary:
-                temporary_root = Path(temporary)
-                payload_root = temporary_root / "payload"
+                payload_root = Path(temporary) / "payload"
                 payload_root.mkdir()
-                normalized_password = CryptoService.validate_password(password)
-                private_manifest: Dict[str, Any] = {
-                    "format_version": self._format_version,
-                    "backup_id": backup_id,
-                    "display_name": normalized_display_name,
-                    "created_at": created_at.isoformat(),
-                    "source_mp_version": APP_VERSION,
-                    "scope": scope.to_dict(),
-                    "selected_plugin_ids": selected_ids,
-                    "selected_plugins": selected_plugins,
-                    "emergency": bool(emergency),
-                    "backup_kind": backup_kind,
-                    "manual_target": normalized_manual_target if backup_kind == "manual" else None,
-                    "encrypted": bool(normalized_password),
-                    "encryption": {"enabled": bool(normalized_password)},
-                }
-                if scope.mp_settings:
-                    mp_settings = {
-                        key: value
-                        for key, value in config.items()
-                        if not str(key).startswith("plugin.")
-                    }
-                    self._write_payload_json(payload_root / "system_config.json", mp_settings)
-                    content_counts["mp_settings"] = len(mp_settings)
-                if scope.plugin_settings:
-                    plugin_settings = {}
-                    for plugin_id in selected_ids:
-                        value = self._plugin_config(plugin_id, config)
-                        if value is not None:
-                            plugin_settings[plugin_id] = value
-                    self._write_payload_json(payload_root / "plugin_configs.json", plugin_settings)
-                    content_counts["plugin_settings"] = len(plugin_settings)
-                if scope.plugin_data:
-                    plugin_data: Dict[str, List[Dict[str, Any]]] = {}
-                    for plugin_id in selected_ids:
-                        try:
-                            rows = normalize_plugin_data_rows(
-                                self.plugin.get_data(plugin_id=plugin_id), plugin_id
-                            )
-                        except ValueError as error:
-                            raise BackupServiceError(str(error)) from error
-                        plugin_data[plugin_id] = [
-                            {"key": key, "value": value} for key, value in rows
-                        ]
-                        content_counts["plugin_data"] += len(plugin_data[plugin_id])
-                    self._write_payload_json(payload_root / "plugin_data.json", plugin_data)
-                if scope.app_env:
-                    source_app_env = Path(self.settings.CONFIG_PATH) / "app.env"
-                    if source_app_env.is_file():
-                        destination_app_env = payload_root / "files" / "app.env"
-                        destination_app_env.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(source_app_env, destination_app_env)
-                if scope.plugin_files:
-                    for plugin_id in selected_ids:
-                        source_directory = self._plugin_data_path(plugin_id)
-                        destination_directory = payload_root / "files" / "plugins" / plugin_id
-                        content_counts["plugin_files"] += self._copy_tree(
-                            source_directory, destination_directory
-                        )
-                if scope.cookies:
-                    content_counts["cookies"] = self._copy_tree(
-                        Path(self.settings.COOKIE_PATH), payload_root / "files" / "cookies"
-                    )
-                private_manifest["content_counts"] = content_counts
-                self._write_payload_json(payload_root / "manifest.json", private_manifest)
-                guide = OfflineGuideService.build_guide(private_manifest)
-                checklist = OfflineGuideService.build_checklist(private_manifest)
-                docs_root = payload_root / "docs"
-                docs_root.mkdir(parents=True, exist_ok=True)
-                (docs_root / "RECOVERY-GUIDE.md").write_text(guide, encoding="utf-8")
-                (docs_root / "RECOVERY-CHECKLIST.txt").write_text(
-                    checklist, encoding="utf-8"
-                )
-                temporary_zip = temporary_root / "payload.zip"
-                self._zip_payload(payload_root, temporary_zip)
-                if normalized_password:
-                    encryption = CryptoService.encrypt_file(
-                        temporary_zip, backup_path / "payload.enc", normalized_password
-                    )
-                    payload_name = "payload.enc"
-                else:
-                    shutil.copy2(temporary_zip, backup_path / "payload.zip")
-                    encryption = {"enabled": False, "format": "none"}
-                    payload_name = "payload.zip"
-            public_manifest = {
-                "format_version": self._format_version,
-                "backup_id": backup_id,
-                "display_name": normalized_display_name,
-                "created_at": created_at.isoformat(),
-                "source_mp_version": APP_VERSION,
-                "scope": scope.to_dict(),
-                "selected_plugin_ids": selected_ids,
-                "selected_plugins": selected_plugins,
-                "content_counts": content_counts,
-                "emergency": bool(emergency),
-                "backup_kind": backup_kind,
-                "manual_target": normalized_manual_target if backup_kind == "manual" else None,
-                "encryption": encryption,
-                "encrypted": bool(normalized_password),
-            }
-            ManifestService.write_json(backup_path / "manifest.public.json", public_manifest)
-            (backup_path / "RECOVERY-GUIDE.md").write_text(
-                guide, encoding="utf-8"
-            )
-            (backup_path / "RECOVERY-CHECKLIST.txt").write_text(
-                checklist, encoding="utf-8"
-            )
-            copied_tools = OfflineGuideService.copy_tools(backup_path / "tools")
-            checksum_paths = [
-                Path(payload_name),
-                Path("manifest.public.json"),
-                Path("RECOVERY-GUIDE.md"),
-                Path("RECOVERY-CHECKLIST.txt"),
-            ] + [tool.relative_to(backup_path) for tool in copied_tools]
-            ManifestService.write_checksums(backup_path, checksum_paths)
-            self._append_index(public_manifest)
-            return public_manifest
+                manifest["content_counts"] = self.payload_collector.collect(scope, context, payload_root)
+                encryption, payload_name, guide, checklist = self._package_payload(payload_root, backup_path, manifest, normalized_password)
+            manifest["encryption"] = encryption
+            self._publish_backup(backup_path, manifest, payload_name, guide, checklist)
+            return manifest
         except Exception:
             shutil.rmtree(backup_path, ignore_errors=True)
             raise
 
-    def list_backups(self) -> List[Dict[str, Any]]:
+    def list_backups(self) -> list[dict[str, Any]]:
         """读取本地备份目录中的公开摘要。"""
         return self.catalog.list_backups()
 
     def prune_automatic_backups(
         self, retention_count: int, preserve_backup_ids: Iterable[Any] | None = None
-    ) -> List[str]:
+    ) -> list[str]:
         """按数量删除最旧的自动备份，并保留应急和手动备份。"""
         return self.catalog.prune_automatic(retention_count, preserve_backup_ids)
 
-    def delete_backup(self, backup_id: Any) -> Dict[str, Any]:
+    def delete_backup(self, backup_id: Any) -> dict[str, Any]:
         """删除指定备份并从本地索引移除。"""
         return self.catalog.delete(backup_id)
 
-    def read_public_manifest(self, backup_id: Any) -> Dict[str, Any]:
+    def read_public_manifest(self, backup_id: Any) -> dict[str, Any]:
         """读取指定备份的公开 manifest。"""
         return self.catalog.read_manifest(backup_id)
 
-    def verify_backup(self, backup_id: Any) -> Dict[str, Any]:
+    def verify_backup(self, backup_id: Any) -> dict[str, Any]:
         """校验备份外层文件并返回公开摘要。"""
         backup_path = self.get_backup_path(backup_id)
         verified_files = ManifestService.verify_checksums(backup_path)
@@ -506,18 +376,10 @@ class BackupService:
         )
         return {"manifest": manifest, "verified_files": verified_files}
 
-    def create_export_archive(self, backup_id: Any) -> Tuple[Path, str]:
+    def create_export_archive(self, backup_id: Any) -> tuple[Path, str]:
         """将完整备份目录打包为临时 ZIP，并返回路径和下载文件名。"""
         backup_path = self.get_backup_path(backup_id)
         ManifestService.verify_checksums(backup_path)
-        temporary = tempfile.NamedTemporaryFile(
-            prefix=".backupcenter-export-",
-            suffix=".zip",
-            dir=self.get_backup_root(),
-            delete=False,
-        )
-        temporary_path = Path(temporary.name)
-        temporary.close()
         manifest = ManifestService.read_json(backup_path / "manifest.public.json")
         try:
             created_at = datetime.fromisoformat(str(manifest.get("created_at") or ""))
@@ -530,6 +392,11 @@ class BackupService:
             manifest.get("display_name"), backup_kind, created_at
         )
         archive_root = display_name
+        with tempfile.NamedTemporaryFile(
+            prefix=".backupcenter-export-", suffix=".zip",
+            dir=self.get_backup_root(), delete=False,
+        ) as temporary:
+            temporary_path = Path(temporary.name)
         try:
             with zipfile.ZipFile(
                 temporary_path,

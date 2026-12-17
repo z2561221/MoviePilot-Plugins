@@ -1,17 +1,17 @@
 {
   "schema_version": 1,
-  "revision": "ce1905e5af14e72f70696ae7f3dcb1ad5a874a7545ad69e6c2f25e372dfee8be",
-  "path": "dist/assets/rce1905e5af14e72f70696ae7f3dcb1ad5a874a7545ad69e6c2f25e372dfee8be",
+  "revision": "c60259dbf74c63540ad6843ae979f5a881d11977f5156e259fecf071c61574c7",
+  "path": "dist/assets/rc60259dbf74c63540ad6843ae979f5a881d11977f5156e259fecf071c61574c7",
   "files": {
-    "__federation_expose_AppPage-C2u5_uQ2.css": "de1d7849abf7ad791f1860bcdaaf2f226dceafa8f8cb0e3963729240f0a6e725",
-    "__federation_expose_AppPage-Uv64_7vx.js": "e98529e749d1301b760b93583f499e36474cea13f6e6df4a88f3d8d276ca5cde",
-    "__federation_expose_Config-B3Brx6eT.css": "c3f2dc677649c8603900e170bf3c2ed70849673ab85e8c9da81a611c60928070",
-    "__federation_expose_Config-Cofbvb9t.js": "5b16a9bc6871f4f5bf99e2d9297ad1206fff2ce4e2266dfa9bc86f28649feb3f",
-    "__federation_expose_Page-C0yexMrU.js": "ad19708728822ca26ffbc01e7991c939e7297063ec88889873d92e6c64832b99",
-    "__federation_expose_Page-CT5yX0bi.css": "b381e5c9246105b48cd3289304a9d13a9e67d1d73fe59068df46d82a5df89bc8",
+    "__federation_expose_AppPage-Bii8LJKL.js": "6ee995f446f1d49de14b60fd5f351a61befaba978e2c92f29af47565ebc4e36d",
+    "__federation_expose_AppPage-isVTzyGl.css": "d16bc7d011324d94b9d91e56a9cbe83430b6171035743d3ee079b1181bec291a",
+    "__federation_expose_Config-CAGjLUqd.js": "8096b5afef309d49d69abb5e5e26fcbac574ef9b176bffa9663ac2c3a2761048",
+    "__federation_expose_Config-h_6KaZhx.css": "a095a61ae0753d166a1699e4d3459db22430287adb2d28b54d286e59cfb639fd",
+    "__federation_expose_Page-JQ-GqF7d.css": "cfcd8126b6bea91dadd12995f43bcd76953c60ed916259b0850e604c62687b67",
+    "__federation_expose_Page-qPQJlUmr.js": "7cc236024a08b55f7e00a0c12f70d1fbb8fdd0c635142e31a2897a7de476d1b2",
     "__federation_fn_import-JrT3xvdd.js": "4776b5a84c2055e4a6907ebf7377f6abd86f26b7d520d685a13b40d5aa8538aa",
-    "_plugin-vue_export-helper-DUhoRlXx.js": "80627497d0d6796141a0a4b02ee663f146f7422916b506aad9af47dfdf6e263d",
-    "index-CZM3H5Gq.js": "9c550a2e3bc12ad9afabf75e8f7dc70ba67809af5e4f71a62516ee4bd8583454",
-    "remoteEntry.js": "5532ec75b9892ea8dc6fa96d219d13b2032b0f3185915be171b5add1376aa8de"
+    "_plugin-vue_export-helper-CnVXgG_k.js": "ec8ea27e17373096fed119b1f2a8a7e8b2a659dd3d0c17e1be4a4637823c9dc9",
+    "index-DvhscQ6Q.js": "b57993001e045f39fd4b7ec2d4b0cdfb05a6afbedd71f1f7a214a46a8de12406",
+    "remoteEntry.js": "7929ecffd4bde255c0d2acd56aa3d2355616b33261805aa61d48028ae7daa30f"
   }
 }
