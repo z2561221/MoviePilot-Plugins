@@ -15,6 +15,11 @@ const props = defineProps({
 })
 
 const settingsDialog = ref(false)
+const configDialogMaxWidth = ref('76rem')
+function handleConfigLayout(payload) {
+  configDialogMaxWidth.value = typeof payload?.maxWidth === 'string' && payload.maxWidth.trim()
+    ? payload.maxWidth.trim() : '76rem'
+}
 const savingSettings = ref(false)
 const settingsConfig = ref({})
 const pageKey = ref(0)
@@ -97,13 +102,15 @@ defineExpose({ handleBack })
       @switch="openSettings"
     />
 
-    <VDialog v-model="settingsDialog" max-width="1160" :persistent="savingSettings">
+    <VDialog v-model="settingsDialog" :max-width="configDialogMaxWidth" :persistent="savingSettings">
       <Config
         :host-sdk="hostSdk"
         :api="api"
         :plugin-id="pluginId"
         :source-plugin-id="sourcePluginId"
         :initial-config="settingsConfig"
+        :show-switch="false"
+        @layout="handleConfigLayout"
         @save="saveSettings"
         @close="settingsDialog = false"
       />

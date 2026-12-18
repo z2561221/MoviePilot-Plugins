@@ -154,13 +154,13 @@ onBeforeUnmount(() => {
       <VCardTitle class="text-subtitle-1 font-weight-bold">Agent榜单中心 · 精选前5名</VCardTitle>
       <VCardSubtitle>{{ formatTime(generatedAt) }} · {{ statusMeta.text }}</VCardSubtitle>
       <template #append>
-        <VBtn icon="mdi-refresh" variant="text" size="small" :disabled="!allowRefresh || state.isRunning.value" :loading="state.loading.action === 'refresh' || state.loading.data" aria-label="刷新仪表板" @click="refreshBoard" />
+        <VBtn icon="mdi-refresh" variant="text" size="40" class="ar-dashboard__icon-btn" :disabled="!allowRefresh || state.isRunning.value" :loading="state.loading.action === 'refresh' || state.loading.data" aria-label="刷新仪表板" @click="refreshBoard" />
       </template>
     </VCardItem>
     <VDivider />
     <VCardText class="ar-dashboard__content">
       <VSkeletonLoader v-if="state.loading.data" type="list-item-three-line@3" />
-      <VAlert v-else-if="state.error.value" type="error" variant="tonal">{{ state.error.value.message }}</VAlert>
+      <VAlert v-else-if="state.error.value" type="error" variant="tonal" density="compact">{{ state.error.value.message }}</VAlert>
       <VEmptyState v-else-if="!topItems.length" icon="mdi-format-list-numbered" title="推荐榜单尚未生成" text="打开完整榜单或点击刷新开始生成。" />
       <div v-else class="ar-dashboard__list">
           <div v-for="item in topItems" :key="item.candidate_id" class="ar-dashboard__item">
@@ -210,7 +210,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .ar-dashboard { border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 8px; overflow: hidden; }
-.ar-dashboard :deep(.v-btn--icon) { min-width: 40px; min-height: 40px; }
+.ar-dashboard .ar-dashboard__icon-btn { min-width: 40px; min-height: 40px; }
 .ar-dashboard__content { min-height: 260px; }
 .ar-dashboard__list { display: flex; flex-direction: column; gap: 7px; }
 .ar-dashboard__item { min-height: 92px; display: grid; grid-template-columns: 28px 44px minmax(0, 1fr) minmax(0, max-content); grid-template-rows: auto auto; gap: 7px 9px; align-items: center; padding: 7px 8px; border: 1px solid rgba(var(--v-border-color), calc(var(--v-border-opacity) * .75)); border-radius: 8px; }

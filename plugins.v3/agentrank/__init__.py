@@ -20,7 +20,7 @@ class AgentRank(_PluginBase):
     plugin_desc = "「未来道具研究所」出品 · EL PSY CONGROO！"
     plugin_icon = "https://raw.githubusercontent.com/z2561221/MoviePilot-Plugins/main/icons/agentrank.png?v=3"
     plugin_color = "#7C3AED"
-    plugin_version = "3.0.14"
+    plugin_version = "3.1.0"
     plugin_label = "智能推荐,发现"
     plugin_author = "Kurisu"
     author_url = "https://github.com/z2561221"

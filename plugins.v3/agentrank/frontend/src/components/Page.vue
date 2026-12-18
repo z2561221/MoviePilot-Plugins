@@ -17,7 +17,7 @@ const props = defineProps({
   showClose: { type: Boolean, default: true },
   show_switch: { type: Boolean, default: true },
 })
-const emit = defineEmits(['switch', 'close'])
+const emit = defineEmits(['switch', 'close', 'layout'])
 const state = useAgentRankState(props.api, props.pluginId)
 
 const activeTab = ref('board')
@@ -753,6 +753,7 @@ watch(
 )
 
 onMounted(() => {
+  emit('layout', { maxWidth: '84rem' })
   pageUnmounted = false
   initialize()
 })
@@ -773,25 +774,22 @@ defineExpose({ handleBack })
 
 <template>
   <div class="ar-page" :class="{ 'ar-page--app': !showClose }">
-    <VToolbar density="comfortable" class="ar-page__toolbar">
-      <VAvatar color="primary" variant="tonal" size="42" rounded="lg" class="ar-page__brand ms-4 me-3">
-        <VIcon icon="mdi-brain" size="24" />
-      </VAvatar>
+    <VToolbar density="comfortable" height="64" class="ar-page__toolbar">
+      <VIcon icon="mdi-brain" size="20" class="ms-3 me-2 ar-page__icon" />
       <div class="ar-page__heading">
         <div class="ar-page__title">Agent榜单中心</div>
-        <div class="ar-page__subtitle">推荐结果、用户画像与运行记录</div>
       </div>
       <VSpacer />
       <div class="ar-page__toolbar-actions">
         <VBadge :content="criticUnreadCount > 99 ? '99+' : criticUnreadCount" :model-value="!criticDialog && criticUnreadCount > 0" color="error" class="ar-page__critic-badge">
-          <VBtn icon="mdi-forum-outline" variant="text" size="40" :title="'对话 · ' + agentName" :aria-label="criticUnreadCount > 0 ? '打开 ' + agentName + '，' + criticUnreadCount + ' 条未读回复' : '打开 ' + agentName" @click="criticDialog = true" />
+          <VBtn class="ar-page__icon-btn" icon="mdi-forum-outline" variant="text" size="40" :title="'对话 · ' + agentName" :aria-label="criticUnreadCount > 0 ? '打开 ' + agentName + '，' + criticUnreadCount + ' 条未读回复' : '打开 ' + agentName" @click="criticDialog = true" />
         </VBadge>
         <VBadge :content="(state.pendingCenter.value?.total || 0) > 99 ? '99+' : (state.pendingCenter.value?.total || 0)" :model-value="Boolean(state.pendingCenter.value?.total)" color="warning" class="ar-page__pending-badge">
-          <VBtn icon="mdi-inbox-outline" variant="text" size="40" title="待处理" :aria-label="'打开待处理中心，' + (state.pendingCenter.value?.total || 0) + ' 项待处理'" @click="pendingDialog = true" />
+          <VBtn class="ar-page__icon-btn" icon="mdi-inbox-outline" variant="text" size="40" title="待处理" :aria-label="'打开待处理中心，' + (state.pendingCenter.value?.total || 0) + ' 项待处理'" @click="pendingDialog = true" />
         </VBadge>
         <VMenu location="bottom end" max-width="calc(100vw - 24px)">
           <template #activator="{ props: menuProps }">
-            <VBtn v-bind="menuProps" icon="mdi-dots-horizontal" variant="text" size="40" title="更多" aria-label="更多操作" />
+            <VBtn class="ar-page__icon-btn" v-bind="menuProps" icon="mdi-dots-horizontal" variant="text" size="40" title="更多" aria-label="更多操作" />
           </template>
           <VList density="compact" min-width="240" aria-label="榜单更多操作">
             <VListItem prepend-icon="mdi-refresh" title="刷新页面数据" :disabled="pageRefreshing" @click="refreshPageData" />
@@ -807,9 +805,10 @@ defineExpose({ handleBack })
             <VListItem v-if="props.show_switch" prepend-icon="mdi-cog-outline" title="插件设置" @click="emit('switch', state.options.value?.config || {})" />
           </VList>
         </VMenu>
-        <VBtn v-if="showClose" icon="mdi-close" variant="text" size="40" title="关闭" aria-label="关闭详情" @click="emit('close')" />
+        <VBtn class="ar-page__icon-btn" v-if="showClose" icon="mdi-close" variant="text" size="40" title="关闭" aria-label="关闭详情" @click="emit('close')" />
       </div>
     </VToolbar>
+    <div class="ar-progress-slot"><VProgressLinear v-if="pageRefreshing || state.loading.data" indeterminate color="primary" height="2" /></div>
     <VDivider />
 
     <div v-if="state.selectedProfileId.value" class="ar-page__profile-scope" :title="state.selectedIdentity.value?.username || state.selectedProfileId.value">
@@ -867,7 +866,7 @@ defineExpose({ handleBack })
     <VDivider />
 
     <div class="ar-page__content">
-      <VAlert v-if="state.error.value" type="error" variant="tonal" class="mb-3">{{ state.error.value.message }}</VAlert>
+      <VAlert density="compact" v-if="state.error.value" type="error" variant="tonal" class="mb-3">{{ state.error.value.message }}</VAlert>
       <VSkeletonLoader v-if="state.loading.data" type="list-item-avatar-three-line@5" />
 
       <template v-else>
@@ -1181,7 +1180,7 @@ defineExpose({ handleBack })
             <VChip size="small" variant="tonal">{{ state.boardHistoryMeta.value.total || 0 }} 轮</VChip>
           </div>
 
-          <VAlert v-if="state.boardHistoryMeta.value.notice" type="info" variant="tonal" class="mb-3">
+          <VAlert density="compact" v-if="state.boardHistoryMeta.value.notice" type="info" variant="tonal" class="mb-3">
             {{ state.boardHistoryMeta.value.notice }}
           </VAlert>
           <VEmptyState
@@ -1281,19 +1280,18 @@ defineExpose({ handleBack })
 
 <style scoped>
 .ar-page { width: 100%; max-width: none; box-sizing: border-box; height: min(900px, calc(100dvh - 16px)); display: flex; flex-direction: column; overflow: hidden; overflow-x: hidden; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 14px; background: transparent; }
-.ar-page__toolbar { flex: 0 0 auto; background: transparent; }
-.ar-page :deep(.v-btn--icon) { min-width: 40px; min-height: 40px; }
+.ar-page .ar-page__toolbar.ar-page__toolbar { flex: 0 0 56px; min-height: 56px; padding-block: 0; justify-content: center; background: transparent; }
+.ar-page .ar-page__icon-btn { min-width: 40px; min-height: 40px; width: 40px; height: 40px; flex: 0 0 40px; }
+.ar-page .ar-progress-slot { flex: 0 0 2px; height: 2px; overflow: hidden; }
 .ar-page :deep(.v-tabs), .ar-page :deep(.v-table), .ar-page :deep(.v-skeleton-loader), .ar-page :deep(.v-empty-state) { background: transparent; }
 .ar-page__table-wrap :deep(.v-table__wrapper > table > thead > tr > th) { background: rgba(var(--v-theme-on-surface), .018) !important; }
-.ar-page__brand { flex: 0 0 auto; }
+.ar-page__icon { flex: 0 0 auto; }
 .ar-page__heading { flex: 0 1 auto; min-width: 0; }
-.ar-page__title { color: rgb(var(--v-theme-on-surface)); font-size: 1.08rem; font-weight: 700; line-height: 1.35; }
-.ar-page__subtitle { margin-top: 2px; color: rgba(var(--v-theme-on-surface), .58); font-size: 12px; }
-.ar-page__toolbar :deep(.v-toolbar__content) { flex-wrap: nowrap; gap: 8px; padding-right: 8px; overflow: visible; }
+.ar-page__title { color: rgb(var(--v-theme-on-surface)); font-size: 18px; font-weight: 600; line-height: 24px; }
+.ar-page__toolbar :deep(.v-toolbar__content) { align-items: center; padding-block: 0; flex-wrap: nowrap; gap: 8px; padding-right: 8px; overflow: visible; }
 .ar-page__toolbar-actions { display: flex; flex: 0 0 auto; flex-wrap: nowrap; align-items: center; gap: 4px; }
-.ar-page__toolbar-actions > :deep(.v-btn), .ar-page__toolbar-actions :deep(.v-badge) { flex: 0 0 40px; }
-.ar-page__toolbar-actions :deep(.v-btn) { width: 40px; min-width: 40px; height: 40px; }
-.ar-page__title, .ar-page__subtitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ar-page__toolbar-actions :deep(.v-badge) { flex: 0 0 40px; }
+.ar-page__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ar-page__profile-scope { flex: 0 0 auto; padding: 6px 16px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: rgba(var(--v-theme-on-surface), .62); font-size: 12px; }
 .ar-page__summary-bar { flex: 0 0 auto; min-height: 56px; display: grid; grid-template-columns: repeat(3, minmax(120px, .7fr)) minmax(220px, 1.3fr) auto; align-items: center; gap: 8px; padding: 6px 14px; background: transparent; }
 .ar-page__stat { min-width: 0; display: flex; align-items: center; gap: 10px; padding: 4px 10px; border-right: 1px solid rgba(var(--v-border-color), calc(var(--v-border-opacity) * .7)); }
@@ -1439,7 +1437,7 @@ defineExpose({ handleBack })
 @media (max-width: 760px) {
   .ar-page { width: min(100%, calc(100vw - 12px)); height: min(880px, calc(100dvh - 12px)); }
   .ar-page.ar-page--app { height: calc(100dvh - var(--layout-navbar-block-size, 4rem) - 5rem); }
-  .ar-page__brand, .ar-page__subtitle { display: none; }
+  .ar-page__icon { display: none; }
   .ar-page__heading { margin-left: 12px; }
   .ar-page__title { font-size: 1rem; }
   .ar-page__summary-bar { min-height: 60px; gap: 4px; padding: 8px 10px; }
@@ -1482,9 +1480,9 @@ defineExpose({ handleBack })
 }
 @media (max-width: 390px) {
   .ar-page { width: 100%; height: calc(100dvh - 4px); border-radius: 10px; }
-  .ar-page__brand { display: none; }
+  .ar-page__icon { display: none; }
   .ar-page__title { font-size: 1rem; }
-  .ar-page__subtitle { display: none; }
+
   .ar-page__summary-bar { grid-template-columns: repeat(3, 1fr); }
   .ar-page__stat { justify-content: center; text-align: center; }
   .ar-page__stat:last-of-type { border-right: none; }

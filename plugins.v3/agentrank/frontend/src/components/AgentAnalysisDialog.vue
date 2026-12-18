@@ -100,7 +100,7 @@ watch(
         <div v-if="operation.loading" class="ar-analysis__state">
           <VProgressCircular indeterminate color="primary" />
         </div>
-        <VAlert v-else-if="operation.error" type="error" variant="tonal">
+        <VAlert density="compact" v-else-if="operation.error" type="error" variant="tonal">
           {{ operation.error.message }}
           <template #append>
             <VBtn variant="text" size="small" @click="props.state.retryOperation('analysis:' + candidateId)">重试</VBtn>

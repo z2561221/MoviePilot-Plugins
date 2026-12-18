@@ -8,7 +8,7 @@ export function createHostEntry(Component, { closeContainer = false } = {}) {
     name: 'AgentRankHostEntry',
     inheritAttrs: false,
     props: { ...Component.props, hostSdk: { type: Object, default: null } },
-    emits: ['close', 'switch', 'save'],
+    emits: ['close', 'switch', 'save', 'layout'],
     setup(props, { attrs, emit }) {
       const child = ref(null)
       const host = usePluginHost(props, { onBack: () => child.value?.handleBack?.() === true })
@@ -40,6 +40,7 @@ export function createHostEntry(Component, { closeContainer = false } = {}) {
         onClose: () => closeContainer ? host.close(() => emit('close')) : emit('close'),
         onSwitch: (...args) => emit('switch', ...args),
         onSave: (...args) => emit('save', ...args),
+        onLayout: (...args) => emit('layout', ...args),
       }) : null
     },
   })

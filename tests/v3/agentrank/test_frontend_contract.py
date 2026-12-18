@@ -89,7 +89,7 @@ def test_runtime_settings_exposes_discovery_page_switch_and_current_defaults():
     config = _read("Config.vue")
     assert 'discovery_page_enabled: true' in config
     assert 'v-model="form.discovery_page_enabled"' in config
-    assert 'label="开启发现页"' in config
+    assert '开启发现页</span>' in config
     assert 'schedule_enabled: true' in config
     assert "cron: '5 18 * * *'" in config
     assert "interaction_mode: 'auto'" in config
@@ -137,7 +137,7 @@ def test_basic_settings_selects_stable_emby_identities_for_run_once():
     assert 'v-model="selectedLibraryIds"' in config
     assert 'label="内容库筛选"' in config
     assert 'v-model="form.onlyonce"' in config
-    assert 'label="立即运行"' in config
+    assert '立即运行</span>' in config
     assert "!form.emby_identities.length" in config
     assert "只同步所选用户在所选内容库" in config
     for legacy in ("form.users", "form.default_user", "playback_user_map"):
@@ -426,7 +426,8 @@ def test_detail_page_uses_transparent_root_and_data_surfaces():
     assert "v-theme-surface" not in root_style
     assert "flex: 0 0 auto;" in summary_style
     assert "background: transparent;" in summary_style
-    assert ".ar-page__toolbar { flex: 0 0 auto; background: transparent; }" in page
+    assert '.ar-page .ar-page__toolbar.ar-page__toolbar { flex: 0 0 56px;' in page
+    assert '<VToolbar density="comfortable" height="64"' in page
     assert ".ar-page :deep(.v-tabs), .ar-page :deep(.v-table)" in page
     assert ".ar-page__content" in page and "background: transparent;" in page
 
@@ -635,11 +636,11 @@ def test_config_uses_four_main_sections_and_places_execution_controls_once():
     assert '<VSelect v-model="selectedLibraryIds"' in config
     assert 'item-title="title" item-value="value"' in config
     assert "selectedLibraryOverflowCount" in config
-    assert "index === 0" in config
-    assert "index === 1" in config
+    assert "index < librarySelectionLimit" in config
+    assert "index === librarySelectionLimit - 1" in config
     assert "ar-config__select-summary-primary" in config
     assert "ar-config__select-summary-count" in config
-    assert "selectedLibraryNames.slice(1).join('、')" in config
+    assert "selectedLibraryNames.slice(librarySelectionLimit).join('、')" in config
     assert "index < 2" not in config
     assert "index === 2" not in config
     assert 'v-model="form.media_types"' not in config
@@ -664,13 +665,13 @@ def test_mobile_page_and_config_keep_only_one_hidden_scroll_surface():
     assert "overflow-y: hidden !important;" in app_page
     assert ":global(.ar-app-page-host-lock .layout-footer)" in app_page
     assert "display: none !important;" in app_page
-    assert "height: min(876px, calc(100dvh - 48px))" in config
-    assert ".ar-config__card { width: 100%; height: 100%; min-height: 0;" in config
+    assert "height: min(860px, calc(100dvh - 48px))" in config
+    assert ".ar-config__card.ar-config__card { width: 100%; height: 100%; min-height: 0;" in config
     assert ".ar-config__window::-webkit-scrollbar { display: none; }" in config
     assert ".ar-config__subtabs::-webkit-scrollbar { display: none; }" in config
-    assert 'class="ar-config__header-brand"' in config
-    assert 'class="ar-config__header-copy"' in config
-    assert 'class="ar-config__enabled"' in config
+    assert 'class="ar-config__toolbar"' in config
+    assert 'class="ar-config__toolbar-title"' in config
+    assert 'class="ar-toolbar-switch"' in config
     assert '<VCardItem class="ar-config__header">' not in config
     assert "{ key: 'overview', title: '运行总览', icon: 'mdi-view-dashboard'" in config
     assert "{ key: 'agent', title: 'Agent设定', icon: 'mdi-account-voice'" in config

@@ -71,7 +71,7 @@ async function submit() {
       <VCardText class="ar-comment__body">
         <div class="ar-comment__label">{{ judgment?.label || 'Agent判断' }}</div>
         <div class="ar-comment__judgment">{{ judgment?.content || '当前判断内容未返回' }}</div>
-        <VTextarea
+        <VTextarea hide-details="auto"
           v-model="comment"
           label="你的评论"
           placeholder="指出哪里不准确，并写下你真实的偏好或原因"

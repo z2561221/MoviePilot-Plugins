@@ -1,7 +1,7 @@
 <script setup>
 import { isApiRequestCancellation } from './api'
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { getPluginApi, postPluginApi } from './api'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
+import { getPluginApi, postPluginApi, unwrapResponse } from './api'
 import { deliverFile } from '../deliverFile'
 
 const props = defineProps({
@@ -10,8 +10,40 @@ const props = defineProps({
   pluginId: { type: String, default: '' },
   sourcePluginId: { type: String, default: '' },
   initialConfig: { type: Object, default: () => ({}) },
+  show_switch: { type: Boolean, default: true },
 })
-const emit = defineEmits(['save', 'close'])
+const emit = defineEmits(['save', 'close', 'switch', 'layout'])
+const controlId = useId()
+const configRoot = ref(null)
+const librarySelect = ref(null)
+const libraryFieldWidth = ref(Infinity)
+const configWidth = ref(Infinity)
+const viewportWidth = ref(Infinity)
+const librarySelectionLimit = computed(() => (
+  libraryFieldWidth.value <= 320 || configWidth.value <= 760 || viewportWidth.value <= 760 ? 1 : 3
+))
+let layoutObserver
+function measureViewport() { viewportWidth.value = window.innerWidth }
+onMounted(() => {
+  emit('layout', { maxWidth: '76rem' })
+  if (typeof window === 'undefined') return
+  measureViewport()
+  window.addEventListener('resize', measureViewport)
+  const field = librarySelect.value?.$el?.querySelector('.v-field')
+  if (typeof ResizeObserver === 'undefined') return
+  layoutObserver = new ResizeObserver(entries => {
+    for (const entry of entries) {
+      if (entry.target === configRoot.value) configWidth.value = entry.contentRect.width
+      if (entry.target === field) libraryFieldWidth.value = entry.contentRect.width
+    }
+  })
+  if (configRoot.value) layoutObserver.observe(configRoot.value)
+  if (field) layoutObserver.observe(field)
+})
+onBeforeUnmount(() => {
+  layoutObserver?.disconnect()
+  if (typeof window !== 'undefined') window.removeEventListener('resize', measureViewport)
+})
 const getApi = (path, params = {}) => getPluginApi(
   props.api,
   props.pluginId,
@@ -112,11 +144,11 @@ const fullResetPhrase = ref('')
 const fullResetConfirmation = ref(null)
 
 const mainTabs = [
-  { key: 'overview', title: '运行总览', icon: 'mdi-view-dashboard', desc: '查看推荐链路、运行状态和失败兜底。' },
-  { key: 'basic', title: '基础设置', icon: 'mdi-tune-variant', desc: '集中设置服务、计划、入口、动作与通知。' },
-  { key: 'profile', title: '画像学习', icon: 'mdi-account-heart-outline', desc: '管理播放画像与画像学习策略。' },
-  { key: 'agent', title: 'Agent设定', icon: 'mdi-account-voice', desc: '设置用户可见名称、人设语气与交互模式。' },
-  { key: 'advanced', title: '高级选项', icon: 'mdi-shield-check-outline', desc: '管理画像重建、历史上限和安全边界。' },
+  { key: 'overview', title: '运行总览', icon: 'mdi-view-dashboard' },
+  { key: 'basic', title: '基础设置', icon: 'mdi-tune-variant' },
+  { key: 'profile', title: '画像学习', icon: 'mdi-account-heart-outline' },
+  { key: 'agent', title: 'Agent设定', icon: 'mdi-account-voice' },
+  { key: 'advanced', title: '高级选项', icon: 'mdi-shield-check-outline' },
 ]
 
 const actionOptions = [
@@ -164,7 +196,6 @@ const retentionDefinitions = [
   { key: 'analysis_record_limit', title: '分析记录', hint: '结构化推荐分析与修订', max: 100000 },
 ]
 
-const currentMain = computed(() => mainTabs.find(item => item.key === activeMain.value) || mainTabs[0])
 const currentSubTabs = computed(() => (
   activeMain.value === 'basic' ? []
     : activeMain.value === 'profile' ? profileTabs
@@ -230,7 +261,7 @@ const selectedLibraryIds = computed({
 const selectedLibraryNames = computed(() => selectedLibraryIds.value.map(id => (
   libraryOptions.value.find(item => item.value === id)?.title || id
 )))
-const selectedLibraryOverflowCount = computed(() => Math.max(0, selectedLibraryIds.value.length - 1))
+const selectedLibraryOverflowCount = computed(() => Math.max(0, selectedLibraryIds.value.length - librarySelectionLimit.value))
 const latestMetrics = computed(() => overview.value?.latest_run?.metrics || {})
 const currentPlayback = computed(() => overview.value?.playback || status.value.playback || null)
 const currentEnablement = computed(() => overview.value?.enablement || status.value.enablement || null)
@@ -405,25 +436,34 @@ watch(() => props.initialConfig, value => {
   applyConfig(value)
 }, { immediate: true, deep: true })
 onBeforeUnmount(() => { disposed = true; runtimeRequest += 1 })
-async function loadOverview(profileId = selectedProfileId.value) {
+async function loadOverview(profileId = selectedProfileId.value, current = () => !disposed) {
   if (!props.api?.get || !profileId) {
     overview.value = null
     return
   }
-  overview.value = await getApi('overview', { profile_id: profileId })
+  const result = await getApi('overview', { profile_id: profileId })
+  if (current() && profileId === selectedProfileId.value) overview.value = result
 }
 
 async function loadRuntime() {
   if (disposed || !props.api?.get) return
   const request = ++runtimeRequest
+  const owner = { api: props.api, id: props.pluginId, sdk: props.hostSdk }
+  const current = () => !disposed && request === runtimeRequest && owner.api === props.api
+    && owner.id === props.pluginId && owner.sdk === props.hostSdk
   loading.value = true
   loadError.value = ''
   try {
-    const [statusData, optionsData] = await Promise.all([
+    const [statusResult, optionsResult] = await Promise.allSettled([
       getApi('status'),
       getApi('config/options'),
     ])
-    if (disposed || request !== runtimeRequest) return
+    if (!current()) return
+    for (const result of [statusResult, optionsResult]) {
+      if (result.status === 'rejected' && isApiRequestCancellation(result.reason)) return
+    }
+    const statusData = statusResult.status === 'fulfilled' ? statusResult.value : null
+    const optionsData = optionsResult.status === 'fulfilled' ? optionsResult.value : null
     status.value = statusData || status.value
     availableIdentities.value = Array.isArray(optionsData?.emby_identities) ? optionsData.emby_identities : []
     availableLibraries.value = optionsData?.emby_libraries && typeof optionsData.emby_libraries === 'object' ? optionsData.emby_libraries : {}
@@ -431,13 +471,30 @@ async function loadRuntime() {
       notificationTypeOptions.value = optionsData.notification_type_options
     }
     runtimeDefaults.value = { ...structuredClone(defaults), ...(optionsData?.defaults || {}) }
-    applyConfig(optionsData?.config || props.initialConfig)
-    await loadOverview(optionsData?.default_profile_id || selectedProfileId.value)
+    let incoming = optionsData?.config
+    const complete = incoming && Object.keys(defaults).every(key => Object.prototype.hasOwnProperty.call(incoming, key))
+    if ((props.hostSdk || typeof props.initialConfig?.enabled !== 'boolean') && !complete) {
+      try {
+        const saved = unwrapResponse(await props.api.get(`plugin/${props.pluginId}`))
+        if (!current()) return
+        if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+          incoming = { ...(props.initialConfig || {}), ...(incoming || {}), ...saved }
+        }
+      } catch (error) {
+        if (!current() || isApiRequestCancellation(error)) return
+        loadError.value = error?.message || '已保存配置加载失败'
+      }
+    }
+    if (!current()) return
+    applyConfig({ ...(props.initialConfig || {}), ...(incoming || {}) })
+    const failed = [statusResult, optionsResult].find(result => result.status === 'rejected')
+    if (failed && !loadError.value) loadError.value = failed.reason?.message || '运行信息加载失败'
+    await loadOverview(selectedProfileId.value, current)
   } catch (error) {
     if (isApiRequestCancellation(error)) return
-    if (!disposed && request === runtimeRequest) loadError.value = error?.message || '运行信息加载失败'
+    if (current()) loadError.value = error?.message || '运行信息加载失败'
   } finally {
-    if (!disposed && request === runtimeRequest) loading.value = false
+    if (current()) loading.value = false
   }
 }
 
@@ -661,28 +718,26 @@ defineExpose({ handleBack })
 </script>
 
 <template>
-  <div class="ar-config">
+  <div ref="configRoot" class="ar-config ar-ui">
     <VCard flat class="ar-config__card">
-      <header class="ar-config__header">
-        <div class="ar-config__header-brand">
-          <VAvatar color="primary" variant="tonal" size="44" rounded="lg">
-            <VIcon icon="mdi-brain" size="24" />
-          </VAvatar>
-          <div class="ar-config__header-copy">
-            <div class="ar-config__header-title">Agent榜单中心</div>
-            <div class="ar-config__header-desc">{{ currentMain.desc }}</div>
+      <VToolbar density="comfortable" height="64" class="ar-config__toolbar">
+        <VIcon icon="mdi-brain" size="20" class="ms-3 me-2 ar-config__icon" />
+        <div class="ar-config__toolbar-title">Agent榜单中心</div>
+        <VSpacer />
+        <div class="ar-config__toolbar-actions">
+          <div class="ar-toolbar-switch-group">
+            <span :id="`${controlId}-enabled`" class="ar-toolbar-switch-label">启用插件</span>
+            <VSwitch v-model="form.enabled" :aria-labelledby="`${controlId}-enabled`" color="success" density="compact" hide-details inset class="ar-toolbar-switch" />
           </div>
+          <VBtn v-if="props.show_switch" icon="mdi-chart-box-outline" variant="text" size="40" title="查看详情" aria-label="查看详情" class="ar-config__icon-btn" @click="emit('switch')" />
         </div>
-        <div class="ar-config__header-state">
-          <VChip :color="runtimeStateColor" variant="tonal" size="small">{{ runtimeStateText }}</VChip>
-          <VSwitch v-model="form.enabled" color="success" hide-details inset label="启用插件" class="ar-config__enabled" />
-        </div>
-      </header>
+      </VToolbar>
+      <div class="ar-progress-slot"><VProgressLinear v-if="loading" indeterminate color="primary" height="2" /></div>
       <VDivider />
 
       <div class="ar-config__body">
         <nav class="ar-config__nav" aria-label="Agent榜单配置导航">
-          <VList density="comfortable" nav class="ar-config__nav-list py-2">
+          <VList density="compact" nav class="ar-config__nav-list">
             <VListItem
               v-for="item in mainTabs"
               :key="item.key"
@@ -699,26 +754,27 @@ defineExpose({ handleBack })
         </nav>
 
         <section class="ar-config__content">
-          <div v-if="currentSubTabs.length" class="ar-config__subtabs">
+          <div v-if="currentSubTabs.length > 1" class="ar-config__subtabs" role="group" aria-label="子标签">
             <button
               v-for="item in currentSubTabs"
               :key="item.key"
               class="ar-config__subtab"
               :class="{ 'ar-config__subtab--active': subTabActive(item.key) }"
               type="button"
+              :aria-pressed="subTabActive(item.key)"
               @click="selectSubTab(item.key)"
             >
               <VIcon :icon="item.icon" size="18" class="mr-1" />{{ item.title }}
             </button>
           </div>
-          <VDivider />
+          <VDivider v-if="currentSubTabs.length > 1" />
 
           <div class="ar-config__window" :class="{ 'ar-config__window--overview': activeMain === 'overview' }">
             <div v-show="activeMain === 'overview'" class="ar-config__pane ar-config__pane--overview">
-              <div class="ar-config__section-title">运行链路步骤</div>
+              <div class="ar-config__section-title ar-config__overview-title"><span>运行链路步骤</span><VChip :color="runtimeStateColor" variant="tonal" size="x-small">{{ runtimeStateText }}</VChip></div>
               <div class="ar-config__pipeline">
                 <div v-for="(step, index) in pipelineSteps" :key="step.key" class="ar-config__step">
-                  <VAvatar size="28" color="primary" variant="tonal">{{ index + 1 }}</VAvatar>
+                  <span class="ar-config__step-number">{{ index + 1 }}</span>
                   <div class="ar-config__step-copy">
                     <span>{{ step.title }}</span>
                     <small>{{ stageStatus(step) || '待运行' }}<template v-if="stageDuration(step)"> · {{ stageDuration(step) }}</template></small>
@@ -753,7 +809,7 @@ defineExpose({ handleBack })
                   <div class="ar-config__panel-head"><span>画像版本</span><VChip size="x-small" variant="outlined">结构 {{ overview?.profile?.schema_version || '-' }}</VChip></div>
                   <div class="ar-config__hint">播放证据 {{ overview?.profile?.playback_count || 0 }} 条 · 本轮检索由 Agent 临时策划</div>
                   <div class="ar-config__tag-row">
-                    <VChip v-for="tag in overview?.profile?.tags || []" :key="tag" size="x-small" variant="tonal" color="primary">{{ tag }}</VChip>
+                    <VChip v-for="tag in overview?.profile?.tags || []" :key="tag" size="x-small" variant="tonal" >{{ tag }}</VChip>
                     <span v-if="!(overview?.profile?.tags || []).length" class="ar-config__empty">暂无稳定偏好标签</span>
                   </div>
                 </div>
@@ -822,7 +878,7 @@ defineExpose({ handleBack })
                     </div>
                   </div>
                   <div v-if="judgmentTagEntries.length" class="ar-config__judgment-tags">
-                    <VChip v-for="([key, value]) in judgmentTagEntries" :key="key" size="x-small" variant="tonal" color="info">{{ key }} · {{ value }}</VChip>
+                    <VChip v-for="([key, value]) in judgmentTagEntries" :key="key" size="x-small" variant="tonal" >{{ key }} · {{ value }}</VChip>
                   </div>
                   <div v-if="retrievalSignalEntries.length" class="ar-config__trace-sequence ar-config__trace-sequence--signals">
                     <small>Agent 本轮软信号</small>
@@ -830,8 +886,8 @@ defineExpose({ handleBack })
                   </div>
                 </div>
               </div>
-              <VAlert v-if="loadError" type="error" variant="tonal" class="mt-3">{{ loadError }}</VAlert>
-              <VAlert v-if="status.validation_errors?.length" type="warning" variant="tonal" class="mt-3">
+              <VAlert density="compact" v-if="loadError" type="error" variant="tonal" class="mt-3">{{ loadError }}</VAlert>
+              <VAlert density="compact" v-if="status.validation_errors?.length" type="warning" variant="tonal" class="mt-3">
                 <div v-for="item in status.validation_errors" :key="item">{{ item }}</div>
               </VAlert>
               <div class="ar-config__overview-foot">
@@ -846,16 +902,16 @@ defineExpose({ handleBack })
               <div class="ar-config__basic-groups">
                 <section class="ar-config__basic-group">
                   <div class="ar-config__basic-head"><VIcon icon="mdi-account-search-outline" size="18" color="primary" /><span>画像来源</span></div>
-                  <VRow>
-                    <VCol cols="12" md="4"><VSelect v-model="selectedServerName" :items="serverOptions" label="媒体库" density="compact" variant="outlined" hide-details /></VCol>
-                    <VCol cols="12" md="4"><VSelect v-model="selectedUserProfileId" :items="userOptions" label="用户" density="compact" variant="outlined" hide-details :disabled="!selectedServerName" /></VCol>
-                    <VCol cols="12" md="4">
-                      <VSelect v-model="selectedLibraryIds" :items="libraryOptions" item-title="title" item-value="value" label="内容库筛选" multiple density="compact" variant="outlined" hide-details :disabled="!selectedUserProfileId" class="ar-config__library-select">
+                  <VRow class="ar-form-grid">
+                    <VCol cols="12" md="4" class="ar-form-cell ar-form-cell--4"><VSelect v-model="selectedServerName" :items="serverOptions" label="媒体库" density="compact" variant="outlined" hide-details /></VCol>
+                    <VCol cols="12" md="4" class="ar-form-cell ar-form-cell--4"><VSelect v-model="selectedUserProfileId" :items="userOptions" label="用户" density="compact" variant="outlined" hide-details :disabled="!selectedServerName" /></VCol>
+                    <VCol cols="12" md="4" class="ar-form-cell ar-form-cell--4">
+                      <VSelect v-model="selectedLibraryIds" ref="librarySelect" :items="libraryOptions" item-title="title" item-value="value" label="内容库筛选" multiple clearable density="compact" variant="outlined" hide-details :disabled="!selectedUserProfileId" class="ar-config__library-select">
                         <template #selection="{ item, index }">
-                          <span v-if="index === 0" class="ar-config__select-summary-primary">{{ item.title }}</span>
-                          <VTooltip v-else-if="index === 1" :text="selectedLibraryNames.slice(1).join('、')" location="top">
-                            <template #activator="{ props: tooltipProps }"><span v-bind="tooltipProps" class="ar-config__select-summary-count">+{{ selectedLibraryOverflowCount }}</span></template>
-                          </VTooltip>
+                          <span v-if="index < librarySelectionLimit" class="ar-config__select-summary">
+                            <span class="ar-config__select-summary-primary" :title="item.title">{{ item.title }}</span>
+                            <span v-if="index === librarySelectionLimit - 1 && selectedLibraryOverflowCount" class="ar-config__select-summary-count" :title="selectedLibraryNames.slice(librarySelectionLimit).join('、')">+{{ selectedLibraryOverflowCount }}</span>
+                          </span>
                         </template>
                       </VSelect>
                     </VCol>
@@ -865,24 +921,24 @@ defineExpose({ handleBack })
 
                 <section class="ar-config__basic-group">
                   <div class="ar-config__basic-head"><VIcon icon="mdi-calendar-clock" size="18" color="primary" /><span>运行计划</span></div>
-                  <VRow>
-                    <VCol cols="12" md="4"><VSwitch v-model="form.onlyonce" color="warning" label="立即运行" hide-details inset :disabled="!form.enabled || !form.emby_identities.length || currentEnablement?.allowed === false" /></VCol>
-                    <VCol cols="12" md="4"><VSwitch v-model="form.schedule_enabled" color="success" label="周期运行" hide-details inset /></VCol>
-                    <VCol cols="12" md="4"><VCronField v-model="form.cron" label="运行周期" density="compact" variant="outlined" hide-details :disabled="!form.schedule_enabled" /></VCol>
-                  </VRow>
+                  <div class="ar-switch-group">
+                    <div class="ar-switch-row"><span :id="`${controlId}-onlyonce`">立即运行</span><VSwitch v-model="form.onlyonce" :aria-labelledby="`${controlId}-onlyonce`" color="primary" density="compact" hide-details inset :disabled="!form.enabled || !form.emby_identities.length || currentEnablement?.allowed === false" /></div>
+                    <div class="ar-switch-row"><span :id="`${controlId}-schedule`">周期运行</span><VSwitch v-model="form.schedule_enabled" :aria-labelledby="`${controlId}-schedule`" color="success" density="compact" hide-details inset /></div>
+                  </div>
+                  <VCronField v-model="form.cron" label="运行周期" density="compact" variant="outlined" hide-details :disabled="!form.schedule_enabled" class="mt-3" />
                 </section>
 
                 <section class="ar-config__basic-group">
                   <div class="ar-config__basic-head"><VIcon icon="mdi-page-layout-sidebar-left" size="18" color="primary" /><span>页面入口</span></div>
-                  <VRow><VCol cols="12"><VSwitch v-model="form.discovery_page_enabled" color="success" label="开启发现页" hide-details inset /></VCol></VRow>
+                  <div class="ar-switch-group"><div class="ar-switch-row"><span :id="`${controlId}-discovery`">开启发现页</span><VSwitch v-model="form.discovery_page_enabled" :aria-labelledby="`${controlId}-discovery`" color="success" density="compact" hide-details inset /></div></div>
                 </section>
 
                 <section class="ar-config__basic-group">
                   <div class="ar-config__basic-head"><VIcon icon="mdi-format-list-checks" size="18" color="primary" /><span>榜单行为</span></div>
-                  <VRow>
-                    <VCol cols="12" md="4"><VSelect v-model="form.action_mode" :items="actionOptions" label="动作模式" density="compact" variant="outlined" hide-details /></VCol>
-                    <VCol v-if="form.action_mode === 'auto_subscribe'" cols="12" md="4"><VTextField v-model.number="form.auto_subscribe_top_n" type="number" min="0" max="10" label="订阅数量" density="compact" variant="outlined" hide-details /></VCol>
-                    <VCol v-if="form.action_mode !== 'update'" cols="12" md="8">
+                  <VRow class="ar-form-grid">
+                    <VCol cols="12" md="4" class="ar-form-cell ar-form-cell--4"><VSelect v-model="form.action_mode" :items="actionOptions" label="动作模式" density="compact" variant="outlined" hide-details /></VCol>
+                    <VCol v-if="form.action_mode === 'auto_subscribe'" cols="12" md="4" class="ar-form-cell ar-form-cell--4"><VTextField v-model.number="form.auto_subscribe_top_n" type="number" min="0" max="10" label="订阅数量" density="compact" variant="outlined" hide-details /></VCol>
+                    <VCol v-if="form.action_mode !== 'update'" cols="12" md="8" class="ar-form-cell ar-form-cell--8">
                       <div class="text-caption mb-1">订阅门槛 · 最低支持度 {{ Math.round(form.confidence_threshold * 100) }}%</div>
                       <VSlider v-model="form.confidence_threshold" :min="0" :max="1" :step="0.05" color="primary" hide-details thumb-label />
                     </VCol>
@@ -892,9 +948,9 @@ defineExpose({ handleBack })
 
                 <section class="ar-config__basic-group">
                   <div class="ar-config__basic-head"><VIcon icon="mdi-bell-outline" size="18" color="primary" /><span>后台提醒</span></div>
-                  <VRow>
-                    <VCol cols="12" md="4"><VSwitch v-model="form.notify" color="info" label="后台提醒" hide-details inset /></VCol>
-                    <VCol cols="12" md="4"><VSelect v-model="form.notification_type" :items="notificationTypeOptions" label="通知类型" density="compact" variant="outlined" hide-details :disabled="!form.notify" /></VCol>
+                  <div class="ar-switch-group"><div class="ar-switch-row"><span :id="`${controlId}-notify`">后台提醒</span><VSwitch v-model="form.notify" :aria-labelledby="`${controlId}-notify`" color="success" density="compact" hide-details inset /></div></div>
+                  <VRow class="ar-form-grid mt-1">
+                    <VCol cols="12" md="4" class="ar-form-cell ar-form-cell--4"><VSelect v-model="form.notification_type" :items="notificationTypeOptions" label="通知类型" density="compact" variant="outlined" hide-details :disabled="!form.notify" /></VCol>
                   </VRow>
                   <div class="ar-config__hint mt-2">待办事项始终同步发送 Telegram 交互通知；在页面或 Telegram 任一端处理后，原问题会从另一端同步收束。榜单和运行提醒仍按此设置发送。</div>
                 </section>
@@ -904,10 +960,11 @@ defineExpose({ handleBack })
             <div v-show="activeMain === 'profile' && activeProfile === 'playback'" class="ar-config__pane">
               <div class="d-flex align-center mb-3">
                 <div class="ar-config__section-title mb-0">播放画像</div>
+                <VMenu location="bottom end" max-width="360"><template #activator="{ props: helpProps }"><VBtn v-bind="helpProps" icon="mdi-help-circle-outline" variant="text" size="small" title="播放来源说明" aria-label="播放来源说明" /></template><VCard><VCardText>播放样本只来自 Playback Reporting；未就绪时插件保持停用，不会切换到其他画像来源。</VCardText></VCard></VMenu>
                 <VSpacer />
                 <VBtn size="small" variant="tonal" color="primary" prepend-icon="mdi-sync" :loading="loading" :disabled="!form.enabled || !selectedProfileId" @click="syncPlayback">同步数据</VBtn>
               </div>
-              <VAlert
+              <VAlert density="compact"
                 :type="['ready', 'cached'].includes(currentPlayback?.status) ? 'success' : currentEnablement?.allowed === false ? 'error' : 'info'"
                 variant="tonal"
                 class="mb-4"
@@ -920,24 +977,23 @@ defineExpose({ handleBack })
                 <div class="mt-1">{{ currentEnablement?.message || currentPlayback?.message || 'Playback Reporting 是硬依赖；未安装或无权限时插件无法开启。' }}</div>
                 <div v-if="currentPlayback?.synced_at" class="text-caption mt-1">最近同步：{{ formatDateTime(currentPlayback.synced_at) }} · 样本 {{ currentPlayback.sample_count || 0 }} · 已映射 {{ currentPlayback.mapped_count || 0 }} · 未映射 {{ currentPlayback.unmapped_count || 0 }}</div>
               </VAlert>
-              <VRow>
-                <VCol cols="12" sm="6" md="3"><VTextField v-model.number="form.playback_recent_days" type="number" min="1" max="3650" label="回溯天数" density="compact" variant="outlined" hide-details /></VCol>
-                <VCol cols="12" sm="6" md="3"><VTextField v-model.number="form.playback_abandon_minutes" type="number" min="1" max="240" label="弃看分钟" density="compact" variant="outlined" hide-details /></VCol>
-                <VCol cols="12" sm="6" md="3"><VTextField v-model.number="form.playback_cache_days" type="number" min="1" max="30" label="快照天数" density="compact" variant="outlined" hide-details /></VCol>
-                <VCol cols="12" sm="6" md="3"><VTextField v-model.number="form.minimum_samples" type="number" min="1" max="100" label="最少样本" density="compact" variant="outlined" hide-details /></VCol>
-                <VCol cols="12">
+              <VRow class="ar-form-grid">
+                <VCol cols="12" sm="6" md="3" class="ar-form-cell ar-form-cell--3"><VTextField v-model.number="form.playback_recent_days" type="number" min="1" max="3650" label="回溯天数" density="compact" variant="outlined" hide-details /></VCol>
+                <VCol cols="12" sm="6" md="3" class="ar-form-cell ar-form-cell--3"><VTextField v-model.number="form.playback_abandon_minutes" type="number" min="1" max="240" label="弃看分钟" density="compact" variant="outlined" hide-details /></VCol>
+                <VCol cols="12" sm="6" md="3" class="ar-form-cell ar-form-cell--3"><VTextField v-model.number="form.playback_cache_days" type="number" min="1" max="30" label="快照天数" density="compact" variant="outlined" hide-details /></VCol>
+                <VCol cols="12" sm="6" md="3" class="ar-form-cell ar-form-cell--3"><VTextField v-model.number="form.minimum_samples" type="number" min="1" max="100" label="最少样本" density="compact" variant="outlined" hide-details /></VCol>
+                <VCol cols="12" class="ar-form-cell ar-form-cell--12">
                   <div class="text-caption mb-1">完播阈值 {{ Math.round(form.playback_completion_threshold * 100) }}%</div>
                   <VSlider v-model="form.playback_completion_threshold" :min="0.5" :max="1" :step="0.05" color="primary" hide-details thumb-label />
                 </VCol>
               </VRow>
-              <VAlert type="info" variant="tonal" class="mt-4">播放样本只来自 Playback Reporting；未就绪时插件保持停用，不会切换到其他画像来源。</VAlert>
+
               <VDivider class="my-5" />
-              <div class="ar-config__section-title">画像更新</div>
+              <div class="ar-config__section-title ar-config__section-head"><span>画像更新</span><VMenu location="bottom end" max-width="360"><template #activator="{ props: helpProps }"><VBtn v-bind="helpProps" icon="mdi-help-circle-outline" variant="text" size="small" title="画像更新说明" aria-label="画像更新说明" /></template><VCard><VCardText>智能更新只在播放记录、人工标签或画像规则变化时重建；每轮重建会增加 Agent 调用，仅用于调试或特殊需求。</VCardText></VCard></VMenu></div>
               <VBtnToggle v-model="profileUpdateMode" color="primary" variant="outlined" divided mandatory class="ar-config__mode-toggle">
-                <VBtn value="smart" prepend-icon="mdi-auto-fix">智能更新</VBtn>
-                <VBtn value="rebuild" prepend-icon="mdi-refresh">每轮重建</VBtn>
+                <VBtn variant="text" class="ar-config__mode-btn" value="smart" prepend-icon="mdi-auto-fix">智能更新</VBtn>
+                <VBtn variant="text" class="ar-config__mode-btn" value="rebuild" prepend-icon="mdi-refresh">每轮重建</VBtn>
               </VBtnToggle>
-              <VAlert type="info" variant="tonal" class="mt-4">智能更新只在播放记录、人工标签或画像规则变化时重建；每轮重建会增加 Agent 调用，仅用于调试或特殊需求。</VAlert>
               <div class="ar-config__danger-row mt-4">
                 <div>
                   <div class="ar-config__danger-title">重建画像</div>
@@ -951,21 +1007,19 @@ defineExpose({ handleBack })
               <div class="ar-config__section-title d-flex align-center ga-2">
                 <VIcon icon="mdi-account-voice" size="19" color="primary" />
                 <span>Agent设定</span>
+                <VMenu location="bottom end" max-width="360"><template #activator="{ props: helpProps }"><VBtn v-bind="helpProps" icon="mdi-help-circle-outline" variant="text" size="small" title="Agent设定说明" aria-label="Agent设定说明" /></template><VCard><VCardText>名称和语气只影响页面、通知与回复的用户可见表达，不改变 Agent 的内部角色、权限、事实证据或存储标识。</VCardText></VCard></VMenu>
               </div>
-              <VAlert type="info" variant="tonal" density="compact" class="mb-4">
-                名称和语气只影响页面、通知与回复的用户可见表达，不改变 Agent 的内部角色、权限、事实证据或存储标识。
-              </VAlert>
-              <VRow>
-                <VCol cols="12" md="6">
+              <VRow class="ar-form-grid">
+                <VCol cols="12" md="6" class="ar-form-cell ar-form-cell--6">
                   <VTextField v-model="form.agent_display_name" label="显示名称" maxlength="64" counter density="compact" variant="outlined" hide-details="auto" prepend-inner-icon="mdi-account-voice" />
                 </VCol>
-                <VCol cols="12" md="6">
+                <VCol cols="12" md="6" class="ar-form-cell ar-form-cell--6">
                   <VSelect v-model="form.persona_preset" :items="personaPresetOptions" item-title="title" item-value="value" label="人设预设" density="compact" variant="outlined" hide-details />
                 </VCol>
               </VRow>
               <div class="ar-config__hint mt-2">{{ selectedPersonaPreset.hint }}</div>
               <div v-if="form.persona_preset === 'custom'" class="mt-4">
-                <VTextarea v-model="form.persona_prompt" label="自定义语气" rows="7" maxlength="4000" counter variant="outlined" hide-details="auto" />
+                <VTextarea v-model="form.persona_prompt" label="自定义语气" rows="7" maxlength="4000" counter density="compact" variant="outlined" hide-details="auto" />
                 <div class="ar-config__hint mt-2">只描述说话方式、称呼和表达节奏；不要写入权限、工具、事实或确认规则。</div>
               </div>
               <VExpansionPanels variant="accordion" class="mt-5 ar-config__fixed-rules">
@@ -973,7 +1027,7 @@ defineExpose({ handleBack })
                   <VExpansionPanelTitle><VIcon icon="mdi-chat-processing-outline" color="primary" size="20" class="me-2" />交互模式</VExpansionPanelTitle>
                   <VExpansionPanelText>
                     <VBtnToggle v-model="form.interaction_mode" color="primary" variant="outlined" divided mandatory class="ar-config__mode-toggle">
-                      <VBtn v-for="item in interactionModeOptions" :key="item.value" :value="item.value" :prepend-icon="item.icon">{{ item.title }}</VBtn>
+                      <VBtn v-for="item in interactionModeOptions" :key="item.value" :value="item.value" :prepend-icon="item.icon" variant="text" class="ar-config__mode-btn">{{ item.title }}</VBtn>
                     </VBtnToggle>
                     <div class="ar-config__hint mt-2">{{ selectedInteractionMode.hint }}</div>
                   </VExpansionPanelText>
@@ -983,12 +1037,11 @@ defineExpose({ handleBack })
 
             <div v-show="activeMain === 'advanced'" class="ar-config__pane">
               <template v-if="activeAdvanced === 'runtime'">
-                <div class="ar-config__section-title">运行参数</div>
-                <VRow>
-                  <VCol cols="12" md="4"><VTextField v-model.number="form.candidate_pool_size" type="number" min="10" max="15" label="冻结候选目标" density="compact" variant="outlined" hide-details /></VCol>
-                  <VCol cols="12" md="4"><VTextField v-model.number="form.history_limit" type="number" min="1" max="200" label="历史上限" density="compact" variant="outlined" hide-details /></VCol>
+                <div class="ar-config__section-title ar-config__section-head"><span>运行参数</span><VMenu location="bottom end" max-width="360"><template #activator="{ props: helpProps }"><VBtn v-bind="helpProps" icon="mdi-help-circle-outline" variant="text" size="small" title="运行参数说明" aria-label="运行参数说明" /></template><VCard><VCardText>冻结候选目标可设为 10-15 条；达到目标即停止识别，来源耗尽后至少 10 条才进入 Agent 初赛。</VCardText></VCard></VMenu></div>
+                <VRow class="ar-form-grid">
+                  <VCol cols="12" md="4" class="ar-form-cell ar-form-cell--4"><VTextField v-model.number="form.candidate_pool_size" type="number" min="10" max="15" label="冻结候选目标" density="compact" variant="outlined" hide-details /></VCol>
+                  <VCol cols="12" md="4" class="ar-form-cell ar-form-cell--4"><VTextField v-model.number="form.history_limit" type="number" min="1" max="200" label="历史上限" density="compact" variant="outlined" hide-details /></VCol>
                 </VRow>
-                <VAlert type="info" variant="tonal" class="mt-4">冻结候选目标可设为 10-15 条；达到目标即停止识别，来源耗尽后至少 10 条才进入 Agent 初赛。</VAlert>
               </template>
               <template v-else-if="activeAdvanced === 'data'">
                 <div class="ar-config__section-title">数据保留</div>
@@ -1009,7 +1062,7 @@ defineExpose({ handleBack })
                 </div>
                 <div class="ar-config__hint mt-2">保留上限随“保存配置”生效，已有数据会在运行时按前缀安全裁剪。</div>
 
-                <div class="ar-config__section-title mt-5">数据操作</div>
+                <div class="ar-config__section-title ar-config__section-head mt-5"><span>数据操作</span><VMenu location="bottom end" max-width="360"><template #activator="{ props: helpProps }"><VBtn v-bind="helpProps" icon="mdi-help-circle-outline" variant="text" size="small" title="数据操作说明" aria-label="数据操作说明" /></template><VCard><VCardText>两类重置都不会删除 MoviePilot 订阅、订阅任务或媒体库文件。</VCardText></VCard></VMenu></div>
                 <div class="ar-config__data-actions">
                   <div class="ar-config__data-row">
                     <VAvatar color="info" variant="tonal" size="38"><VIcon icon="mdi-download-outline" size="21" /></VAvatar>
@@ -1027,7 +1080,6 @@ defineExpose({ handleBack })
                     <VBtn variant="tonal" color="error" prepend-icon="mdi-delete-alert-outline" :disabled="!selectedProfileId" @click="openFullReset">清空</VBtn>
                   </div>
                 </div>
-                <VAlert type="info" variant="tonal" density="compact" class="mt-4">两类重置都不会删除 MoviePilot 订阅、订阅任务或媒体库文件。</VAlert>
               </template>
               <template v-else>
                 <div class="ar-config__section-title">提示设置</div>
@@ -1086,11 +1138,11 @@ defineExpose({ handleBack })
             </VAvatar>
           </template>
           <VCardTitle>{{ activePromptDefinition.title }}</VCardTitle>
-          <VCardSubtitle class="ar-config__prompt-dialog-subtitle">{{ activePromptDefinition.purpose }}</VCardSubtitle>
+          <VCardSubtitle class="ar-config__prompt-dialog-subtitle">{{ activePromptDefinition.purpose }}</VCardSubtitle><template #append><VBtn icon="mdi-close" variant="text" size="small" aria-label="关闭提示词编辑器" @click="cancelPromptEditor" /></template>
         </VCardItem>
         <VDivider />
         <VCardText class="ar-config__prompt-dialog-body">
-          <VTextarea
+          <VTextarea density="compact"
             v-model="promptEditor.draft"
             label="提示词内容"
             variant="outlined"
@@ -1114,10 +1166,11 @@ defineExpose({ handleBack })
 
     <VDialog v-model="clearProfileDialog" max-width="480" persistent>
       <VCard>
-        <VCardTitle>重建用户画像？</VCardTitle>
+        <VCardItem><VCardTitle>重建用户画像？</VCardTitle><template #append><VBtn icon="mdi-close" variant="text" size="small" aria-label="关闭确认框" :disabled="clearProfileLoading" @click="cancelClearProfile" /></template></VCardItem><VDivider />
         <VCardText>
           将清除“{{ selectedIdentity?.username || selectedProfileId }}”的画像与当前榜单，并立即重新生成。确认记忆、人工标签、忽略归档、MoviePilot 订阅和媒体库不会被删除。
         </VCardText>
+        <VDivider />
         <VCardActions>
           <VSpacer />
           <VBtn variant="text" :disabled="clearProfileLoading" @click="cancelClearProfile">取消</VBtn>
@@ -1128,10 +1181,11 @@ defineExpose({ handleBack })
 
     <VDialog v-model="learningResetDialog" max-width="520" persistent>
       <VCard>
-        <VCardTitle>重置交互学习？</VCardTitle>
+        <VCardItem><VCardTitle>重置交互学习？</VCardTitle><template #append><VBtn icon="mdi-close" variant="text" size="small" aria-label="关闭确认框" :disabled="dataActionLoading === 'learning'" @click="learningResetDialog = false" /></template></VCardItem><VDivider />
         <VCardText>
           将清除“{{ selectedIdentity?.username || selectedProfileId }}”的反馈学习、已确认记忆、待处理项、CinePilot Agent 对话和结果归因。当前画像、榜单、忽略归档、人工标签与播放记录会保留。
         </VCardText>
+        <VDivider />
         <VCardActions>
           <VSpacer />
           <VBtn variant="text" :disabled="dataActionLoading === 'learning'" @click="learningResetDialog = false">取消</VBtn>
@@ -1142,7 +1196,7 @@ defineExpose({ handleBack })
 
     <VDialog v-model="fullResetDialog" max-width="540" persistent>
       <VCard>
-        <VCardTitle>清空 AgentRank 全部数据</VCardTitle>
+        <VCardItem><VCardTitle>清空 AgentRank 全部数据</VCardTitle><template #append><VBtn icon="mdi-close" variant="text" size="small" aria-label="关闭确认框" :disabled="Boolean(dataActionLoading)" @click="closeFullReset" /></template></VCardItem><VDivider />
         <VCardText v-if="fullResetStage === 'prepare'">
           第一步将为当前 MoviePilot 用户签发一次性短时确认令牌。继续后仍需输入确认词，期间不会删除任何数据。
         </VCardText>
@@ -1160,6 +1214,7 @@ defineExpose({ handleBack })
           />
           <div class="ar-config__hint mt-2">确认令牌有效至 {{ formatDateTime(fullResetConfirmation?.expires_at) }}，且仅限当前登录用户使用。</div>
         </VCardText>
+        <VDivider />
         <VCardActions>
           <VBtn variant="text" :disabled="Boolean(dataActionLoading)" @click="closeFullReset">取消</VBtn>
           <VSpacer />
@@ -1186,143 +1241,157 @@ defineExpose({ handleBack })
 </template>
 
 <style scoped>
-.ar-config { width: min(1120px, calc(100vw - 48px)); max-width: 100%; height: min(876px, calc(100dvh - 48px)); box-sizing: border-box; padding: 8px; overflow: hidden; }
-.ar-config__card { width: 100%; height: 100%; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-radius: 14px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); }
-.ar-config__header { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 14px 18px; }
-.ar-config__header-brand { min-width: 0; display: flex; align-items: center; gap: 12px; }
-.ar-config__header-copy { min-width: 0; }
-.ar-config__header-title { font-size: 1.25rem; font-weight: 700; line-height: 1.35; }
-.ar-config__header-desc { max-width: min(620px, 54vw); margin-top: 2px; overflow: hidden; color: rgba(var(--v-theme-on-surface), .62); font-size: 12px; line-height: 1.45; text-overflow: ellipsis; white-space: nowrap; }
-.ar-config__header-state { flex: 0 0 auto; display: flex; align-items: center; gap: 10px; }
-.ar-config__enabled { flex: 0 0 auto; }
-.ar-config__body { flex: 1 1 auto; min-height: 0; display: flex; }
-.ar-config__nav { width: 160px; flex: 0 0 160px; border-right: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); background: rgba(var(--v-theme-on-surface), .02); }
-.ar-config__nav-list { width: 100%; }
-.ar-config__nav-item { margin: 2px 8px; }
-.ar-config__content { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.ar-config__subtabs { flex: 0 0 auto; display: flex; padding: 8px 12px; scrollbar-width: none; overscroll-behavior-inline: contain; -webkit-overflow-scrolling: touch; }
-.ar-config__subtabs::-webkit-scrollbar { display: none; }
-.ar-config__subtab { display: inline-flex; align-items: center; padding: 6px 14px; border: 0; border-radius: 8px; background: transparent; color: rgba(var(--v-theme-on-surface), .68); font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; }
-.ar-config__subtab--active { background: rgba(var(--v-theme-primary), .14); color: rgb(var(--v-theme-primary)); }
-.ar-config__window { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-width: none; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
-.ar-config__window::-webkit-scrollbar { display: none; }
-.ar-config__window--overview { overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(var(--v-theme-on-surface), .28) transparent; }
-.ar-config__window--overview::-webkit-scrollbar { display: block; width: 8px; }
-.ar-config__window--overview::-webkit-scrollbar-track { background: transparent; }
-.ar-config__window--overview::-webkit-scrollbar-thumb { border-radius: 4px; background: rgba(var(--v-theme-on-surface), .28); }
-.ar-config__pane { min-height: 100%; padding: 18px 20px; }
-.ar-config__pane--overview { padding: 12px 16px; }
-.ar-config__section-title { color: rgb(var(--v-theme-primary)); font-size: 14px; font-weight: 600; margin-bottom: 12px; }
-.ar-config__pipeline { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 10px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 8px; background: rgba(var(--v-theme-on-surface), .02); }
-.ar-config__step { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 12px; font-weight: 500; }
-.ar-config__step-copy { min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
-.ar-config__step-copy span, .ar-config__step-copy small { overflow-wrap: anywhere; white-space: normal; }
-.ar-config__step-copy small { color: rgba(var(--v-theme-on-surface), .55); font-size: 10px; font-weight: 400; }
-.ar-config__overview-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
-.ar-config__overview-panel { min-width: 0; padding: 10px 12px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 8px; background: rgba(var(--v-theme-on-surface), .015); }
-.ar-config__overview-panel--wide { grid-column: 1 / -1; }
-.ar-config__panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; font-size: 13px; font-weight: 600; }
-.ar-config__panel-head small { color: rgba(var(--v-theme-on-surface), .55); font-size: 11px; font-weight: 400; }
-.ar-config__stats { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 4px; font-size: 12px; }
-.ar-config__stats strong { color: rgb(var(--v-theme-primary)); }
-.ar-config__tag-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; max-height: 46px; overflow: hidden; }
-.ar-config__metric-list { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11px; }
-.ar-config__metric-list span { display: inline-flex; gap: 4px; }
-.ar-config__metric-list b { color: rgba(var(--v-theme-on-surface), .62); font-weight: 500; }
-.ar-config__metric-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.ar-config__metric-columns > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 11px; }
-.ar-config__metric-columns small { color: rgba(var(--v-theme-on-surface), .55); margin-bottom: 2px; }
-.ar-config__metric-columns span { display: flex; justify-content: space-between; gap: 8px; overflow-wrap: anywhere; }
-.ar-config__trace-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 8px; }
-.ar-config__trace-grid > div { min-width: 0; display: flex; flex-direction: column; gap: 3px; font-size: 11px; }
-.ar-config__trace-grid small, .ar-config__trace-sequence small { color: rgba(var(--v-theme-on-surface), .55); }
-.ar-config__trace-grid span { display: flex; justify-content: space-between; gap: 6px; overflow-wrap: anywhere; }
-.ar-config__trace-sequence { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 8px; font-size: 10px; line-height: 1.4; }
-.ar-config__trace-sequence small { flex: 0 0 100%; }
-.ar-config__trace-sequence span { overflow-wrap: anywhere; }
-.ar-config__trace-sequence--signals span { color: rgba(var(--v-theme-on-surface), .72); }
-.ar-config__judgment-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
-.ar-config__empty { color: rgba(var(--v-theme-on-surface), .48); font-size: 11px; }
-.ar-config__source-errors { display: flex; align-items: flex-start; gap: 5px; margin-top: 6px; color: rgb(var(--v-theme-warning)); font-size: 10px; line-height: 1.35; }
-.ar-config__overview-foot { display: flex; align-items: center; gap: 7px; margin-top: 10px; color: rgba(var(--v-theme-on-surface), .62); font-size: 11px; }
-.ar-config__overview-foot .v-chip { margin-left: auto; }
-.ar-config__basic-groups { display: grid; gap: 12px; }
-.ar-config__basic-group { padding: 12px 14px; border-radius: 9px; background: rgba(var(--v-theme-on-surface), .025); }
-.ar-config__basic-group + .ar-config__basic-group { border-top: 1px solid rgba(var(--v-border-color), calc(var(--v-border-opacity) * .55)); }
-.ar-config__basic-head { display: flex; align-items: center; gap: 7px; margin-bottom: 8px; font-size: 13px; font-weight: 700; }
-.ar-config__mode-toggle { display: flex; width: 100%; }
-.ar-config__mode-toggle :deep(.v-btn) { flex: 1 1 0; min-width: 0; }
-.ar-config__library-select :deep(.v-field__input) { min-height: 40px; flex-wrap: nowrap; overflow: hidden; }
-.ar-config__library-select :deep(.v-select__selection) { min-width: 0; }
-.ar-config__select-summary-primary { display: block; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ar-config__select-summary-count { flex: 0 0 auto; margin-left: 6px; color: rgba(var(--v-theme-on-surface), .58); white-space: nowrap; }
-.ar-config__hint { color: rgba(var(--v-theme-on-surface), .62); font-size: 12px; line-height: 1.5; }
-.ar-config__prompt-list { display: flex; flex-direction: column; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 8px; overflow: hidden; }
-.ar-config__prompt-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 12px 14px; }
-.ar-config__prompt-row + .ar-config__prompt-row { border-top: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); }
-.ar-config__prompt-copy { min-width: 0; }
-.ar-config__prompt-title { font-size: 13px; font-weight: 700; }
-.ar-config__prompt-purpose { margin-top: 2px; color: rgba(var(--v-theme-on-surface), .62); font-size: 12px; line-height: 1.45; }
-.ar-config__prompt-summary { display: -webkit-box; margin-top: 5px; overflow: hidden; color: rgba(var(--v-theme-on-surface), .78); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.ar-config__fixed-rules { border-radius: 8px; overflow: hidden; }
-.ar-config__rule-list { margin: 0; padding-left: 20px; color: rgba(var(--v-theme-on-surface), .72); font-size: 12px; line-height: 1.7; }
-.ar-config__prompt-dialog { max-height: min(760px, calc(100dvh - 24px)); overflow: hidden; }
+
+.ar-ui .ar-config__body.ar-config__body { flex: 1 1 auto; min-height: 0; display: flex; }
+.ar-ui .ar-config__nav.ar-config__nav { width: 160px; flex: 0 0 160px; border-right: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); background: rgba(var(--v-theme-on-surface), .02); min-height: 0; overflow-y: auto; scrollbar-width: none; }
+.ar-ui .ar-config__nav-list.ar-config__nav-list { width: 100%; padding: 4px 0; background: transparent; }
+.ar-ui .ar-config__nav-item.ar-config__nav-item { margin: 2px 8px; min-height: 40px; height: 40px; }
+.ar-ui .ar-config__content.ar-config__content { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.ar-ui .ar-config__subtabs.ar-config__subtabs { flex: 0 0 auto; display: flex; padding: 3px; scrollbar-width: none; overscroll-behavior-inline: contain; -webkit-overflow-scrolling: touch; align-self: flex-start; max-width: calc(100% - 24px); margin: 8px 12px; border: 1px solid rgba(var(--v-theme-on-surface), .07); border-radius: 10px; background: rgba(var(--v-theme-on-surface), .03); }
+.ar-ui .ar-config__subtabs.ar-config__subtabs::-webkit-scrollbar { display: none; }
+.ar-ui .ar-config__subtab.ar-config__subtab { display: inline-flex; align-items: center; padding: 6px 14px; border: 0; border-radius: 8px; background: transparent; color: rgba(var(--v-theme-on-surface), .68); font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.ar-ui .ar-config__subtab--active.ar-config__subtab--active { background: rgba(var(--v-theme-on-surface), .08); color: rgba(var(--v-theme-on-surface), .92); }
+.ar-ui .ar-config__window.ar-config__window { flex: 1 1 auto; min-height: 0; overflow-y: hidden; scrollbar-width: none; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.ar-ui .ar-config__window.ar-config__window::-webkit-scrollbar { display: none; }
+.ar-ui .ar-config__pane.ar-config__pane { min-height: 100%; padding: 18px 20px; }
+.ar-ui .ar-config__pane--overview.ar-config__pane--overview { padding: 12px 16px; }
+.ar-ui .ar-config__section-title.ar-config__section-title { color: rgba(var(--v-theme-on-surface), .88); font-size: 14px; font-weight: 600; margin-bottom: 12px; }
+.ar-ui .ar-config__pipeline.ar-config__pipeline { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; padding: 10px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 8px; background: rgba(var(--v-theme-on-surface), .02); }
+.ar-ui .ar-config__step.ar-config__step { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 12px; font-weight: 500; }
+.ar-ui .ar-config__step-copy.ar-config__step-copy { min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+.ar-ui .ar-config__step-copy.ar-config__step-copy span, .ar-config__step-copy small { overflow-wrap: anywhere; white-space: normal; }
+.ar-ui .ar-config__step-copy.ar-config__step-copy small { color: rgba(var(--v-theme-on-surface), .55); font-size: 10px; font-weight: 400; }
+.ar-ui .ar-config__overview-grid.ar-config__overview-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+.ar-ui .ar-config__overview-panel.ar-config__overview-panel { min-width: 0; padding: 10px 12px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 8px; background: rgba(var(--v-theme-on-surface), .015); }
+.ar-ui .ar-config__overview-panel--wide.ar-config__overview-panel--wide { grid-column: 1 / -1; }
+.ar-ui .ar-config__panel-head.ar-config__panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; font-size: 13px; font-weight: 600; }
+.ar-ui .ar-config__panel-head.ar-config__panel-head small { color: rgba(var(--v-theme-on-surface), .55); font-size: 11px; font-weight: 400; }
+.ar-ui .ar-config__stats.ar-config__stats { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 4px; font-size: 12px; }
+.ar-ui .ar-config__stats.ar-config__stats strong { color: inherit; }
+.ar-ui .ar-config__tag-row.ar-config__tag-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; max-height: 46px; overflow: hidden; }
+.ar-ui .ar-config__metric-list.ar-config__metric-list { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11px; }
+.ar-ui .ar-config__metric-list.ar-config__metric-list span { display: inline-flex; gap: 4px; min-width: 0; overflow-wrap: anywhere; white-space: normal; }
+.ar-ui .ar-config__metric-list.ar-config__metric-list b { color: rgba(var(--v-theme-on-surface), .62); font-weight: 500; }
+.ar-ui .ar-config__metric-columns.ar-config__metric-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.ar-ui .ar-config__metric-columns.ar-config__metric-columns > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 11px; }
+.ar-ui .ar-config__metric-columns.ar-config__metric-columns small { color: rgba(var(--v-theme-on-surface), .55); margin-bottom: 2px; }
+.ar-ui .ar-config__metric-columns.ar-config__metric-columns span { display: flex; justify-content: space-between; gap: 8px; overflow-wrap: anywhere; }
+.ar-ui .ar-config__trace-grid.ar-config__trace-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 8px; }
+.ar-ui .ar-config__trace-grid.ar-config__trace-grid > div { min-width: 0; display: flex; flex-direction: column; gap: 3px; font-size: 11px; }
+.ar-ui .ar-config__trace-grid.ar-config__trace-grid small, .ar-config__trace-sequence small { color: rgba(var(--v-theme-on-surface), .55); }
+.ar-ui .ar-config__trace-grid.ar-config__trace-grid span { display: flex; justify-content: space-between; gap: 6px; overflow-wrap: anywhere; }
+.ar-ui .ar-config__trace-sequence.ar-config__trace-sequence { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 8px; font-size: 10px; line-height: 1.4; }
+.ar-ui .ar-config__trace-sequence.ar-config__trace-sequence small { flex: 0 0 100%; }
+.ar-ui .ar-config__trace-sequence.ar-config__trace-sequence span { overflow-wrap: anywhere; }
+.ar-ui .ar-config__trace-sequence--signals.ar-config__trace-sequence--signals span { color: rgba(var(--v-theme-on-surface), .72); }
+.ar-ui .ar-config__judgment-tags.ar-config__judgment-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.ar-ui .ar-config__empty.ar-config__empty { color: rgba(var(--v-theme-on-surface), .48); font-size: 11px; }
+.ar-ui .ar-config__source-errors.ar-config__source-errors { display: flex; align-items: flex-start; gap: 5px; margin-top: 6px; color: rgb(var(--v-theme-warning)); font-size: 10px; line-height: 1.35; }
+.ar-ui .ar-config__overview-foot.ar-config__overview-foot { display: flex; align-items: center; gap: 7px; margin-top: 10px; color: rgba(var(--v-theme-on-surface), .62); font-size: 11px; }
+.ar-ui .ar-config__overview-foot.ar-config__overview-foot .v-chip { margin-left: auto; }
+.ar-ui .ar-config__basic-groups.ar-config__basic-groups { display: grid; gap: 12px; }
+.ar-ui .ar-config__basic-group.ar-config__basic-group { padding: 12px 14px; border-radius: 9px; background: rgba(var(--v-theme-on-surface), .025); }
+.ar-ui .ar-config__basic-group.ar-config__basic-group + .ar-config__basic-group { border-top: 1px solid rgba(var(--v-border-color), calc(var(--v-border-opacity) * .55)); }
+.ar-ui .ar-config__basic-head.ar-config__basic-head { display: flex; align-items: center; gap: 7px; margin-bottom: 8px; font-size: 13px; font-weight: 700; }
+.ar-ui .ar-config__mode-toggle.ar-config__mode-toggle { display: flex; width: 100%; }
+.ar-ui .ar-config__library-select.ar-config__library-select :deep(.v-field__input) { min-height: 40px; flex-wrap: nowrap; overflow: hidden; height: 40px; max-height: 40px; padding-block: 0; }
+.ar-ui .ar-config__library-select.ar-config__library-select :deep(.v-select__selection) { min-width: 0; max-width: 100%; flex: 0 1 auto; margin-block: 0; white-space: nowrap; }
+.ar-ui .ar-config__select-summary-primary.ar-config__select-summary-primary { display: block; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ar-ui .ar-config__select-summary-count.ar-config__select-summary-count { flex: 0 0 auto; margin-left: 6px; color: rgba(var(--v-theme-on-surface), .58); white-space: nowrap; }
+.ar-ui .ar-config__hint.ar-config__hint { color: rgba(var(--v-theme-on-surface), .62); font-size: 12px; line-height: 1.5; }
+.ar-ui .ar-config__prompt-list.ar-config__prompt-list { display: flex; flex-direction: column; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 8px; overflow: hidden; }
+.ar-ui .ar-config__prompt-row.ar-config__prompt-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 12px 14px; }
+.ar-ui .ar-config__prompt-row.ar-config__prompt-row + .ar-config__prompt-row { border-top: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); }
+.ar-ui .ar-config__prompt-copy.ar-config__prompt-copy { min-width: 0; }
+.ar-ui .ar-config__prompt-title.ar-config__prompt-title { font-size: 13px; font-weight: 700; }
+.ar-ui .ar-config__prompt-purpose.ar-config__prompt-purpose { margin-top: 2px; color: rgba(var(--v-theme-on-surface), .62); font-size: 12px; line-height: 1.45; }
+.ar-ui .ar-config__prompt-summary.ar-config__prompt-summary { display: -webkit-box; margin-top: 5px; overflow: hidden; color: rgba(var(--v-theme-on-surface), .78); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.ar-ui .ar-config__fixed-rules.ar-config__fixed-rules { border-radius: 8px; overflow: hidden; }
+.ar-ui .ar-config__rule-list.ar-config__rule-list { margin: 0; padding-left: 20px; color: rgba(var(--v-theme-on-surface), .72); font-size: 12px; line-height: 1.7; }
+.ar-config__prompt-dialog.ar-config__prompt-dialog { display: flex; flex-direction: column; max-height: min(760px, calc(100dvh - 24px)); overflow: hidden; }
 .ar-config__prompt-dialog-subtitle { white-space: normal; overflow-wrap: anywhere; }
-.ar-config__prompt-dialog-body { overflow-y: auto; }
+.ar-config__prompt-dialog-body.ar-config__prompt-dialog-body { min-height: 0; overflow-y: auto; }
 .ar-config__prompt-dialog-hint { margin-top: 8px; color: rgba(var(--v-theme-on-surface), .6); font-size: 12px; line-height: 1.5; }
-.ar-config__data-actions { display: flex; flex-direction: column; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 8px; overflow: hidden; }
-.ar-config__data-row + .ar-config__data-row { border-top: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); }
-.ar-config__data-row > div { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.ar-config__data-row strong { font-size: 13px; }
-.ar-config__data-row small { color: rgba(var(--v-theme-on-surface), .6); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
-.ar-config__retention-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
-.ar-config__retention-item { min-width: 0; display: flex; flex-direction: column; gap: 5px; }
-.ar-config__data-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 12px 14px; }
-.ar-config__data-row--danger { background: rgba(var(--v-theme-error), .025); }
-.ar-config__danger-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 12px 14px; border: 1px solid rgba(var(--v-theme-error), .32); border-radius: 10px; background: rgba(var(--v-theme-error), .045); }
-.ar-config__danger-title { color: rgb(var(--v-theme-error)); font-size: 13px; font-weight: 700; }
-.ar-config__danger-row :deep(.v-switch) { flex: 0 0 auto; }
-.ar-config__actions { flex: 0 0 auto; padding: 10px 18px; }
+.ar-ui .ar-config__data-actions.ar-config__data-actions { display: flex; flex-direction: column; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 8px; overflow: hidden; }
+.ar-ui .ar-config__data-row.ar-config__data-row + .ar-config__data-row { border-top: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); }
+.ar-ui .ar-config__data-row.ar-config__data-row > div { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ar-ui .ar-config__data-row.ar-config__data-row strong { font-size: 13px; }
+.ar-ui .ar-config__data-row.ar-config__data-row small { color: rgba(var(--v-theme-on-surface), .6); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
+.ar-ui .ar-config__retention-grid.ar-config__retention-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.ar-ui .ar-config__retention-item.ar-config__retention-item { min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.ar-ui .ar-config__data-row.ar-config__data-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 12px 14px; }
+.ar-ui .ar-config__data-row--danger.ar-config__data-row--danger { background: rgba(var(--v-theme-error), .025); }
+.ar-ui .ar-config__danger-row.ar-config__danger-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 12px 14px; border: 1px solid rgba(var(--v-theme-error), .32); border-radius: 10px; background: rgba(var(--v-theme-error), .045); }
+.ar-ui .ar-config__danger-title.ar-config__danger-title { color: rgb(var(--v-theme-error)); font-size: 13px; font-weight: 700; }
+.ar-ui .ar-config__actions.ar-config__actions { flex: 0 0 auto; padding: 10px 18px; }
+
+.ar-config.ar-ui { container: ar-ui / inline-size; width: 100%; max-width: 100%; height: min(860px, calc(100dvh - 48px)); box-sizing: border-box; padding: 0; background: transparent; overflow: hidden; }
+.ar-ui .ar-config__card.ar-config__card { width: 100%; height: 100%; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border: 0; border-radius: 0; background: transparent; }
+.ar-ui .ar-config__toolbar.ar-config__toolbar { flex: 0 0 56px; min-height: 56px; padding-block: 0; justify-content: center; background: transparent; }
+.ar-ui .ar-config__toolbar.ar-config__toolbar :deep(.v-toolbar__content) { align-items: center; padding-block: 0; padding-right: 8px; }
+.ar-config__toolbar-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 18px; font-weight: 600; line-height: 24px; }
+.ar-config__toolbar-actions { display: flex; align-items: center; flex: 0 0 auto; gap: 4px; flex-wrap: nowrap; }
+.ar-ui .ar-config__icon-btn.ar-config__icon-btn { flex: 0 0 40px; width: 40px; min-width: 40px; height: 40px; }
+.ar-toolbar-switch-group { display: inline-flex; align-items: center; flex: 0 0 auto; gap: 6px; white-space: nowrap; }
+.ar-toolbar-switch-label { font-size: 12px; }
+.ar-ui .ar-toolbar-switch.ar-toolbar-switch { flex: 0 0 auto; width: auto; align-self: center; margin-block: 0; padding-block: 0; }
+.ar-progress-slot { height: 2px; flex: 0 0 2px; overflow: hidden; }
+.ar-ui .ar-form-grid.ar-form-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 12px; margin: 0; align-items: start; }
+.ar-ui .ar-form-cell.ar-form-cell { padding: 0; min-width: 0; width: auto; max-width: 100%; flex: none; grid-column: span 12; }
+.ar-ui .ar-form-cell.ar-form-cell--3 { grid-column: span 3; }
+.ar-ui .ar-form-cell.ar-form-cell--4 { grid-column: span 4; }
+.ar-ui .ar-form-cell.ar-form-cell--6 { grid-column: span 6; }
+.ar-ui .ar-form-cell.ar-form-cell--8 { grid-column: span 8; }
+.ar-switch-group { border: 1px solid rgba(var(--v-theme-on-surface), .07); border-radius: 8px; background: rgba(var(--v-theme-on-surface), .02); }
+.ar-switch-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px; padding: 4px 12px; font-size: 13px; }
+.ar-switch-row + .ar-switch-row { border-top: 1px solid rgba(var(--v-theme-on-surface), .07); }
+.ar-ui .ar-switch-row :deep(.v-switch) { width: auto; flex: none; justify-self: end; }
+.ar-config__section-head, .ar-config__overview-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ar-config__step-number { display: grid; place-items: center; flex: 0 0 24px; height: 24px; border: 1px solid rgba(var(--v-theme-on-surface), .12); border-radius: 50%; font-size: 11px; }
+.ar-ui .ar-config__mode-btn.ar-config__mode-btn { flex: 1 1 0; min-width: 0; }
+.ar-config__select-summary { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; white-space: nowrap; }
+.ar-config__prompt-dialog-body, .ar-ui .ar-config__nav.ar-config__nav, .ar-ui .ar-config__window.ar-config__window { scrollbar-width: none; }
+.ar-config__prompt-dialog-body::-webkit-scrollbar, .ar-config__nav::-webkit-scrollbar, .ar-config__window::-webkit-scrollbar { display: none; }
+
 @media (max-width: 760px) {
-  .ar-config { width: min(100%, calc(100vw - 16px)); height: calc(100dvh - 48px); padding: 4px; }
-  .ar-config__header { align-items: stretch; flex-direction: column; gap: 7px; padding: 10px 12px 8px; }
-  .ar-config__header-brand { gap: 10px; }
-  .ar-config__header-brand :deep(.v-avatar) { width: 38px !important; height: 38px !important; }
-  .ar-config__header-title { font-size: 1rem; }
-  .ar-config__header-desc { max-width: none; display: -webkit-box; overflow: hidden; white-space: normal; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-  .ar-config__header-state { min-height: 34px; justify-content: space-between; gap: 8px; padding-left: 48px; }
-  .ar-config__enabled { margin: -6px 0; }
-  .ar-config__body { flex-direction: column; }
-  .ar-config__nav { width: 100%; flex: 0 0 auto; border-right: 0; border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
-  .ar-config__nav::-webkit-scrollbar { display: none; }
-  .ar-config__nav-list { display: flex; flex-wrap: nowrap; gap: 6px; min-width: max-content; padding: 8px 12px !important; }
-  .ar-config__nav-item { flex: 0 0 auto; min-width: 96px; margin: 0; padding-inline: 10px; }
-  .ar-config__subtabs { overflow-x: auto; }
-  .ar-config__window--overview { overflow-y: auto; scrollbar-width: none; }
-  .ar-config__window--overview::-webkit-scrollbar { display: none; }
-  .ar-config__pipeline { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ar-config__overview-grid { grid-template-columns: 1fr; }
-  .ar-config__trace-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ar-config__prompt-row { grid-template-columns: auto minmax(0, 1fr); }
-  .ar-config__prompt-row > .v-btn { grid-column: 2; justify-self: end; }
-  .ar-config__retention-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ar-config__prompt-dialog { max-height: calc(100dvh - 16px); }
-  .ar-config__danger-row { align-items: flex-start; flex-direction: column; }
-  .ar-config__mode-toggle { flex-direction: row; }
-  .ar-config__mode-toggle :deep(.v-btn) { flex: 1 1 0; width: auto; }
+  .ar-config.ar-ui { height: min(860px, calc(100dvh - 16px)); }
+  .ar-config__icon { display: none; }
+  .ar-config__toolbar-title { margin-left: 12px; font-size: 16px; }
+  .ar-ui .ar-config__body.ar-config__body { flex-direction: column; }
+  .ar-ui .ar-config__nav.ar-config__nav { width: 100%; flex: 0 0 auto; border-right: 0; border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); overflow-x: auto; overflow-y: hidden; }
+  .ar-ui .ar-config__nav-list.ar-config__nav-list { display: flex; flex-wrap: nowrap; gap: 4px; min-width: max-content; padding: 4px 8px; }
+  .ar-ui .ar-config__nav-item.ar-config__nav-item { flex: 0 0 auto; min-width: 96px; margin: 0; padding-inline: 10px; }
+  .ar-ui .ar-config__subtabs.ar-config__subtabs { overflow-x: auto; }
+  .ar-ui .ar-config__window.ar-config__window { overflow-y: auto; }
+  .ar-ui .ar-form-cell.ar-form-cell { grid-column: span 12; }
+  .ar-ui .ar-config__pipeline.ar-config__pipeline { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ar-ui .ar-config__overview-grid.ar-config__overview-grid { grid-template-columns: 1fr; }
+  .ar-ui .ar-config__trace-grid.ar-config__trace-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ar-ui .ar-config__retention-grid.ar-config__retention-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ar-ui .ar-config__prompt-row.ar-config__prompt-row, .ar-ui .ar-config__data-row.ar-config__data-row { grid-template-columns: auto minmax(0, 1fr); }
+  .ar-ui .ar-config__prompt-row.ar-config__prompt-row > .v-btn, .ar-ui .ar-config__data-row.ar-config__data-row > .v-btn { grid-column: 2; justify-self: end; }
+  .ar-ui .ar-config__danger-row.ar-config__danger-row { align-items: flex-start; flex-direction: column; }
+  .ar-ui .ar-config__mode-toggle.ar-config__mode-toggle { flex-direction: row; }
+}
+@container ar-ui (max-width: 760px) {
+  .ar-ui .ar-config__body.ar-config__body { flex-direction: column; }
+  .ar-ui .ar-config__nav.ar-config__nav { width: 100%; flex: 0 0 auto; border-right: 0; border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); overflow-x: auto; overflow-y: hidden; }
+  .ar-ui .ar-config__nav-list.ar-config__nav-list { display: flex; flex-wrap: nowrap; gap: 4px; min-width: max-content; padding: 4px 8px; }
+  .ar-ui .ar-config__nav-item.ar-config__nav-item { flex: 0 0 auto; min-width: 96px; margin: 0; padding-inline: 10px; }
+  .ar-ui .ar-config__subtabs.ar-config__subtabs { overflow-x: auto; }
+  .ar-ui .ar-config__window.ar-config__window { overflow-y: auto; }
+  .ar-ui .ar-form-cell.ar-form-cell { grid-column: span 12; }
+  .ar-ui .ar-config__pipeline.ar-config__pipeline { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ar-ui .ar-config__overview-grid.ar-config__overview-grid { grid-template-columns: 1fr; }
+  .ar-ui .ar-config__trace-grid.ar-config__trace-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ar-ui .ar-config__retention-grid.ar-config__retention-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ar-config__icon { display: none; }
+  .ar-config__toolbar-title { margin-left: 12px; font-size: 16px; }
 }
 @media (max-width: 390px) {
-  .ar-config { width: 100%; padding: 2px; }
-  .ar-config__header { padding-inline: 10px; }
-  .ar-config__header-state { padding-left: 0; }
-  .ar-config__header-state .v-chip { max-width: 150px; }
-  .ar-config__nav-item { min-width: 88px; }
-  .ar-config__pane { padding: 12px; }
-  .ar-config__actions { flex-wrap: wrap; padding-inline: 12px; }
-  .ar-config__retention-grid { grid-template-columns: 1fr; }
-  .ar-config__metric-columns, .ar-config__trace-grid { grid-template-columns: 1fr; }
-  .ar-config__data-row { grid-template-columns: auto minmax(0, 1fr); }
-  .ar-config__data-row > .v-btn { grid-column: 2; justify-self: end; }
+  .ar-ui .ar-config__pane.ar-config__pane { padding: 12px; }
+  .ar-ui .ar-config__retention-grid.ar-config__retention-grid, .ar-ui .ar-config__metric-columns.ar-config__metric-columns, .ar-ui .ar-config__trace-grid.ar-config__trace-grid { grid-template-columns: 1fr; }
+  .ar-ui .ar-config__actions.ar-config__actions { padding-inline: 12px; }
 }
-@media (max-height: 760px) { .ar-config__window--overview { overflow-y: auto; } }
+@media (max-height: 800px) { .ar-ui .ar-config__window.ar-config__window { overflow-y: auto; } }
 </style>
