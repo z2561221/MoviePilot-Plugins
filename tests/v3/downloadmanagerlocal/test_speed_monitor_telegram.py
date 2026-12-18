@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import ast
-import importlib.util
 import os
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,13 +15,10 @@ PLUGIN_DIR = Path(
 
 
 def _load_protocol():
-    """按文件路径加载 Telegram 回调协议模块。"""
-    path = PLUGIN_DIR / "service" / "speed_notification.py"
-    spec = importlib.util.spec_from_file_location("downloadmanagerlocal_speed_notification", path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
+    """按宿主实际包身份加载回调协议及共用格式底座。"""
+    from app.plugins.downloadmanagerlocal.service import speed_notification
+
+    return speed_notification
 
 
 def _event(**overrides):

@@ -249,7 +249,7 @@
 .dm-page .dm-attention-panel {
   padding: 8px 12px;
 }
-.dm-page .dm-attention-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; margin-top: 6px; }
+.dm-page .dm-attention-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px 12px; margin-top: 6px; }
 .dm-page .dm-attention-item { min-width: 0; display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 8px; align-items: center; padding-block: 5px; }
 .dm-page .dm-attention-item strong { font-size: 13px; }
 .dm-page .dm-break-text { overflow-wrap: anywhere; }
@@ -325,7 +325,6 @@
   .dm-page .dm-main { padding: 10px; }
   .dm-page .dm-overview-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dm-page .dm-overview-stat { padding: 9px; }
-  .dm-page .dm-attention-list { grid-template-columns: 1fr; }
   .dm-page .dm-section-heading { align-items: stretch; flex-direction: column; }
   .dm-page .dm-runtime-heading { align-items: stretch; flex-direction: column; }
   .dm-page .dm-runtime-actions { justify-content: space-between; }

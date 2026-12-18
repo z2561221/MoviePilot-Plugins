@@ -27,7 +27,7 @@ def test_all_plugin_routes_declare_concrete_v3_models() -> None:
 
     routes = plugin.get_api()
 
-    assert len(routes) == 47
+    assert len(routes) == 48
     assert {route["path"] for route in routes} == {
         "/transfer/status",
         "/transfer/run",
@@ -66,6 +66,7 @@ def test_all_plugin_routes_declare_concrete_v3_models() -> None:
         "/sync_delete/history",
         "/sync_delete/retry",
         "/sync_delete/dismiss",
+        "/sync_delete/dismiss_all",
         "/auto_delete/config",
         "/auto_delete/preview",
         "/auto_delete/run",

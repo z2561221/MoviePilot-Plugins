@@ -64,6 +64,7 @@ PLUGIN_CONFIG_DEFAULTS = {
     "tag_official_mappings": DEFAULT_OFFICIAL_MAPPINGS,
     "tag_tracker_mappings_str": "",
     "iyuu_enabled": False,
+    "iyuu_notify": True,
     "iyuu_cron": "",
     "iyuu_onlyonce": False,
     "iyuu_token": "",

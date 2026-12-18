@@ -13,6 +13,7 @@ from ..model.sync_delete import (
     PLAN_VERSION,
     SIDECAR_EXTENSIONS,
     DeleteRejected,
+    DeleteSkipped,
     fingerprint,
     mapped_scope,
     path_text,
@@ -43,7 +44,7 @@ def check_source_download_references(plan, adapter):
             continue
         for row in adapter.download_files(path=target["path"]):
             if row.get("state") != 0 and (text(row.get("downloader")), text(row.get("download_hash"))) not in nodes:
-                raise DeleteRejected("源文件已被其它下载引用，保留新下载")
+                raise DeleteSkipped("源文件已被其它下载引用，保留新下载")
 
 
 def _matching_histories(adapter, target, storage, event, file_scope):
@@ -115,14 +116,14 @@ def build_plan(plugin, event: dict, config: dict, adapter=None, *, preview=False
             raise DeleteRejected("通知未标明服务器，且当前存在多个 Emby 服务")
         server = available[0]
     if not selected or server not in selected or server not in available:
-        raise DeleteRejected("通知来源未在同步删除服务器范围内")
+        raise DeleteSkipped("通知来源未在同步删除服务器范围内")
     scopes = [mapped_scope(path, config) for path in event["paths"]]
     plan = {"version": PLAN_VERSION, "server": server, "event": event, "config_fingerprint": fingerprint(config),
             "cloud_files": [], "source_files": [], "tasks": [], "records": [], "sources": []}
     records, cloud, library_files = {}, {}, {}
     for scope in scopes:
         if not preview and adapter.lookup("local", scope["local_path"], scope["local"]) is not None:
-            raise DeleteRejected("媒体库文件尚未删除或已重新生成")
+            raise DeleteSkipped("媒体库文件尚未删除或已重新生成")
         target = scope["target_path"]
         file_scope = PurePosixPath(target).suffix.lower() in MEDIA_EXTENSIONS
         if not file_scope and not (event.get("media_source") and event.get("media_id")):
@@ -132,7 +133,7 @@ def build_plan(plugin, event: dict, config: dict, adapter=None, *, preview=False
         if scope.get("library"):
             bridged = _matching_histories(adapter, scope["library_path"], "local", event, file_scope)
             if not found and not bridged:
-                raise DeleteRejected("显式映射的本地整理目录没有对应记录")
+                raise DeleteSkipped("显式映射的本地整理目录没有对应记录")
             for row in bridged:
                 local_file, cloud_path, cloud_file = _bridge_file(
                     adapter, row, scope, cloud_enabled=config["sync_delete_cloud"],
@@ -150,7 +151,7 @@ def build_plan(plugin, event: dict, config: dict, adapter=None, *, preview=False
             records[row["id"]] = row
         if scope["cloud"] and config["sync_delete_cloud"]:
             if not found and not config["sync_delete_force_cloud"]:
-                raise DeleteRejected("没有整理记录，且未开启按映射删除网盘文件")
+                raise DeleteSkipped("没有整理记录，且未开启按映射删除网盘文件")
             if not found and event.get("kind") == "season":
                 raise DeleteRejected("无整理记录的季目录需逐集通知，不能扩大到整剧")
             targets = []
@@ -159,7 +160,7 @@ def build_plan(plugin, event: dict, config: dict, adapter=None, *, preview=False
                     snap = bridge_targets.get(row["id"]) or _snapshot_file(adapter, scope["storage"], path_text(row["dest"]), scope["target"])
                     old_id = None if row["id"] in bridge_targets else (row.get("dest_fileitem") or {}).get("fileid")
                     if old_id and snap.get("fileid") and text(old_id) != text(snap["fileid"]):
-                        raise DeleteRejected("云端文件 ID 与整理记录不同，可能已被替换")
+                        raise DeleteSkipped("云端文件 ID 与整理记录不同，可能已被替换")
                     targets.append(snap)
             else:
                 targets = [dict(item, status="pending") for item in adapter.media_targets(
@@ -174,7 +175,7 @@ def build_plan(plugin, event: dict, config: dict, adapter=None, *, preview=False
             for item in targets:
                 cloud[(item["storage"], item["path"])] = item
         elif not found:
-            raise DeleteRejected("没有对应的整理记录")
+            raise DeleteSkipped("没有对应的整理记录")
     plan["records"] = list(records.values())
     plan["cloud_files"] = list(cloud.values())
     paths = SourcePaths(config)
@@ -192,17 +193,17 @@ def build_plan(plugin, event: dict, config: dict, adapter=None, *, preview=False
             source_root = adapter.source_root(src)
             # 其它保留的媒体库记录仍引用同一源文件时，不破坏其做种源。
             if any(ref["id"] not in records for ref in adapter.histories(source=src)):
-                raise DeleteRejected("源文件仍被其它保留的整理记录引用")
+                raise DeleteSkipped("源文件仍被其它保留的整理记录引用")
             source_paths[src] = _snapshot_file(adapter, "local", src, source_root)
             original_file = row.get("src_fileitem") or {}
             current_file = source_paths[src]
             if current_file["status"] != "absent":
                 if original_file.get("size") is not None and current_file.get("size") != original_file["size"]:
-                    raise DeleteRejected("源文件大小与整理记录不一致，可能已被替换")
+                    raise DeleteSkipped("源文件大小与整理记录不一致，可能已被替换")
                 stamp = original_file.get("modify_time_ns")
                 identity = current_file.get("identity") or []
                 if stamp and len(identity) == 4 and int(stamp) != identity[3]:
-                    raise DeleteRejected("源文件修改时间已变化")
+                    raise DeleteSkipped("源文件修改时间已变化")
             if config["sync_delete_source"]:
                 plan["sources"].append(src)
             row_roots = set()
@@ -278,7 +279,7 @@ def build_plan(plugin, event: dict, config: dict, adapter=None, *, preview=False
             for path in matching:
                 if path not in source_paths:
                     if any(ref["id"] not in records for ref in adapter.histories(source=path)):
-                        raise DeleteRejected("转种副本仍被其它整理记录引用")
+                        raise DeleteSkipped("转种副本仍被其它整理记录引用")
                     source_paths[path] = _snapshot_file(adapter, "local", path, adapter.source_root(path))
             remaining = []
             for path in task["files"]:
@@ -290,7 +291,7 @@ def build_plan(plugin, event: dict, config: dict, adapter=None, *, preview=False
             plan["tasks"].append(task)
     for path, item in library_files.items():
         if any(ref["id"] not in records for ref in adapter.histories(source=path)):
-            raise DeleteRejected("本地整理副本仍被其它保留记录引用")
+            raise DeleteSkipped("本地整理副本仍被其它保留记录引用")
         source_paths[path] = item
     # 只删除同名字幕/NFO，保留影片共用海报等无法确定归属的文件。
     for source in list(source_paths) if config["sync_delete_source"] else []:

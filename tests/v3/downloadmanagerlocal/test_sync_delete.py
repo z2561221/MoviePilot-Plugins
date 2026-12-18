@@ -1,6 +1,7 @@
 """同步删除的端到端领域测试；所有下载器、文件和宿主记录均为隔离替身。"""
 
 from copy import deepcopy
+from threading import Event, Thread
 from types import SimpleNamespace
 
 import pytest
@@ -8,6 +9,8 @@ from app.plugins.downloadmanagerlocal.model.sync_delete import (
     DEFAULTS,
     JOBS_KEY,
     DeleteRejected,
+    DeleteRetryable,
+    DeleteSkipped,
     event_snapshot,
     mapped_scope,
 )
@@ -200,6 +203,155 @@ def test_exact_directory_boundaries_and_root_protection():
             mapped_scope(path, config)
 
 
+def test_skip_plan_finishes_before_any_entity_operation_and_persists_reason():
+    plugin = Plugin()
+    runtime, job = queued(plugin)
+    job["plan"] = {"version": service.PLAN_VERSION, "config_fingerprint": service.fingerprint(service.config_for(plugin)),
+                   "skip_reason": "确认关系已不存在", "cloud_files": [], "source_files": [],
+                   "tasks": [], "records": [], "sources": []}
+    runtime.execute(job, Adapter())
+    assert job["state"] == "skipped"
+    assert job["skip_reason"] == "确认关系已不存在"
+    assert not job.get("side_effects_started")
+
+
+@pytest.mark.parametrize("job", [
+    {"side_effects_started": True}, {"records_done": [1]}, {"sources_marked": ["/d/a"]},
+    {"download_records_done": [1]}, {"entities_complete": True},
+    {"plan": {"cloud_files": [{"status": "deleted"}]}},
+    {"plan": {"source_files": [{"status": "deleted"}]}},
+    {"plan": {"tasks": [{"status": "paused"}]}},
+    {"plan": {"tasks": [{"status": "removed"}]}},
+])
+def test_side_effected_job_cannot_be_ignored_as_skipped(job):
+    from app.plugins.downloadmanagerlocal.model.sync_delete_review import (
+        side_effect_rejection,
+    )
+
+    candidate = {"id": "job", "records_done": [], "sources_marked": [], **job}
+    assert side_effect_rejection(candidate, {})
+
+
+def test_task_protection_prevents_skipped_and_malformed_protection_fails_closed():
+    from app.plugins.downloadmanagerlocal.model.sync_delete_review import (
+        side_effect_rejection,
+    )
+
+    candidate = {"id": "job", "plan": None}
+    assert side_effect_rejection(candidate, {"task": {"job_id": "job"}})
+    assert side_effect_rejection(candidate, ["unreadable"])
+
+
+def test_retryable_and_rejected_remain_distinct_for_legacy_catchers():
+    assert issubclass(DeleteRetryable, DeleteRejected)
+    assert issubclass(DeleteSkipped, DeleteRejected)
+    assert service.AUTO_RETRY_DELAYS == (15, 45, 120)
+
+
+def test_runtime_retries_three_times_without_notifying_until_exhausted(monkeypatch):
+    plugin = Plugin()
+    plugin._sync_delete_notify = True
+    runtime = service.DeleteRuntime(plugin, retry_delays=(0, 0, 0), settle_delay=0)
+    plugin._sync_delete_runtime = runtime
+    job_id = runtime.submit(event())
+    attempts, cards, finished, notified = [], [], Event(), Event()
+    original_save = runtime.save
+
+    def save(job, *, new_task=False):
+        original_save(job, new_task=new_task)
+        if job.get("state") == "failed" and job.get("auto_retry_count") == 3:
+            finished.set()
+
+    def execute(job, adapter=None):
+        attempts.append(job["id"])
+        raise DeleteRetryable("下载器查询失败：QB1")
+
+    def notify(_plugin, card, **_kwargs):
+        cards.append(card)
+        notified.set()
+
+    runtime.save = save
+    runtime.execute = execute
+    monkeypatch.setattr(service, "send_card", notify)
+    worker = Thread(target=runtime.run)
+    worker.start()
+    try:
+        assert finished.wait(5)
+        assert notified.wait(2)
+        job = runtime.store.get(job_id)
+        assert job["state"] == "failed" and job["needs_review"] is False
+        assert job["auto_retry_count"] == 3 and job["auto_retry_limit"] == 3
+        assert "已自动重试 3 次" in job["error"]
+        assert len(attempts) == 4
+        assert len(cards) == 1
+    finally:
+        service.stop_runtime(plugin, join_timeout=2)
+        worker.join(2)
+    assert not worker.is_alive()
+    assert runtime.retry_thread is None or not runtime.retry_thread.is_alive()
+
+
+def test_runtime_stops_long_retry_wait_without_orphan_scheduler():
+    plugin = Plugin()
+    runtime = service.DeleteRuntime(plugin, retry_delays=(60,), settle_delay=0)
+    plugin._sync_delete_runtime = runtime
+    job_id = runtime.submit(event())
+    runtime.queue.get_nowait()
+    runtime.queue.task_done()
+    job = runtime.store.get(job_id)
+    assert runtime._schedule_retry(job, "暂时不可用")
+    scheduler = runtime.retry_thread
+    assert scheduler and scheduler.is_alive()
+    service.stop_runtime(plugin, join_timeout=2)
+    assert not scheduler.is_alive()
+    assert runtime.store.get(job_id)["state"] == "retry_wait"
+
+
+@pytest.mark.parametrize("with_side_effect", [False, True])
+def test_runtime_skips_silently_only_before_any_side_effect(monkeypatch, with_side_effect):
+    plugin = Plugin()
+    plugin._sync_delete_notify = True
+    runtime = service.DeleteRuntime(plugin, retry_delays=(), settle_delay=0)
+    plugin._sync_delete_runtime = runtime
+    job_id = runtime.submit(event())
+    cards, settled, notified = [], Event(), Event()
+    original_save = runtime.save
+
+    def save(job, *, new_task=False):
+        original_save(job, new_task=new_task)
+        if job.get("state") in {"failed", "skipped"}:
+            settled.set()
+
+    def execute(job, adapter=None):
+        if with_side_effect:
+            job["side_effects_started"] = True
+        raise DeleteSkipped("关系已不存在，无需处理")
+
+    runtime.save = save
+    runtime.execute = execute
+    def send_card(*args, **kwargs):
+        cards.append(args[1])
+        notified.set()
+
+    monkeypatch.setattr(service, "send_card", send_card)
+    worker = Thread(target=runtime.run)
+    worker.start()
+    try:
+        assert settled.wait(3)
+        if with_side_effect:
+            assert notified.wait(3)
+    finally:
+        service.stop_runtime(plugin, join_timeout=2)
+        worker.join(2)
+    job = runtime.store.get(job_id)
+    if with_side_effect:
+        assert job["state"] == "failed" and job["needs_review"] is True
+        assert len(cards) == 1
+    else:
+        assert job["state"] == "skipped" and job["skip_reason"] == "关系已不存在，无需处理"
+        assert cards == []
+
+
 def test_hash_only_old_entry_no_longer_deletes_whole_pack():
     plugin = Plugin()
     assert cleanup.cleanup_by_hash(plugin, "source")["skipped"] is True
@@ -211,6 +363,71 @@ def test_graph_transferred_seed_and_cycle_are_visited_once():
                "iyuu_b": [{"downloader": "QB2", "torrents": ["c"]}],
                "iyuu_c": [{"downloader": "QB1", "torrents": ["a"]}]}
     assert service.related_nodes(records, {("QB1", "a")}) == {("QB1", "a"), ("QB2", "b"), ("QB2", "c")}
+
+
+@pytest.mark.parametrize("episode", range(1, 11))
+def test_same_hash_transfer_and_iyuu_reverse_relations_plan_deleted_episodes(episode):
+    plugin, adapter = Plugin(), Adapter()
+    parent_hash = "613355db8fc837a949cd11427616cb444d9d5482"
+    seed_hashes = ["f1a8e5409cb6d47be2a70c4034122921876f1d3b",
+                   "ab5c6e0e4f80f385f9522c8ee5272e5844b09422",
+                   "6e4a3cc82adeb90ee5bfb330797063ba3540fc5b"]
+    plugin.data = {
+        "QB1-" + parent_hash: {"to_download": "QB2", "to_download_id": parent_hash,
+                               "delete_source": True, "transfer_state": "completed"},
+        "iyuu_" + parent_hash: [{"downloader": "QB2", "torrents": seed_hashes}],
+        **{"iyuu_source_" + seed_hash: parent_hash for seed_hash in seed_hashes},
+    }
+    files = [f"/downloads/Fool.in.Love.S01E{number:02d}.mkv" for number in range(1, 11)]
+    source = files[episode - 1]
+    adapter.records = []
+    adapter.items.pop(("local", "/downloads/A.mkv"))
+    adapter.tasks = {
+        ("QB2", torrent_hash): {"downloader": "QB2", "id": torrent_hash, "hash": torrent_hash,
+                                "save_path": "/downloads", "files": files,
+                                "identity": [torrent_hash, 100, "/downloads"], "state": "uploading"}
+        for torrent_hash in [parent_hash, *seed_hashes]
+    }
+    source_record = {"id": 18007 + episode, "downloader": "QB1", "download_hash": parent_hash,
+                     "fullpath": source, "savepath": "/downloads", "state": 1}
+    adapter.download_files = lambda **filters: [deepcopy(source_record)]
+    snapshot = {"channel": "download", "event": "downloadfile.deleted", "paths": [source],
+                "source_hash": parent_hash, "source_downloader": "", "observed_at": 1000,
+                "timestamp": "", "source_records": [source_record]}
+    expected = {("QB1", parent_hash)} | {("QB2", torrent_hash) for torrent_hash in [parent_hash, *seed_hashes]}
+    assert service.related_nodes(plugin.data, {("QB1", parent_hash)}) == expected
+    plan = service.build_plan(plugin, snapshot, service.config_for(plugin), adapter)
+    assert {tuple(node) for node in plan["related_nodes"]} == expected
+    assert {(task["downloader"], task["id"]) for task in plan["tasks"]} == expected - {("QB1", parent_hash)}
+    assert all(task["action"] == "remove" and task["remaining"] == 0 for task in plan["tasks"])
+    assert plan["download_records"] == [source_record]
+    assert not adapter.calls
+    runtime = service.DeleteRuntime(plugin)
+    job_id = runtime.submit(snapshot, plan=plan)
+    job = runtime.jobs()[job_id]
+    runtime.execute(job, adapter)
+    assert job["state"] == "completed" and not adapter.tasks
+    assert job["download_records_done"] == [source_record["id"]]
+
+
+def test_same_hash_multihop_transfer_component_allows_iyuu_reverse_lookup():
+    records = {"QB1-parent": {"to_download": "QB2", "to_download_id": "parent"},
+               "QB2-parent": {"to_download": "QB3", "to_download_id": "parent"},
+               "iyuu_parent": [{"downloader": "QB3", "torrents": ["seed"]}],
+               "iyuu_source_seed": "parent"}
+    assert service.related_nodes(records, {("QB1", "parent")}) == {
+        ("QB1", "parent"), ("QB2", "parent"), ("QB3", "parent"), ("QB3", "seed")}
+
+
+@pytest.mark.parametrize("separate_transfer", [False, True])
+def test_unconnected_parent_owners_still_reject_iyuu_reverse_lookup(separate_transfer):
+    records = {"QB1-parent": {"to_download": "QB2", "to_download_id": "parent"},
+               "iyuu_parent": [{"downloader": "QB2", "torrents": ["seed"]}],
+               "iyuu_source_seed": "parent"}
+    if separate_transfer:
+        records["TR-parent"] = {"to_download": "TR2", "to_download_id": "parent"}
+    with pytest.raises(DeleteRejected, match="^辅种母种存在多个下载器归属，不能猜测"):
+        service.related_nodes(records, {("QB1", "parent"), ("TR", "parent")})
 
 
 def test_dedup_is_path_scoped_and_instance_isolated():

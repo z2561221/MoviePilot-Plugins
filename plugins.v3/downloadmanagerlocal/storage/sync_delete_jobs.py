@@ -47,6 +47,7 @@ def _summary(job, *, separate):
     """只保留排序、去重与准入需要的摘要，不复制删除清单。"""
     return {"id": job["id"], "state": job["state"],
             "event_key": job.get("event_key", ""), "updated_at": job.get("updated_at", 0),
+            "needs_review": job.get("needs_review", job.get("state") == "failed"),
             "separate": separate}
 
 
@@ -130,7 +131,8 @@ class DeleteJobStore:
             index = self._index()
             rows = sorted(index.values(), key=lambda row: row.get("updated_at", 0), reverse=True)
             if pending_only:
-                rows = [row for row in rows if row["state"] not in TERMINAL_STATES | {"queued", "running"}]
+                rows = [row for row in rows
+                        if row["state"] == "failed" and row.get("needs_review", True)]
             selected = rows[(page - 1) * page_size:page * page_size]
             jobs = self._get_many([row["id"] for row in selected], index)
             return len(rows), [jobs[row["id"]] for row in selected]
@@ -155,6 +157,29 @@ class DeleteJobStore:
                                  "reviewed_revision": expected_revision, "resolved_at": job["updated_at"]}
             self.save(job)
             return job
+
+    def dismissible(self):
+        """计算所有页的可安全忽略集合；只读且逐条复用人工处理门禁。"""
+        with self.lock:
+            blocks = self.plugin.get_data(BLOCKS_KEY)
+            blocks = {} if blocks is None else blocks
+            index = self._index()
+            ids = [row["id"] for row in index.values() if row["state"] == "failed"]
+            jobs = self._get_many(ids, index)
+            return {job_id: job for job_id, job in jobs.items() if not dismissal_rejection(job, blocks)}
+
+    def dismiss_all(self, expected_revisions, actor):
+        """仅关闭确认时仍安全且修订未变化的失败记录，不操作实体或保护。"""
+        with self.lock:
+            candidates = self.dismissible()
+            if {key: review_revision(job) for key, job in candidates.items()} != expected_revisions:
+                raise DeleteRejected("可忽略记录已变化，请刷新后重新确认")
+            failed = sum(row["state"] == "failed" for row in self._index().values())
+            dismissed = 0
+            for job_id, job in candidates.items():
+                self.dismiss(job_id, review_revision(job), "用户批量忽略", actor)
+                dismissed += 1
+            return {"dismissed": dismissed, "skipped": failed - dismissed}
 
     def _save_index(self, index):
         """独立确认摘要发布成功，失败不能放行删除队列或完成日志。"""

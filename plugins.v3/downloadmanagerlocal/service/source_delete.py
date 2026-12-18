@@ -12,6 +12,7 @@ from ..model.sync_delete import (
     MEDIA_EXTENSIONS,
     PLAN_VERSION,
     DeleteRejected,
+    DeleteSkipped,
     config_for,
     fingerprint,
     path_text,
@@ -57,7 +58,7 @@ def check_download_references(adapter, path, nodes):
         downloader = text(row.get("downloader"))
         if (torrent_hash not in hashes or
                 (downloader and (downloader, torrent_hash) not in nodes)):
-            raise DeleteRejected("关联文件已被其它下载引用，保留新下载")
+            raise DeleteSkipped("关联文件已被其它下载引用，保留新下载")
 
 
 def build_source_plan(plugin, event, config, adapter=None):
@@ -69,9 +70,9 @@ def build_source_plan(plugin, event, config, adapter=None):
     source = paths.checked(event["paths"][0])
     root = adapter.source_root(source)
     if PurePosixPath(source).suffix.lower() not in MEDIA_EXTENSIONS:
-        raise DeleteRejected("源删除事件必须指向具体媒体文件")
+        raise DeleteSkipped("源删除事件必须指向具体媒体文件")
     if adapter.lookup("local", source, root) is not None:
-        raise DeleteRejected("源文件仍存在或已被新下载重新创建")
+        raise DeleteSkipped("源文件仍存在或已被新下载重新创建")
     relationships = relation_records(plugin)
     source_hash = text(event.get("source_hash"))
     entries = [row for row in adapter.download_files(path=source)
@@ -92,7 +93,7 @@ def build_source_plan(plugin, event, config, adapter=None):
     initial = {(next(iter(owners)), source_hash)}
     nodes = related_nodes(relationships, initial)
     if nodes == initial:
-        raise DeleteRejected("没有可核验的转种或辅种关联")
+        raise DeleteSkipped("没有可核验的转种或辅种关联")
     hashes = {node[1] for node in nodes}
     relations = {key: value for key, value in relationships.items()
                  if (key.startswith("iyuu_") and key[5:] in hashes)
@@ -123,7 +124,7 @@ def build_source_plan(plugin, event, config, adapter=None):
             continue
         # 秒级创建时间与事件同秒时不能证明是旧对象，宁可保留。
         if task["identity"][1] >= int(event["observed_at"]):
-            raise DeleteRejected("关联任务在删除事件后创建，不能清理新任务")
+            raise DeleteSkipped("关联任务在删除事件后创建，不能清理新任务")
         matching = {path for path in task["files"] if path == source or
                     str(PurePosixPath(path).relative_to(task["save_path"])) in relative}
         if not matching:
@@ -134,7 +135,7 @@ def build_source_plan(plugin, event, config, adapter=None):
             current = adapter.lookup("local", path, allowed_root)
             if path in matching:
                 if adapter.histories(source=path):
-                    raise DeleteRejected("关联文件仍被整理记录引用，保留新版本")
+                    raise DeleteSkipped("关联文件仍被整理记录引用，保留新版本")
                 check_download_references(adapter, path, nodes)
                 if config["sync_delete_source"]:
                     targets[path] = _snapshot_file(adapter, "local", path, allowed_root)
@@ -162,22 +163,22 @@ def check_source_plan(plugin, plan, adapter):
     """每次删种前复核消失路径、任务文件清单与尚未退休的关系。"""
     current_relations = relation_records(plugin)
     if any(current_relations.get(key) != value for key, value in plan["relations"].items()):
-        raise DeleteRejected("转种或辅种关系已变化，停止旧删除任务")
+        raise DeleteSkipped("转种或辅种关系已变化，停止旧删除任务")
     for item in plan["source_guards"]:
         if adapter.lookup("local", item["path"], item["root"]) is not None:
-            raise DeleteRejected("已删除路径出现新文件，保留新下载")
+            raise DeleteSkipped("已删除路径出现新文件，保留新下载")
     for item in plan["source_files"]:
         check_download_references(adapter, item["path"], {tuple(node) for node in plan["related_nodes"]})
         if adapter.histories(source=item["path"]):
-            raise DeleteRejected("源文件出现新整理记录，停止旧删除任务")
+            raise DeleteSkipped("源文件出现新整理记录，停止旧删除任务")
         if item["status"] in {"absent", "deleted"} and adapter.lookup(
                 "local", item["path"], item["root"]) is not None:
-            raise DeleteRejected("已删除路径出现新文件，保留新下载")
+            raise DeleteSkipped("已删除路径出现新文件，保留新下载")
     for task in plan["tasks"]:
         current = adapter.torrent(task["downloader"], task["id"])
         if current is not None and (current["identity"] != task["identity"] or
                                     current["files"] != task["files"]):
-            raise DeleteRejected("关联任务已重建或文件清单变化")
+            raise DeleteSkipped("关联任务已重建或文件清单变化")
 
 
 def receive_source_deleted(plugin, event, trigger=""):

@@ -8,7 +8,6 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from app.schemas import ServiceInfo
-from app.schemas.types import MessageType
 from app.sdk.logging import logger
 from bencode import bdecode, bencode
 
@@ -31,6 +30,7 @@ from ..utils.torrent_adapter import (
 from .activity import activity_snapshot, observed
 from .auto_delete_relations import target_retired
 from .coordination import coordinated
+from .notification_format import Card, DeliveryError, field, send_card
 from .pieces import _raw_info
 from .rename import _get_torrent_content_name, resolve_retry_original_name
 from .site_tag import (
@@ -494,12 +494,18 @@ def _transfer_snapshot(plugin, torrents, from_service, to_service, trigger_sourc
         fail = 0
         skip = 0
         del_dup = 0
+        failures = []
 
         for torrent_item in trans_torrents:
-            item_success, item_fail, item_skip, item_duplicate, halt = _execute_transfer_item(
+            item_success, reason, item_skip, item_duplicate, halt = _execute_transfer_item(
                 plugin, from_service, to_service, torrent_item, generation)
             success += item_success
-            fail += item_fail
+            if reason:
+                fail += 1
+                if len(failures) < 5:
+                    raw = torrent_item["torrent"]
+                    name = raw.get("name") if isinstance(raw, dict) else getattr(raw, "name", "")
+                    failures.append(f"{field(name or torrent_item['hash'], 96)}：{reason}")
             skip += item_skip
             del_dup += item_duplicate
             if halt:
@@ -512,12 +518,22 @@ def _transfer_snapshot(plugin, torrents, from_service, to_service, trigger_sourc
         )
 
         if plugin._notify:
-            plugin.post_message(
-                mtype=MessageType.SiteMessage,
-                title="【转移做种任务已停止】" if _transfer_stopped(plugin, generation) else "【转移做种任务执行完成】",
-                parse_mode="plain",
-                text=f"总数：{total}，成功：{success}，失败：{fail}，跳过：{skip}，删除重复：{del_dup}"
-            )
+            title = ("⏹ 下载中心 · 转移做种已停止" if _transfer_stopped(plugin, generation) else
+                     "⚠️ 下载中心 · 转移做种完成（有失败）" if fail else "✅ 下载中心 · 转移做种完成")
+            try:
+                send_card(plugin, Card(title, (
+                    f"{field(from_service.name, 60)} → {field(to_service.name, 60)}",
+                    f"成功 {success} · 失败 {fail} · 跳过 {skip}", f"去重 {del_dup} · 共计 {total}",
+                ), tuple(failures), notice_type='transfer', details_title='失败明细',
+                    variables={"status": 'cancelled' if _transfer_stopped(plugin, generation) else
+                                   'partial' if fail else 'completed', "trigger": trigger_source,
+                                   "source_downloader": field(from_service.name, 60), "target_downloader": field(to_service.name, 60),
+                                   "success": success, "failed": fail, "skipped": skip, "deduplicated": del_dup, "total": total},
+                    fields=(('链路', f'{field(from_service.name, 60)} → {field(to_service.name, 60)}', True),
+                            ('触发', trigger_source, False), ('成功', success, False), ('失败', fail, False),
+                            ('跳过', skip, False), ('去重', del_dup, False), ('共计', total, False))))
+            except DeliveryError as error:
+                logger.warning(f"转移做种结果通知失败：{error}")
     else:
         logger.info("没有需要转移的种子")
 
@@ -532,7 +548,8 @@ def _transfer_snapshot(plugin, torrents, from_service, to_service, trigger_sourc
 def _execute_transfer_item(plugin, from_service, to_service, torrent_item, generation):
     """处理单个候选，明确返回计数与是否停止批次，保护顺序保持。"""
     from_downloader, to_downloader = from_service.instance, to_service.instance
-    success = fail = skip = del_dup = 0
+    success = skip = del_dup = 0
+    fail = ""
     if _transfer_stopped(plugin, generation):
         return success, fail, skip, del_dup, True
     source_snapshot = normalize_torrent(torrent_item["torrent"], from_service.name, from_service.type)
@@ -543,7 +560,7 @@ def _execute_transfer_item(plugin, from_service, to_service, torrent_item, gener
     torrent_file = Path(plugin._fromtorrentpath) / f"{torrent_item.get('hash')}.torrent"
     if not torrent_file.exists():
         logger.error(f"种子文件不存在：{torrent_file}")
-        fail += 1
+        fail = "种子文件不存在"
         return success, fail, skip, del_dup, False
 
     torrent_info, poll_error = to_downloader.get_torrents(ids=[torrent_item.get('hash')])
@@ -551,7 +568,7 @@ def _execute_transfer_item(plugin, from_service, to_service, torrent_item, gener
         return success, fail, skip, del_dup, True
     if poll_error or torrent_info is None:
         logger.warning(f"目标任务查询失败，保留源任务：{torrent_item.get('hash')}")
-        fail += 1
+        fail = "目标下载器查询失败"
         return success, fail, skip, del_dup, False
     if torrent_info:
         previous = plugin.get_data(f"{from_service.name}-{torrent_item.get('hash')}") or {}
@@ -566,7 +583,7 @@ def _execute_transfer_item(plugin, from_service, to_service, torrent_item, gener
                 plugin, from_service, to_service, torrent_item["hash"], download_id, generation,
             )
             if not completed:
-                fail += 1
+                fail = "目标任务后处理未完成，已保留源任务"
                 return success, fail, skip, del_dup, True
             success += 1
             return success, fail, skip, del_dup, False
@@ -575,7 +592,7 @@ def _execute_transfer_item(plugin, from_service, to_service, torrent_item, gener
                 return success, fail, skip, del_dup, True
             logger.info(f"删除重复的源下载器任务（不含文件）：{torrent_item.get('hash')} ...")
             if from_downloader.delete_torrents(delete_file=False, ids=[torrent_item.get('hash')]) is False:
-                fail += 1
+                fail = "重复源任务移除失败"
             else:
                 del_dup += 1
         else:
@@ -588,7 +605,7 @@ def _execute_transfer_item(plugin, from_service, to_service, torrent_item, gener
                                             plugin._topath)
     if not download_dir:
         logger.error(f"转换保存路径失败：{torrent_item.get('save_path')}")
-        fail += 1
+        fail = "保存路径转换失败"
         return success, fail, skip, del_dup, False
 
     try:
@@ -596,7 +613,7 @@ def _execute_transfer_item(plugin, from_service, to_service, torrent_item, gener
         torrent_main, valid_hashes = _validated_transfer_metadata(content, torrent_item["hash"])
     except (OSError, ValueError) as error:
         logger.warning(f"转种元数据核验失败，保留源任务 {torrent_item['hash']}：{type(error).__name__}")
-        fail += 1
+        fail = "种子元数据核验失败"
         return success, fail, skip, del_dup, False
 
     if is_downloader_type("qbittorrent", service=from_service):
@@ -607,7 +624,7 @@ def _execute_transfer_item(plugin, from_service, to_service, torrent_item, gener
             fastresume_file = Path(plugin._fromtorrentpath) / f"{torrent_item.get('hash')}.fastresume"
             if not fastresume_file.exists():
                 logger.warning(f"fastresume文件不存在：{fastresume_file}")
-                fail += 1
+                fail = "缺少 Tracker 恢复文件"
                 return success, fail, skip, del_dup, False
             try:
                 fastresume = fastresume_file.read_bytes()
@@ -622,7 +639,7 @@ def _execute_transfer_item(plugin, from_service, to_service, torrent_item, gener
                     content = _encode_transfer_metadata(torrent_main, content)
             except Exception as err:
                 logger.error(f"解析fastresume文件 {fastresume_file} 出错：{str(err)}")
-                fail += 1
+                fail = "Tracker 恢复文件解析失败"
                 return success, fail, skip, del_dup, False
 
     if _transfer_stopped(plugin, generation):
@@ -636,18 +653,18 @@ def _execute_transfer_item(plugin, from_service, to_service, torrent_item, gener
     if not download_id:
         if _transfer_stopped(plugin, generation):
             return success, fail, skip, del_dup, True
-        fail += 1
+        fail = "目标下载器未接受任务"
         logger.error(f"添加下载任务失败：{torrent_file}")
         return success, fail, skip, del_dup, False
     if str(download_id).strip().lower() not in valid_hashes:
-        fail += 1
+        fail = "添加回执与源 Hash 不符"
         logger.error(f"转种添加回执 hash 与源元数据不符，保留源任务：{torrent_item['hash']}")
         return success, fail, skip, del_dup, False
     completed = _finish_saved_transfer(
         plugin, from_service, to_service, torrent_item["hash"], download_id, generation,
     )
     if not completed:
-        fail += 1
+        fail = "目标任务后处理未完成，已保留源任务"
         logger.warning(f"转移尚未完成：目标任务 {download_id} 已创建，源任务保留，下次续办后处理")
         return success, fail, skip, del_dup, True
     success += 1

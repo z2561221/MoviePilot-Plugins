@@ -153,8 +153,8 @@ def test_notification_body_contains_decision_fields_and_delete_risk():
     text = notification.format_speed_alert_text(_session(), _decision())
 
     for expected in (
-        "下载器：qb-main",
-        "任务：Example Torrent",
+        "[qb-main] Example Torrent",
+        "完整任务：Example Torrent",
         "Hash：abc123",
         "体积：2.0 GiB",
         "进度：37.5%",
@@ -215,9 +215,14 @@ def test_disabled_notification_does_not_send_or_consume_active_alert():
     assert plugin.messages[0]["mtype"] is NotificationType.Plugin
 
 
-def test_telegram_target_gets_short_close_and_delete_callbacks():
+def test_telegram_target_gets_short_close_and_delete_callbacks(monkeypatch):
     """已配置 Telegram 目标时应生成两个不超过 64 字节的短回调。"""
     notification = _load_notification()
+    from app.sdk.services import ServiceConfigHelper
+
+    monkeypatch.setattr(ServiceConfigHelper, "get_notification_configs", lambda: [
+        SimpleNamespace(name="bot", type="telegram", enabled=True, switchs=["插件"]),
+    ])
     plugin = FakePlugin()
     plugin._speed_monitor_telegram_userid = "10001"
     runtime = _runtime()
@@ -257,4 +262,4 @@ def test_send_failure_keeps_pending_alert_for_retry():
     ) == 0
     alert = runtime.alerts["qb-main:abc123:1"]
     assert alert["status"] == "pending"
-    assert alert["notification_error"] == "send failed"
+    assert alert["notification_error"] == "RuntimeError"

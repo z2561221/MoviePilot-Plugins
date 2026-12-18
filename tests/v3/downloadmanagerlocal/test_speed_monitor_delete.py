@@ -208,11 +208,14 @@ def test_close_and_cancel_never_call_downloader_delete(downloader_type):
     assert close_session.anomaly_active is True
     assert close_runtime.alerts["qb-main:abc123:1"]["status"] == "closed"
     assert close_plugin.messages[-1]["buttons"] is None
+    assert "[qb-main] Example" in close_plugin.messages[-1]["text"]
 
     cancel_runtime = _runtime(downloader_type=downloader_type)
     cancel_downloader = FakeDownloader()
     cancel_plugin = FakePlugin(cancel_runtime, cancel_downloader, downloader_type)
     _process(actions, cancel_plugin, "delete")
+    assert "[qb-main] Example" in cancel_plugin.messages[-1]["text"]
+    assert "<blockquote>" in cancel_plugin.messages[-1]["text"]
     assert cancel_runtime.alerts["qb-main:abc123:1"]["status"] == "confirming"
     assert cancel_downloader.delete_calls == []
     confirm_callbacks = [
@@ -224,6 +227,7 @@ def test_close_and_cancel_never_call_downloader_delete(downloader_type):
         for callback in confirm_callbacks
     )
     _process(actions, cancel_plugin, "cancel")
+    assert "[qb-main] Example" in cancel_plugin.messages[-1]["text"]
     assert cancel_downloader.delete_calls == []
     assert cancel_runtime.sessions["qb-main:abc123"].status == "active"
     assert cancel_runtime.alerts["qb-main:abc123:1"]["status"] == "notified"
@@ -269,7 +273,10 @@ def test_confirm_delete_edits_original_card_when_terminal_result_has_no_buttons(
     edit = plugin.chain.calls[0]
     assert edit["message_id"] == 77
     assert edit["chat_id"] == 88
-    assert edit["title"] == "种子及全部数据已删除"
+    assert edit["title"] == "✅ 下载中心 · 删除请求已执行"
+    assert "[qb-main] Example" in edit["text"]
+    assert "已通知 qb-main 删除该种子及本地全部数据。" in edit["text"]
+    assert "delete_file" not in edit["text"]
     assert edit["buttons"] is None
     assert edit["parse_mode"] == "HTML"
 
@@ -282,7 +289,10 @@ def test_unauthorized_expired_terminal_and_repeated_callbacks_are_idempotent():
     plugin = FakePlugin(runtime, downloader)
 
     _process(actions, plugin, "delete", userid="99999")
+    assert "[qb-main]" not in plugin.messages[-1]["text"]
+    assert plugin.messages[-1]["original_message_id"] is None
     _process(actions, plugin, "delete", now=200)
+    assert "[qb-main] Example" in plugin.messages[-1]["text"]
     assert runtime.alerts["qb-main:abc123:1"]["status"] == "notified"
     assert downloader.delete_calls == []
 
@@ -311,6 +321,8 @@ def test_delete_failure_is_persisted_and_can_be_cancelled_without_second_call():
     assert alert["status"] == "confirming"
     assert alert["deletion_result"]["success"] is False
     assert alert["deletion_result"]["error"] == "offline"
+    assert "[qb-main] Example" in plugin.messages[-1]["text"]
+    assert "<blockquote expandable>offline</blockquote>" in plugin.messages[-1]["text"]
     persisted_alert = plugin.data["speed_monitor_alerts"]["items"]["qb-main:abc123:1"]
     assert persisted_alert["deletion_result"]["error"] == "offline"
 

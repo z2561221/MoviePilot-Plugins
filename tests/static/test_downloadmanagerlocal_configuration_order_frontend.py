@@ -34,7 +34,7 @@ def test_transfer_and_iyuu_follow_the_complete_filling_order():
     )
     assert_order(
         pane("Config.vue", "iyuu_basic"),
-        "form.iyuu_enabled iyuuTokenInput form.iyuu_downloaders "
+        "form.iyuu_enabled form.iyuu_notify iyuuTokenInput form.iyuu_downloaders "
         "form.iyuu_auto_downloader form.iyuu_cron "
         "form.pieces_torrent_paths 辅种补查",
     )

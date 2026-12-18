@@ -157,3 +157,55 @@ def test_busy_operation_and_unconfirmed_storage_do_not_report_success():
     with client:
         result = client.post("/sync_delete/dismiss", json=payload).json()
     assert result["success"] is False and "保存未确认" in result["message"]
+
+
+def test_admin_can_bulk_dismiss_only_currently_safe_failed_records():
+    plugin, client = fixture()
+    plugin.data[JOBS_KEY]["planned"] = {
+        **failed_job("planned"), "plan": {"cloud_files": []},
+    }
+    with client:
+        history = client.get("/sync_delete/history?pending_only=true").json()
+        assert history["dismissible_count"] == 1
+        assert list(history["dismissible_revisions"]) == ["old"]
+        response = client.post("/sync_delete/dismiss_all", json={
+            "expected_revisions": history["dismissible_revisions"],
+        }).json()
+    assert response["success"] is True
+    assert response["data"] == {"dismissed": 1, "skipped": 1}
+    store = DeleteJobStore(plugin)
+    assert store.get("old")["state"] == "dismissed"
+    assert store.get("planned")["state"] == "failed"
+    assert plugin.data["QB1-source"]["to_download_id"] == "target"
+
+
+def test_bulk_dismiss_requires_admin_and_rejects_stale_candidate_set():
+    plugin, client = fixture(admin=False)
+    payload = {"expected_revisions": {"old": review_revision(failed_job())}}
+    before = deepcopy(plugin.data)
+    with client:
+        assert client.post("/sync_delete/dismiss_all", json=payload).status_code == 403
+    assert plugin.data == before
+
+    plugin, client = fixture()
+    plugin.data[JOBS_KEY]["old"]["error"] = "已更新"
+    with client:
+        result = client.post("/sync_delete/dismiss_all", json=payload).json()
+    assert result["success"] is False and "已变化" in result["message"]
+    assert DeleteJobStore(plugin).get("old")["state"] == "failed"
+
+
+def test_bulk_dismiss_obeys_worker_operation_lock():
+    plugin, client = fixture()
+    lock = operation_lock(plugin)
+    assert lock.acquire(blocking=False)
+    try:
+        with client:
+            history = client.get("/sync_delete/history").json()
+            result = client.post("/sync_delete/dismiss_all", json={
+                "expected_revisions": history["dismissible_revisions"],
+            }).json()
+        assert result["success"] is False and "正在处理" in result["message"]
+        assert DeleteJobStore(plugin).get("old")["state"] == "failed"
+    finally:
+        lock.release()

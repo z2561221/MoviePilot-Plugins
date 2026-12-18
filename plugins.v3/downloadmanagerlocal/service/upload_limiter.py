@@ -27,7 +27,9 @@ from ..model.upload_limit import (
     migrate_upload_limit_state,
 )
 from ..model.upload_scan import UploadDownloaderContext
+from ..storage.reseed_history import safe_text
 from ..utils.config import is_upload_limit_active, normalize_upload_limit_config
+from .notification_format import Card, DeliveryError, field, retire_telegram, send_card
 from .upload_allocator import select_probe_keys
 from .upload_limit_apply import apply_torrent_limits, matches_managed_settings
 from .upload_limit_plan import (
@@ -217,10 +219,10 @@ def run_upload_limit_cycle(
             for downloader_id in selected:
                 if errors.get(downloader_id):
                     _record_downloader_failure(
-                        plugin, state, downloader_id, "; ".join(errors[downloader_id])
+                        plugin, state, downloader_id, "; ".join(errors[downloader_id]), timestamp
                     )
                 else:
-                    _clear_downloader_failure(state, downloader_id)
+                    _clear_downloader_failure(plugin, state, downloader_id)
             summary = _build_downloader_only_summary(
                 state=state,
                 selected=selected,
@@ -253,10 +255,10 @@ def run_upload_limit_cycle(
         for downloader_id in selected:
             if errors.get(downloader_id):
                 _record_downloader_failure(
-                    plugin, state, downloader_id, "; ".join(errors[downloader_id])
+                    plugin, state, downloader_id, "; ".join(errors[downloader_id]), timestamp
                 )
             else:
-                _clear_downloader_failure(state, downloader_id)
+                _clear_downloader_failure(plugin, state, downloader_id)
 
         summary = _build_summary(
             plugin=plugin,
@@ -642,36 +644,55 @@ def _record_downloader_failure(
     state: dict,
     downloader_id: str,
     error: str,
+    timestamp: float,
 ) -> None:
     """累计下载器连续失败，并在首次达到阈值时发送异常通知。"""
     failures = state.setdefault("failures", {})
     item = failures.setdefault(downloader_id, {})
+    if "retired" in item:
+        item = failures[downloader_id] = {}
+    item.setdefault("first_failed_at", item.get("updated_at", timestamp))
     item["count"] = int(item.get("count") or 0) + 1
-    item["last_error"] = str(error or "unknown error")
-    item["updated_at"] = time.time()
+    item["last_error"] = field(safe_text(error or "未知错误"), 480)
+    item["updated_at"] = timestamp
     if item["count"] < UPLOAD_LIMIT_FAILURE_NOTIFY_THRESHOLD or item.get("notified"):
         return
-    item["notified"] = True
     try:
-        from app.schemas.types import MessageType
-
-        plugin.post_message(
-            mtype=MessageType.Plugin,
-            title="下载中心上传限速异常",
-            parse_mode="plain",
-            text=(
-                f"下载器：{downloader_id}\n"
-                f"连续失败：{item['count']} 次\n"
-                f"原因：{item['last_error']}"
-            ),
-        )
-    except Exception:
-        logger.exception("发送上传限速异常通知失败")
+        _cycle_checkpoint()
+        card = Card("🚨 下载中心 · 上传限速异常", (f"{field(downloader_id)} · 连续失败 {item['count']} 次",),
+                    (item["last_error"],), notice_type='upload_limit', details_title='报错详情',
+                    fields=(('下载器', field(downloader_id), False), ('连续失败', f"{item['count']} 次", False),
+                            ('限速概览', '全局上限 ' + str((getattr(plugin, '_upload_limit_downloader_limits_kib', None) or {}).get(downloader_id, 0)) + ' KiB/s', True)),
+                    variables={"status": 'alert', "downloader": field(downloader_id), "failure_count": item['count'], "retract_status": ''})
+        item["tg_refs"] = send_card(plugin, card, return_tg_refs=True)
+        item["notified"] = True
+    except DeliveryError as delivery_error:
+        logger.warning("发送上传限速异常通知失败：%s", delivery_error)
 
 
-def _clear_downloader_failure(state: dict, downloader_id: str) -> None:
-    """下载器本轮成功后清除连续失败和已通知标记。"""
-    state.setdefault("failures", {}).pop(downloader_id, None)
+def _clear_downloader_failure(plugin, state, downloader_id):
+    """未达阈值则静默复位；已提醒过则先处理旧卡，再通知恢复。"""
+    failures = state.setdefault("failures", {})
+    item = failures.get(downloader_id) or {}
+    if item.get("notified"):
+        lines = (f"{field(downloader_id)} · 曾连续失败 {int(item.get('count') or 0)} 次",)
+        recovered = Card("✅ 下载中心 · 上传限速异常已恢复", lines)
+        outcomes = item.setdefault("retired", [])
+        for ref in item.get("tg_refs", ())[len(outcomes):]:
+            outcomes.append(retire_telegram(plugin, ref, recovered, _cycle_checkpoint))
+        result = "、".join(f"{label} {outcomes.count(label)} 条" for label in dict.fromkeys(outcomes))
+        _cycle_checkpoint()
+        try:
+            retract_status = result or '无可撤回的消息引用'
+            send_card(plugin, Card("✅ 下载中心 · 上传限速已恢复", (*lines, "原异常告警" + retract_status),
+                                   notice_type='upload_limit', fields=(('下载器', field(downloader_id), False),
+                                       ('状态', '已恢复', False), ('原告警处置', retract_status, True)),
+                                   variables={"status": 'recovered', "downloader": field(downloader_id),
+                                                  "failure_count": int(item.get('count') or 0), "retract_status": retract_status}))
+        except DeliveryError as error:
+            logger.warning("限速恢复通知投递失败：%s", error)
+            return
+    failures.pop(downloader_id, None)
 
 
 def _resolve_limited_site(

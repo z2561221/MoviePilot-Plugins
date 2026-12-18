@@ -189,7 +189,7 @@ const defaults = {
     '我堡:OurBits|OurTV', '猫站:PTerWEB|PTer|PTerMV|PTerTV', '高清杜比:QHstudIo|Dream', '朋友:FRDS',
     '猪猪:PigoWeb|PigoHD|PigoNF|PigoAD', 'Sunny:Sunny', '馒头:MTeam|MWEB',
   ].join('\n'),
-  iyuu_enabled: false, iyuu_cron: '', iyuu_onlyonce: false,
+  iyuu_enabled: false, iyuu_notify: true, iyuu_cron: '', iyuu_onlyonce: false,
   iyuu_token: '', iyuu_downloaders: [], iyuu_auto_downloader: '',
   pieces_site_keys: '',
   pieces_torrent_paths: '', reseed_max_additions: 20,
@@ -904,6 +904,7 @@ defineExpose({ handleBack, refresh: loadConfigResources })
               <p v-if="iyuuMessage" class="text-caption mb-3" :class="{ 'text-error': iyuuProblem }">{{ iyuuMessage }}</p>
               <div class="dm-switch-group">
                 <div class="dm-switch-row"><span :id="`${controlId}-iyuu`">启用 IYUU 辅种</span><VSwitch :disabled="!canManage" v-model="form.iyuu_enabled" :aria-labelledby="`${controlId}-iyuu`" color="success" density="compact" inset hide-details /></div>
+                <div class="dm-switch-row"><span :id="`${controlId}-iyuu-notify`">发送结果通知</span><VSwitch :disabled="!canManage" v-model="form.iyuu_notify" :aria-labelledby="`${controlId}-iyuu-notify`" color="success" density="compact" inset hide-details /></div>
               </div>
               <VRow class="dm-form-grid dm-form-grid--one">
                 <VCol cols="12" class="dm-form-field">

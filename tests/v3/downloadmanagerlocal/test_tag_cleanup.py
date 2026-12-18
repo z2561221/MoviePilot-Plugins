@@ -476,15 +476,15 @@ def test_transmission_cleanup_can_remove_last_task_label():
     assert transmission.definition_calls == []
 
 
-def test_frontend_preselects_only_legacy_candidates_for_confirmation():
-    """V3 配置页应默认待清理疑似旧临时标签并保留其他标签。"""
-    source = (
-        PLUGIN_DIR / "frontend" / "src" / "components" / "Config.vue"
-    ).read_text(encoding="utf-8")
-
-    assert "item.kind !== 'legacy_candidate'" in source
+def test_config_routes_to_explicit_tag_selection_for_confirmation():
+    """配置页路由到真实面板，疑似旧临时标签也必须显式勾选才进入清理集合。"""
+    components = PLUGIN_DIR / "frontend" / "src" / "components"
+    config = (components / "Config.vue").read_text(encoding="utf-8")
+    source = (components / "TagToolsPane.vue").read_text(encoding="utf-8")
+    assert "<TagToolsPane " in config and "{ key: 'tag_repair', title: '补全标签'" in config
+    assert "cleanupSelected[tagSelectionKey(group.name, item.tag)] = false" in source
+    assert "if (cleanupSelected[tagSelectionKey(group.name, item.tag)])" in source
     assert "legacy_candidate: { label: '疑似旧临时'" in source
-    assert "{ key: 'tag_repair', title: '补全标签'" in source
     assert "tag_completion_scan" in source
     assert "tag_completion_execute" in source
 

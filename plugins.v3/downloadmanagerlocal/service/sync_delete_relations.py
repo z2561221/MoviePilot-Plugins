@@ -41,6 +41,17 @@ def related_nodes(records: dict, initial: set[tuple[str, str]]) -> set[tuple[str
             continue
         edges.setdefault(left, set()).add(right)
         edges.setdefault(right, set()).add(left)
+    components = {}
+    for root in edges:
+        if root in components:
+            continue
+        frontier = [root]
+        while frontier:
+            candidate = frontier.pop()
+            if candidate in components:
+                continue
+            components[candidate] = root
+            frontier.extend(edges[candidate])
     pending, seen = list(initial), set()
     while pending:
         node = pending.pop()
@@ -53,10 +64,9 @@ def related_nodes(records: dict, initial: set[tuple[str, str]]) -> set[tuple[str
         parent_hash = records.get("iyuu_source_" + node[1])
         if isinstance(parent_hash, str) and parent_hash:
             parents = {candidate for candidate in set(edges) | initial if candidate[1] == parent_hash}
-            if len(parents) == 1:
-                pending.extend(parents)
-            elif len(parents) > 1:
+            if len({components.get(parent, parent) for parent in parents}) > 1:
                 raise DeleteRejected("辅种母种存在多个下载器归属，不能猜测")
+            pending.extend(parents)
         history = records.get("iyuu_" + node[1]) or []
         if not isinstance(history, list):
             raise DeleteRejected("辅种历史格式异常")

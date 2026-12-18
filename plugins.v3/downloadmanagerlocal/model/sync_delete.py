@@ -42,6 +42,14 @@ class DeleteRejected(ValueError):
     """无法确认删除范围或目标身份，保持原对象供用户核对。"""
 
 
+class DeleteSkipped(DeleteRejected):
+    """已确认应保留对象；运行时仍须验证没有实体副作用或任务保护。"""
+
+
+class DeleteRetryable(DeleteRejected):
+    """外部查询暂不可确认，允许在未操作实体时有限退避重试。"""
+
+
 def text(value) -> str:
     """规范化可选字符串，兼容媒体来源枚举。"""
     return str(getattr(value, "value", value) or "").strip()

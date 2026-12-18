@@ -102,6 +102,45 @@ def execute(environment, preview=False):
     return reseed.status(environment.plugin), reseed.results(environment.plugin, task["task_id"])
 
 
+@pytest.mark.parametrize(("outcome", "notify", "icon"), [
+    ("empty", True, ""), ("added", False, ""), ("added", True, "✅"),
+    ("failed", True, "⚠️"), ("exception", True, "❌"), ("stopped", True, "⏹"),
+])
+def test_settled_reseed_notification(environment, monkeypatch, outcome, notify, icon):
+    from app.sdk.services import ServiceConfigHelper
+
+    messages = []
+    plugin = environment.plugin
+    plugin._iyuu_notify, plugin._notify = notify, not notify
+    plugin.post_message = lambda **msg: messages.append(msg)
+    monkeypatch.setattr(ServiceConfigHelper, "get_notification_configs", lambda: [
+        SimpleNamespace(name="tg", enabled=True, type="telegram", switchs=["插件"])])
+
+    def work(execution):
+        if outcome == "exception":
+            raise ValueError("任务<失败>")
+        if outcome == "failed":
+            for index in range(7):
+                execution.record("failed", f"错误<{index}>", provider="pieces")
+        elif outcome != "empty":
+            execution.record("added", "新增", site={"name": "A&B"}, provider="pieces")
+            if outcome == "stopped":
+                execution.cancel.set()
+
+    monkeypatch.setattr(reseed, "_run_sources", work)
+    task, _ = execute(environment)
+    reseed.run(plugin, task["task_id"])
+    if not icon:
+        assert not messages
+        return
+    assert len(messages) == 2 and messages[0]["title"].startswith(icon)
+    assert "<blockquote expandable>" in messages[0]["text"]
+    if outcome == "failed":
+        assert "错误&lt;4&gt;" in messages[0]["text"] and "错误&lt;5&gt;" not in messages[0]["text"]
+    if outcome in {"added", "stopped"}:
+        assert "来源：Pieces" in messages[0]["text"] and "A&amp;B × 1" in messages[0]["text"]
+
+
 def test_pieces_supplements_iyuu_and_forces_verification(environment):
     """两站返回相同目标只添加一次，已有跳校验偏好不会绕过 Pieces 校验。"""
     environment.plugin._seed_skipverify = True

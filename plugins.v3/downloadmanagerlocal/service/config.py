@@ -122,6 +122,7 @@ def initialize_runtime_config(plugin, config: dict = None) -> dict:
     plugin._custom_tracker_mappings = normalized_aliases(parse_tracker_mappings(plugin._tag_tracker_mappings_str))
 
     plugin._iyuu_enabled = config.get("iyuu_enabled", defaults["iyuu_enabled"])
+    plugin._iyuu_notify = config.get("iyuu_notify", defaults["iyuu_notify"]) is not False
     plugin._iyuu_cron = config.get("iyuu_cron", defaults["iyuu_cron"])
     plugin._iyuu_onlyonce = config.get("iyuu_onlyonce", defaults["iyuu_onlyonce"])
     plugin._iyuu_token = config.get("iyuu_token", defaults["iyuu_token"])

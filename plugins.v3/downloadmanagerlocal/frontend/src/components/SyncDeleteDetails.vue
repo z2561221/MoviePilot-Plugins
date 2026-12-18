@@ -9,6 +9,7 @@ const dateText = formatHistoryTime
 <template>
   <div class="dm-sync-details dm-history-detail">
     <div v-if="job.resolution" class="dm-history-entry-meta">{{ job.resolution.actor }} · {{ dateText(job.resolution.resolved_at) }}<span v-if="job.resolution.reason && job.resolution.reason !== '用户忽略'"> · {{ job.resolution.reason }}</span></div>
+    <div v-if="job.state === 'skipped' && (job.skip_reason || job.plan?.skip_reason)" class="dm-history-entry-meta">无需处理原因：{{ job.skip_reason || job.plan?.skip_reason }}</div>
     <dl class="dm-history-facts mt-2">
       <template v-for="(path, index) in job.event?.paths || []" :key="`source:${index}`">
         <dt>事件路径</dt><dd>{{ path }}</dd>

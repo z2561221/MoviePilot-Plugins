@@ -26,6 +26,7 @@ const controlId = useId()
 const history = useHistoryPagination()
 const historyPanel = ref(null)
 const rows = computed(() => history.state.data?.items || [])
+const dismissibleCount = computed(() => history.state.data?.dismissible_count || 0)
 const enabled = computed(() => Boolean(history.state.data?.enabled))
 const loading = ref(false)
 const error = ref('')
@@ -33,6 +34,7 @@ const notice = ref('')
 const retryId = ref('')
 const pendingOnly = ref(Boolean(props.initialPendingOnly))
 const actionDialog = ref(false)
+const dismissAllDialog = ref(false)
 const actionKind = ref('')
 const actionJob = ref(null)
 const actionError = ref('')
@@ -77,7 +79,7 @@ let revision = 0
 let loadRevision = 0
 let retryRevision = 0
 let disposed = false
-const labels = { queued: '等待执行', running: '处理中', failed: '待处理', completed: '完成', skipped: '无需处理', dismissed: '已忽略', pending: '待执行', deleted: '已删除', absent: '已不存在', removed: '已移除', paused: '保留并暂停' }
+const labels = { retry_wait: '自动重试等待', queued: '等待执行', running: '处理中', failed: '待处理', completed: '完成', skipped: '无需处理', dismissed: '已忽略', pending: '待执行', deleted: '已删除', absent: '已不存在', removed: '已移除', paused: '保留并暂停' }
 const label = state => labels[state] || state
 const color = state => ['completed', 'skipped'].includes(state) ? 'success' : state === 'failed' ? 'warning' : state === 'dismissed' ? 'default' : 'info'
 const dateText = formatHistoryTime
@@ -157,6 +159,28 @@ async function confirmAction() {
   else if (current(ticket, id)) actionError.value = error.value || '重试未受理'
 }
 
+async function confirmDismissAll() {
+  const snapshot = history.state.data?.dismissible_revisions || {}
+  if (!props.canManage || !Object.keys(snapshot).length || retryId.value) return
+  const ticket = revision, id = props.pluginId
+  const request = ++retryRevision
+  const owns = () => current(ticket, id) && request === retryRevision
+  retryId.value = 'dismiss-all'
+  actionError.value = ''
+  try {
+    const result = await postPluginJsonApi(props.api, id, 'sync_delete/dismiss_all',
+      { expected_revisions: snapshot }, { feedback: 'silent' })
+    if (!owns()) return
+    notice.value = '已忽略 ' + (result?.dismissed || 0) + ' 条；' + (result?.skipped || 0) + ' 条仍需核验。'
+    dismissAllDialog.value = false
+    await load()
+  } catch (cause) {
+    if (owns() && !isApiRequestCancellation(cause)) actionError.value = cause?.message || '批量忽略失败，请刷新后重试'
+  } finally {
+    if (owns()) retryId.value = ''
+  }
+}
+
 async function ignore(job) {
   if (!props.canManage || retryId.value || !job.review?.dismiss_allowed) return
   const ticket = revision, id = props.pluginId
@@ -189,6 +213,7 @@ watch(() => [props.pluginId, props.mode, props.api], () => {
   retryId.value = ''
   pendingOnly.value = Boolean(props.initialPendingOnly)
   actionDialog.value = false
+  dismissAllDialog.value = false
   actionJob.value = null
   actionError.value = ''
   load()
@@ -200,6 +225,7 @@ watch(() => props.initialPendingOnly, value => {
 })
 function handleBack() {
   if (historyPanel.value?.handleBack?.() === true) return true
+  if (dismissAllDialog.value && !retryId.value) { dismissAllDialog.value = false; return true }
   if (actionDialog.value && !retryId.value) { actionDialog.value = false; return true }
   return false
 }
@@ -213,6 +239,7 @@ defineExpose({ refresh: load, refreshing: computed(() => loading.value || histor
     <template v-if="mode === 'history'" #tools>
       <span v-if="history.state.data" class="dm-history-enabled">{{ enabled ? '同步删除已启用' : '同步删除未启用' }}</span>
       <VSwitch v-model="pendingOnly" label="仅待处理" density="compact" hide-details inset @update:model-value="filterHistory" />
+      <VBtn v-if="canManage && dismissibleCount" size="small" variant="text" :disabled="Boolean(retryId) || history.state.loading" title="仅关闭符合安全条件的失败提醒" @click="actionError = ''; dismissAllDialog = true">一键忽略可忽略项（{{ dismissibleCount }}）</VBtn>
       <VBtn v-if="showRefresh" size="small" variant="text" icon="mdi-refresh" title="刷新同步删除记录" :loading="history.state.loading" aria-label="刷新同步删除记录" @click="load" />
     </template>
     <template v-if="mode === 'history'" #summary>
@@ -278,10 +305,10 @@ defineExpose({ refresh: load, refreshing: computed(() => loading.value || histor
       <div v-if="history.state.data && !rows.length" class="dm-history-empty">{{ pendingOnly ? '暂无待处理记录，可关闭筛选查看全部记录。' : '暂无同步删除记录' }}</div>
       <HistoryRow v-for="job in rows" :key="props.pluginId + ':' + job.id" :data-sync-record="job.id"
         :time="dateText(job.updated_at)" :name="job.event?.name || job.event?.paths?.[0] || '媒体删除'"
-        :subtitle="job.error || job.plan?.skip_reason || job.event?.paths?.[0] || ''"
+        :subtitle="job.error || job.skip_reason || job.plan?.skip_reason || job.event?.paths?.[0] || ''"
         :status="label(job.state)" :color="color(job.state)">
         <div v-if="job.error" :class="job.state === 'dismissed' ? 'text-medium-emphasis' : 'text-warning'">{{ job.state === 'dismissed' ? '原失败原因：' : '' }}{{ job.error }}</div>
-        <div v-if="job.state === 'skipped'" class="text-medium-emphasis">{{ job.plan?.skip_reason }}</div>
+        <div v-if="job.state === 'skipped'" class="text-medium-emphasis">{{ job.skip_reason || job.plan?.skip_reason }}</div>
         <SyncDeleteDetails :data-sync-detail="job.id" :job="job" />
         <div v-if="job.state === 'failed'" class="mt-3">
           <div v-if="job.review?.retry_reason" class="text-caption text-medium-emphasis">无法重试：{{ job.review.retry_reason }}</div>
@@ -309,6 +336,21 @@ defineExpose({ refresh: load, refreshing: computed(() => loading.value || histor
         </VCard>
       </VDialog>
     </template>
+      <VDialog v-model="dismissAllDialog" max-width="520" scrollable :persistent="Boolean(retryId)">
+        <VCard class="dm-ui">
+          <VCardTitle class="dm-dialog-title">忽略可忽略项<VSpacer /><VBtn icon="mdi-close" variant="text" size="small" aria-label="关闭" :disabled="Boolean(retryId)" @click="dismissAllDialog = false" /></VCardTitle>
+          <VDivider />
+          <VCardText class="dm-dialog-body">
+            <div>将忽略当前 {{ dismissibleCount }} 条符合安全条件的记录。</div>
+            <div class="mt-3">仅关闭提醒与待处理标记，不删除任何文件或种子；已有执行计划或保护标记的记录会保留。</div>
+            <VAlert v-if="actionError" type="warning" variant="tonal" density="compact" class="mt-3">{{ actionError }}</VAlert>
+          </VCardText>
+          <VDivider />
+          <VCardActions class="dm-dialog-actions"><VSpacer /><VBtn variant="text" :disabled="Boolean(retryId)" @click="dismissAllDialog = false">取消</VBtn>
+            <VBtn variant="tonal" :loading="retryId === 'dismiss-all'" :disabled="!canManage || !dismissibleCount || Boolean(retryId)" @click="confirmDismissAll">确认忽略 {{ dismissibleCount }} 条</VBtn>
+          </VCardActions>
+        </VCard>
+      </VDialog>
   </component>
 </template>
 

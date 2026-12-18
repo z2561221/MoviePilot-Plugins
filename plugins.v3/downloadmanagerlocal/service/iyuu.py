@@ -6,7 +6,6 @@ import threading
 from typing import Dict, Optional
 
 from app.schemas import ServiceInfo
-from app.schemas.types import MessageType
 from app.sdk.config import settings
 from app.sdk.logging import logger
 from bencode import bdecode
@@ -59,6 +58,7 @@ from .iyuu_cache import cache_times, expire_failures, remember_failure
 from .iyuu_postprocess import finish_target
 from .pieces import count_result as count_pieces_result
 from .pieces import torrent_info_hash, torrent_metadata
+from .reseed_notification import notify_reseed_result
 from .site_tag import create_temporary_tag, forget_temporary_tag, release_temporary_tag
 from .transfer import _transfer_stopped as _base_stopped
 
@@ -175,11 +175,15 @@ def _run_iyuu_batch(plugin):
     if _transfer_stopped(plugin, generation):
         return
     _reset_iyuu_run_counters(plugin)
+    status, details = "completed", ()
     try:
         _prepare_iyuu_caches(plugin, generation)
         _resume_iyuu_postprocess(plugin, generation)
-        return _iyuu_auto_seed(plugin, generation)
+        reason = _iyuu_auto_seed(plugin, generation)
+        if reason:
+            status, details = "failed", (reason,)
     except Exception as e:
+        status, details = "failed", (f"任务执行失败（{type(e).__name__}）",)
         logger.error(f"IYUU辅种任务执行失败: {e}", exc_info=True)
         try:
             if not _transfer_stopped(plugin, generation):
@@ -188,6 +192,9 @@ def _run_iyuu_batch(plugin):
             logger.error(f"IYUU辅种：异常后保存缓存失败: {save_err}", exc_info=True)
     finally:
         _flush_iyuu_stats(plugin)
+        notify_reseed_result(plugin, status="cancelled" if _transfer_stopped(plugin, generation) else status,
+                             added=plugin._iyuu_success, failed=plugin._iyuu_fail,
+                             skipped=plugin._iyuu_exist + plugin._iyuu_cached, source="IYUU", details=details)
 
 
 def _prepare_iyuu_caches(plugin, generation):
@@ -305,19 +312,8 @@ def _iyuu_auto_seed(plugin, generation):
     if _transfer_stopped(plugin, generation):
         return
     _save_batch_caches(plugin, generation)
-    if plugin._notify and (plugin._iyuu_success or plugin._iyuu_fail):
-        plugin.post_message(
-            mtype=MessageType.SiteMessage,
-            title="【IYUU自动辅种任务完成】",
-            parse_mode="plain",
-            text=f"服务器返回可辅种总数：{plugin._iyuu_total}\n"
-                 f"实际可辅种数：{plugin._iyuu_realtotal}\n"
-                 f"已存在：{plugin._iyuu_exist}\n"
-                 f"成功：{plugin._iyuu_success}\n"
-                 f"失败：{plugin._iyuu_fail}\n"
-                 f"缓存跳过：{plugin._iyuu_cached}"
-        )
     logger.info("IYUU 辅种任务执行完成")
+    return stop_reason
 
 
 @coordinated

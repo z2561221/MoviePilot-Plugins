@@ -34,7 +34,11 @@ from ..utils.torrent_adapter import (
 )
 from .speed_baseline import record_health_sample, reset_downloader_baseline
 from .speed_decision import evaluate_speed_anomaly, resolve_reference_speed
-from .speed_notification import dispatch_pending_speed_alerts
+from .speed_notification import (
+    dispatch_pending_speed_alerts,
+    queue_speed_terminal,
+    settle_speed_alert,
+)
 
 SUPPORTED_DOWNLOADER_TYPES = {"qbittorrent", "transmission"}
 
@@ -55,6 +59,7 @@ class SpeedMonitorRuntime:
         self._lock = threading.RLock()
         self.downloader_locks: dict[str, threading.RLock] = {}
         self.session_locks: WeakValueDictionary = WeakValueDictionary()
+        self.notification_io: dict[int, int] = {}
         self.sessions = dict(sessions or {})
         self.baselines = dict(baselines or {})
         self.alerts = dict(alerts or {})
@@ -144,7 +149,8 @@ def _trim_runtime(runtime: SpeedMonitorRuntime, now: float) -> None:
         now=now,
         active_statuses=("pending", "notified", "confirming"),
         timestamp_field="handled_at",
-    )
+    ) | {key: alert for key, alert in runtime.alerts.items() if isinstance(alert, dict) and
+         (alert.get("terminal_delivery", {}).get("sent") or id(alert) in runtime.notification_io)}
     for downloader_id, baseline in list(runtime.baselines.items()):
         if not isinstance(baseline, dict):
             continue
@@ -154,14 +160,31 @@ def _trim_runtime(runtime: SpeedMonitorRuntime, now: float) -> None:
 
 def persist_speed_monitor_runtime(plugin: Any, runtime: SpeedMonitorRuntime, now: float) -> None:
     """清理并保存速度监控会话、基准和告警状态。"""
-    _trim_runtime(runtime, now)
-    save_speed_monitor_items(
-        plugin,
-        SPEED_MONITOR_SESSIONS_KEY,
-        {key: session.to_dict() for key, session in runtime.sessions.items()},
-    )
-    save_speed_monitor_items(plugin, SPEED_MONITOR_BASELINES_KEY, runtime.baselines)
-    save_speed_monitor_items(plugin, SPEED_MONITOR_ALERTS_KEY, runtime.alerts)
+    with runtime._lock:
+        _trim_runtime(runtime, now)
+        save_speed_monitor_items(
+            plugin,
+            SPEED_MONITOR_SESSIONS_KEY,
+            {key: session.to_dict() for key, session in runtime.sessions.items()},
+        )
+        save_speed_monitor_items(plugin, SPEED_MONITOR_BASELINES_KEY, runtime.baselines)
+        save_speed_monitor_items(plugin, SPEED_MONITOR_ALERTS_KEY, runtime.alerts)
+
+
+def _deliver_speed_notifications(plugin, runtime, generation, observed_at):
+    """扫描锁释放后处理通知；先持久化终态，再尝试撤回和投递。"""
+    dispatch_pending_speed_alerts(plugin, runtime, observed_at)
+    if _monitor_stopped(plugin, runtime, generation):
+        return
+    persist_speed_monitor_runtime(plugin, runtime, observed_at)
+    changed = False
+    for alert in list(runtime.alerts.values()):
+        if _monitor_stopped(plugin, runtime, generation):
+            return
+        if isinstance(alert, dict) and alert.get("terminal_delivery"):
+            changed |= settle_speed_alert(plugin, runtime, alert, generation)
+    if changed and not _monitor_stopped(plugin, runtime, generation):
+        persist_speed_monitor_runtime(plugin, runtime, observed_at)
 
 
 def stop_speed_monitor_runtime(plugin: Any) -> None:
@@ -231,6 +254,7 @@ def _close_anomaly_cycle(
     if isinstance(alert, dict) and alert.get("status") in {
         "pending", "notified", "confirming"
     }:
+        queue_speed_terminal(runtime, alert, session, status)
         alert["status"] = str(status or "recovered")
         alert["handled_at"] = observed_at
         alert["updated_at"] = observed_at
@@ -605,7 +629,8 @@ def scan_speed_monitor(plugin: Any, now: float | None = None) -> dict:
                 )
                 if key:
                     seen_keys.add(key)
-                    _evaluate_session(plugin, runtime, key, snapshot, observed_at)
+                    with runtime.session_lock(key):
+                        _evaluate_session(plugin, runtime, key, snapshot, observed_at)
                 if created:
                     summary["created_sessions"] += 1
             for key, session in list(runtime.sessions.items()):
@@ -617,9 +642,7 @@ def scan_speed_monitor(plugin: Any, now: float | None = None) -> dict:
                     _finish_session(runtime, key, "missing", observed_at)
     if _monitor_stopped(plugin, runtime, generation):
         return {**summary, "service_status": "stopped"}
-    dispatch_pending_speed_alerts(plugin, runtime, observed_at)
-    if not _monitor_stopped(plugin, runtime, generation):
-        persist_speed_monitor_runtime(plugin, runtime, observed_at)
+    _deliver_speed_notifications(plugin, runtime, generation, observed_at)
     summary["active_sessions"] = sum(
         session.status == SESSION_ACTIVE
         for session in runtime.sessions.values()
@@ -769,14 +792,13 @@ def handle_download_added_event(
                 bool(previous_result and not previous_result.success),
                 binding_of(service),
             )
-            _evaluate_session(plugin, runtime, key, snapshot, observed_at)
+            with runtime.session_lock(key):
+                _evaluate_session(plugin, runtime, key, snapshot, observed_at)
 
     if _monitor_stopped(plugin, runtime, generation):
         return {"handled": False, "reason": "monitor stopped", "created_sessions": 0,
                 "active_sessions": 0, "errors": {}}
-    dispatch_pending_speed_alerts(plugin, runtime, observed_at)
-    if not _monitor_stopped(plugin, runtime, generation):
-        persist_speed_monitor_runtime(plugin, runtime, observed_at)
+    _deliver_speed_notifications(plugin, runtime, generation, observed_at)
     return {
         "handled": snapshot is not None,
         "found": snapshot is not None,

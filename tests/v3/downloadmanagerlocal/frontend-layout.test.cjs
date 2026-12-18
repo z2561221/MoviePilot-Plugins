@@ -691,6 +691,45 @@ test('upload usage reads real rates and positive global limits, clamps the bar a
   } finally { view.close() }
 })
 
+test('overview attention keeps one full-width column and a trailing action track for one to three items', async () => {
+  const source = readFileSync(resolve(frontend, 'src/components/ui-standard-2.css'), 'utf8')
+  const compiled = compiler.compileStyle({ source, filename: 'ui-standard-2.css', id: 'attention-tracks' })
+  assert.deepEqual(compiled.errors, [])
+  const lists = [], items = []
+  compiled.rawResult.root.walkRules(rule => {
+    if (rule.selector === '.dm-page .dm-attention-list') lists.push(rule)
+    if (rule.selector === '.dm-page .dm-attention-item') items.push(rule)
+  })
+  const value = (rule, property) => rule.nodes.find(node => node.prop === property)?.value
+  assert.equal(lists.length, 1)
+  assert.equal(value(lists[0], 'display'), 'grid')
+  assert.equal(value(lists[0], 'grid-template-columns'), 'minmax(0, 1fr)')
+  assert.equal(items.length, 1)
+  assert.equal(value(items[0], 'display'), 'grid')
+  assert.equal(value(items[0], 'grid-template-columns'), '20px minmax(0, 1fr) auto')
+  assert.equal(value(items[0], 'min-width'), '0')
+  assert.equal(value(items[0], 'align-items'), 'center')
+  for (const count of [1, 2, 3]) {
+    const modules = [{ key: 'sync_delete', title: '同步删除', pending: 1 },
+      { key: 'auto_delete', title: '自动删除', pending: 1 }].slice(0, Math.min(count, 2))
+    const view = fixture('Page', {}, { overview: { modules, archive: count === 3 ? { active_failed: 1 } : {} } })
+    try {
+      await settle()
+      const rows = view.all(node => hasClass(node, 'dm-attention-item'))
+      assert.equal(rows.length, count)
+      for (const row of rows) {
+        const actions = view.all(node => node.type === 'VBtn', row)
+        assert.equal(actions.length, 1)
+        assert.equal(view.text(actions[0]), '查看')
+        assert.equal(actions[0].props.variant, 'text')
+        assert.equal(actions[0].props.size, 'small')
+      }
+      assert.deepEqual(view.writes, [])
+      assert.deepEqual(view.errors, [])
+    } finally { view.close() }
+  }
+})
+
 test('refreshed surfaces preserve responsive grids, transparent layers and standard button sizes', () => {
   const parseStyle = (source, filename) => {
     const result = compiler.compileStyle({ source, filename, id: 'refresh-test' })
@@ -2125,7 +2164,7 @@ test('v33 grouped switches have unique associated titles, right-edge rows and pr
         switches.forEach(control => ids.add(control.props['aria-labelledby']))
       }
     }
-    assert.equal(ids.size, 30) // Speed monitoring now has its own notification switch.
+    assert.equal(ids.size, 31)
     assert.deepEqual(view.writes, [])
     assert.deepEqual(view.errors, [])
     assert.deepEqual(view.warnings, [])
@@ -2606,6 +2645,31 @@ async function openIYUU(view) {
 }
 const iyuuConfig = () => ({ enabled: true, iyuu_enabled: true, iyuu_token: 'mock-token', iyuu_onlyonce: false })
 
+test('IYUU result notifications default on, stay independent and save an explicit false', async () => {
+  for (const stored of [{ notify: false }, { notify: true, iyuu_notify: false }]) {
+    const view = fixture('Config', { initialConfig: { ...iyuuConfig(), ...stored } })
+    try {
+      await openIYUU(view)
+      const rows = view.all(node => node.props.class === 'dm-switch-row' && /^(启用 IYUU 辅种|发送结果通知)$/.test(view.text(node)))
+      assert.deepEqual(rows.map(row => view.text(row)), ['启用 IYUU 辅种', '发送结果通知'])
+      assert.equal(rows[0].parent, rows[1].parent)
+      const toggle = rows[1].children.find(node => node.type === 'VSwitch')
+      assert.equal(toggle.props.modelValue, stored.iyuu_notify ?? true)
+      toggle.props['onUpdate:modelValue'](false)
+      await settle()
+      await view.all(node => node.type === 'VBtn' && view.text(node) === '保存配置')[0].props.onClick()
+      await settle()
+      if (stored.iyuu_notify === false) {
+        assert.deepEqual(view.writes, [])
+        assert.equal(toggle.props.modelValue, false)
+      } else {
+        assert.equal(view.writes.at(-1).body.iyuu_notify, false)
+        assert.equal(view.writes.at(-1).body.notify, stored.notify)
+      }
+    } finally { view.close() }
+  }
+})
+
 test('IYUU run-once submits saved configuration once and ordinary save does not replay it', async () => {
   let release
   const pending = new Promise(resolve => { release = resolve })
@@ -2894,7 +2958,7 @@ test('UI 2.0 fields follow business order and singleton fields span full rows', 
     fullRow('源种子文件路径')
     assert.equal(view.all(node => hasClass(node, 'dm-switch-group') && view.visible(node)).length, 3)
     await navigate('IYUU 辅种')
-    assert.deepEqual(fields(), ['启用 IYUU 辅种', 'IYUU Token', '辅种下载器', '主辅分离下载器', '执行周期', 'Transmission 种子目录'])
+    assert.deepEqual(fields(), ['启用 IYUU 辅种', '发送结果通知', 'IYUU Token', '辅种下载器', '主辅分离下载器', '执行周期', 'Transmission 种子目录'])
     await navigate('IYUU 辅种', '条件筛选')
     assert.deepEqual(fields(), ['IYUU 匹配站点', '排除标签', '最小体积', '排除目录'])
     await navigate('IYUU 辅种', '高级选项')

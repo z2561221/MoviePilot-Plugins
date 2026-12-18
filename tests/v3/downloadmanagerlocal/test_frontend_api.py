@@ -19,13 +19,18 @@ def test_v33_frontend_shell_units_and_help_contract() -> None:
         assert 'class="dm-progress-slot"' in source
     assert "currentSubs.value.length > 1" in config
     assert '<VDivider v-if="showSubtabs"' in config
-    for label, suffix in [("新种宽限", "分钟"), ("总上限", "KiB/s"),
-                          ("时长倍数", "倍"), ("检查间隔", "秒")]:
-        assert f'label="{label}" suffix="{suffix}"' in config
+    def pane(name):
+        assert f"<{name} " in config
+        return (API_MODULE.parent / f"{name}.vue").read_text(encoding="utf-8")
+
+    upload = pane("UploadLimitPane")
+    for source, label, suffix in [(upload, "新种宽限", "分钟"), (upload, "总上限", "KiB/s"),
+                                  (pane("SpeedMonitorPane"), "时长倍数", "倍"), (config, "检查间隔", "秒")]:
+        assert f'label="{label}" suffix="{suffix}"' in source
     assert "grid-template-columns: minmax(0, 1fr) auto" in form
     assert "border-inline-start: 3px" not in form
-    for help_name in ["辅种补查格式", "命名变量", "标签映射语法"]:
-        assert f'aria-label="{help_name}"' in config
+    for source, help_name in [(config, "辅种补查格式"), (config, "命名变量"), (pane("TagToolsPane"), "标签映射语法")]:
+        assert f'aria-label="{help_name}"' in source
     assert 'aria-label="周期语法"' not in config
 
 
@@ -221,40 +226,63 @@ def test_page_actions_do_not_write_back_after_instance_change_or_cancellation() 
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def _run_upload_pane(script):
+    """通过配置页实际装载的面板与请求归属组合函数验证异步写入边界。"""
+    bootstrap = r'''
+      import assert from 'node:assert/strict';
+      import {readFileSync} from 'node:fs';
+      import {createRequire} from 'node:module';
+      import {resolve} from 'node:path';
+      const root = resolve('plugins.v3/downloadmanagerlocal/frontend');
+      const vue = createRequire(resolve(root, 'package.json'))('vue');
+      const read = name => readFileSync(resolve(root, 'src/components', name), 'utf8');
+      assert.match(read('Config.vue'), /<UploadLimitPane[^>]*:draft-revision="paneRevision"/s);
+      const stripImports = text => text.replace(/^import .*$/gm, '');
+      const source = stripImports(read('UploadLimitPane.vue').match(/<script setup>([\s\S]*?)<\/script>/)[1]);
+      const scopeSource = stripImports(read('useConfigPane.js')).replace('export function', 'function');
+      const tick = () => new Promise(resolve => setImmediate(resolve));
+      globalThis.document = {visibilityState:'hidden',removeEventListener(){}};
+      function mountUpload(id, form) {
+        const props = vue.reactive({form,pluginId:id,api:{},draftRevision:0,canManage:true,
+          activeMain:'upload',activeSub:'upload_basic',downloaderItems:[],overview:{},refreshOverview:async()=>{}});
+        const scope = vue.effectScope(), pending = [], cleanups = [];
+        const request = (api,id,path,body) => new Promise((resolve,reject)=>pending.push({id,path,body,resolve,reject}));
+        const useConfigPane = new Function('onScopeDispose','getPluginApi','postPluginJsonApi',scopeSource+';return useConfigPane')(
+          vue.onScopeDispose, request, request);
+        const bindings = {ref:vue.ref,computed:vue.computed,watch:vue.watch,toRefs:vue.toRefs,useConfigPane,
+          useId:()=>id,defineProps:()=>props,defineEmits:()=>()=>{},defineExpose:()=>{},
+          onMounted:()=>{},onBeforeUnmount:fn=>cleanups.push(fn),isApiRequestCancellation:requestCancelled,postPluginJsonApi:request};
+        const state = scope.run(()=>new Function(...Object.keys(bindings),source+
+          ';return {queueUploadSiteRulesSave,reallocateUploadLimits,scanUploadSites,clearUploadSiteRules,uploadClearDialog,uploadMessage,uploadMessageStatus}')(...Object.values(bindings)));
+        return {props,state,pending,close(){cleanups.forEach(fn=>fn());scope.stop()}};
+      }
+    '''
+    return _run_node(bootstrap + script)
+
+
 def test_config_waiting_actions_never_write_to_a_new_instance() -> None:
     """切换实例或替换配置后，等待策略保存的扫描和分配不能在新实例发起。"""
     script = r'''
-      import assert from 'node:assert/strict';
-      import {readFileSync} from 'node:fs';
-      const source=readFileSync('plugins.v3/downloadmanagerlocal/frontend/src/components/Config.vue','utf8')
-        .match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm,'');
       for (const action of ['reallocateUploadLimits','scanUploadSites','clearUploadSiteRules']) {
-        const watchers=[],pending=[],cleanups=[];
-        const props={pluginId:'A',api:{},initialConfig:{upload_limit_downloaders:['QB'],upload_limit_site_rules:{keep:{limit_kib:1}}}};
-        const request=(api,id,path,payload)=>path==='permissions' ? Promise.resolve({can_manage:true}) : new Promise((resolve,reject)=>pending.push({id,path,payload,resolve,reject}));
-        const build=new Function('reactive','ref','computed','watch','onMounted','onBeforeUnmount','defineProps','defineEmits','getPluginApi','postPluginJsonApi','isApiRequestCancellation',
-          source+'\nreturn {form,queueUploadSiteRulesSave,reallocateUploadLimits,scanUploadSites,clearUploadSiteRules,uploadMessage};');
-        globalThis.document={removeEventListener(){},visibilityState:'hidden'};
-        const state=build(value=>value,value=>({value}),get=>({get value(){return get()}}),
-          (source,cb,options)=>{watchers.push({source,cb});if(options?.immediate)cb(source())},()=>{},fn=>cleanups.push(fn),()=>props,()=>()=>{},request,request,
-          error=>error?.code==='ERR_CANCELED');
+        const {props,state,pending,close}=mountUpload('A',{upload_limit_downloaders:['QB'],upload_limit_site_rules:{keep:{limit_kib:1}}});
         const saved=state.queueUploadSiteRulesSave({site:{limit_kib:2}});
-        await Promise.resolve();await Promise.resolve();
+        await tick();
+        state.uploadClearDialog.value=true;
         const work=state[action]();
-        props.pluginId='B';watchers.find(item => String(item.source).includes('[props.pluginId, props.api]')).cb();
+        props.pluginId='B';
         const replacement={upload_limit_downloaders:['TR'],upload_limit_site_rules:{new:{limit_kib:9}}};
-        props.initialConfig=replacement;watchers.find(item => String(item.source).includes('props.initialConfig')).cb(replacement);
+        props.form=replacement;props.draftRevision++;
         pending[0].resolve({code:0,rules:{site:{limit_kib:2}}});
         await saved;await new Promise(resolve=>setImmediate(resolve));
         for(const pendingRequest of pending.slice(1))pendingRequest.resolve({code:0,rules:{}});
         await work;
         assert.equal(pending.length,1,action+' must not send a late write');
-        assert.equal(state.form.upload_limit_site_rules.new.limit_kib,9,action+' must preserve new draft');
+        assert.equal(props.form.upload_limit_site_rules.new.limit_kib,9,action+' must preserve new draft');
         assert.equal(state.uploadMessage.value,'');
-        cleanups.forEach(fn=>fn());
+        close();
       }
     '''
-    result = _run_node(script)
+    result = _run_upload_pane(script)
     assert result.returncode == 0, result.stdout + result.stderr
 
 
@@ -287,45 +315,30 @@ def test_frontend_api_forwards_silent_feedback_without_double_unwrap() -> None:
 def test_config_save_respects_draft_instance_and_unmount() -> None:
     """执行实际组件，旧成功、旧错误、排队请求不能影响新草稿或实例。"""
     script = r'''
-      import assert from 'node:assert/strict';
-      import { readFileSync } from 'node:fs';
-      const source = readFileSync('plugins.v3/downloadmanagerlocal/frontend/src/components/Config.vue', 'utf8')
-        .match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '');
-      const props = {pluginId: 'first-instance', api: {}, initialConfig: {upload_limit_site_rules: {Site: {limit_kib: 100}}}};
-      const watchers = [], cleanups = [], pending = [];
-      const build = new Function('ref', 'reactive', 'computed', 'watch', 'onMounted', 'onBeforeUnmount',
-        'defineProps', 'defineEmits', 'getPluginApi', 'postPluginJsonApi',
-        source + '\nreturn {form,queueUploadSiteRulesSave,uploadMessage,uploadMessageStatus};');
-      globalThis.document = { removeEventListener() {} };
-      const state = build(value => ({value}), value => value, fn => ({get value(){return fn()}}),
-        (get, cb, options) => {watchers.push({get,cb});if(options?.immediate)cb(get());},
-        () => {}, fn => cleanups.push(fn), () => props, () => () => {}, () => {},
-        (api,id,path,body) => new Promise((resolve,reject) => pending.push({id,body,resolve,reject})));
-      const tick = () => new Promise(resolve => setImmediate(resolve));
       const rules = limit => ({Site:{limit_kib:limit}});
+      const {props,state,pending,close} = mountUpload('first-instance',{upload_limit_site_rules:rules(100)});
       const first = state.queueUploadSiteRulesSave(rules(100));
       await tick();
       const queued = state.queueUploadSiteRulesSave(rules(200));
-      props.initialConfig = {upload_limit_site_rules: rules(500)};
-      watchers.find(item => String(item.get).includes('props.initialConfig')).cb(props.initialConfig);
+      props.form = {upload_limit_site_rules: rules(500)};props.draftRevision++;
       pending[0].resolve({code:0,rules:rules(100)});
       await Promise.all([first,queued]);
-      assert.equal(state.form.upload_limit_site_rules.Site.limit_kib, 500);
+      assert.equal(props.form.upload_limit_site_rules.Site.limit_kib, 500);
       assert.equal(pending.length, 1);
       const current = state.queueUploadSiteRulesSave(rules(600));
       await tick();pending[1].resolve({code:0,rules:rules(600)});await current;
-      assert.equal(state.form.upload_limit_site_rules.Site.limit_kib, 600);
+      assert.equal(props.form.upload_limit_site_rules.Site.limit_kib, 600);
       const oldInstance = state.queueUploadSiteRulesSave(rules(700));await tick();
       const staleQueued = state.queueUploadSiteRulesSave(rules(800));
-      props.pluginId = 'second-instance';watchers.find(item => String(item.get).includes('[props.pluginId, props.api]')).cb(props.pluginId);
+      props.pluginId = 'second-instance';
       pending[2].reject(new Error('old instance failed'));
       await Promise.all([oldInstance,staleQueued]);
       assert.equal(pending.length, 3);
       assert.equal(state.uploadMessageStatus.value, 'success');
       const disposed = state.queueUploadSiteRulesSave(rules(900));await tick();
-      for(const cleanup of cleanups)cleanup();
+      close();
       pending[3].resolve({code:0,rules:rules(900)});await disposed;
-      assert.equal(state.form.upload_limit_site_rules.Site.limit_kib, 600);
+      assert.equal(props.form.upload_limit_site_rules.Site.limit_kib, 600);
     '''
-    result = _run_node(script)
+    result = _run_upload_pane(script)
     assert result.returncode == 0, result.stdout + result.stderr

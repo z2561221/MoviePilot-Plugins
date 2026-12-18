@@ -5,7 +5,6 @@ import os
 from app.sdk.logging import logger
 
 from ..model.state import IYUU_PENDING_KEY, TRANSFER_SCHEDULE_KEY
-from ..model.sync_delete import TERMINAL_STATES
 from ..storage.sync_delete_jobs import DeleteJobStore
 from ..utils.config import is_upload_limit_active
 from ..utils.official_tag import official_label
@@ -143,8 +142,9 @@ def build_module_overview(plugin, diagnostics, cards, speed, upload):
     except (ValueError, RuntimeError, TypeError, OSError, KeyError, AttributeError) as error:
         logger.error("总览无法读取同步删除摘要（" + type(error).__name__ + "）")
         summaries, sync_error = {}, "同步删除记录读取失败（" + type(error).__name__ + "）"
-    sync_queued = sum(row.get("state") in {"queued", "running"} for row in summaries.values())
-    sync_pending = sum(row.get("state") not in TERMINAL_STATES | {"queued", "running"} for row in summaries.values())
+    sync_queued = sum(row.get("state") in {"queued", "running", "retry_wait"} for row in summaries.values())
+    sync_pending = sum(row.get("state") == "failed" and row.get("needs_review", True)
+                       for row in summaries.values())
     sync_enabled = bool(getattr(plugin, "_sync_delete_enabled", False))
     sync_ready = bool(getattr(plugin, "_sync_delete_source_paths", "")
                       or getattr(plugin, "_sync_delete_local_paths", "") or getattr(plugin, "_sync_delete_cloud_paths", ""))

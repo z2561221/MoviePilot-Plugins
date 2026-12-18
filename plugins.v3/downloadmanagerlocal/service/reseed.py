@@ -29,6 +29,8 @@ from ..storage import reseed_history
 from ..utils.config import is_iyuu_active
 from ..utils.torrent_adapter import normalize_torrent
 from . import iyuu, pieces
+from .notification_format import field
+from .reseed_notification import notify_reseed_result
 from .reseed_results import page_results, project_row
 from .reseed_state import task_lock as _lock
 
@@ -107,7 +109,9 @@ def start(plugin, request_id="", preview=False, *,
         if not accepted:
             task.update(status="failed", message="后台调度器未接受任务", phase="提交失败")
             plugin.save_data(TASK_KEY, task)
-        return task
+    if not accepted:
+        _notify_task(plugin, task)
+    return task
 
 
 def status(plugin):
@@ -202,6 +206,9 @@ class ReseedRun:
         self.buffer = []
         self.page = 0
         self.counts = {}
+        self.failure_reasons = {}
+        self.added_sites = {}
+        self.providers = set()
         self.seen = set()
         self.existing_targets = {}
         self.iyuu_site_directory = None
@@ -232,9 +239,18 @@ class ReseedRun:
                stage="", reason_code="", provider="iyuu"):
         """缓冲脱敏结果，完整页落盘并更新进度。"""
         self.task[state] = self.task.get(state, 0) + 1
-        self.buffer.append({"state": state, "message": reseed_history.safe_text(message),
+        message = reseed_history.safe_text(message)
+        site_name = reseed_history.safe_text((site or {}).get("name", ""))
+        self.providers.add(provider)
+        if state == "failed":
+            reason = field(message, 160) or "原因未知"
+            if reason in self.failure_reasons or len(self.failure_reasons) < 5:
+                self.failure_reasons[reason] = self.failure_reasons.get(reason, 0) + 1
+        if state == "added" and site_name:
+            self.added_sites[site_name] = self.added_sites.get(site_name, 0) + 1
+        self.buffer.append({"state": state, "message": message,
                             "source_hash": (source or {}).get("hash", ""),
-                            "site": reseed_history.safe_text((site or {}).get("name", "")), "target_hash": target_hash,
+                            "site": site_name, "target_hash": target_hash,
                             "downloader": reseed_history.safe_text(downloader), "source_name": reseed_history.safe_text((source or {}).get("source_name", "")),
                             "source_downloader": reseed_history.safe_text((source or {}).get("source_downloader", "")),
                             "recorded_at": time.time(), "stage": stage or self.task.get("phase", ""),
@@ -281,6 +297,21 @@ class ReseedRun:
         self.plugin.save_data(LIMITS_KEY, limits)
 
 
+def _notify_task(plugin, task, execution=None):
+    """从本轮跨页计数构造摘要，不为通知回读全部历史结果。"""
+    details = ()
+    source = "IYUU / Pieces" if task.get("mode") == "auto" else "IYUU"
+    if execution is not None:
+        source = " / ".join(name for key, name in (("iyuu", "IYUU"), ("pieces", "Pieces"))
+                            if key in execution.providers) or source
+        groups = execution.failure_reasons or execution.added_sites
+        details = tuple(f"{field(reason, 160)} × {count}" for reason, count in list(groups.items())[:5])
+    if not details and task["status"] == "failed":
+        details = (reseed_history.safe_text(task.get("message", "")),)
+    notify_reseed_result(plugin, status=task["status"], added=task["added"], failed=task["failed"],
+                         skipped=task["skipped"], source=source, details=details, scanned=task.get('scanned'))
+
+
 def run(plugin, task_id):
     """由宿主后台调度执行整轮任务，页面请求只负责登记。"""
     execution = None
@@ -323,6 +354,9 @@ def run(plugin, task_id):
                     current = _load(plugin, TASK_KEY)
                     if current.get("task_id") == task_id and current.get("status") != "interrupted":
                         plugin.save_data(TASK_KEY, task)
+            current = _load(plugin, TASK_KEY)
+            if current.get("task_id") == task_id and current.get("status") == task["status"]:
+                _notify_task(plugin, task, execution)
         finally:
             with _lock(plugin):
                 if getattr(plugin, "_reseed_worker", None) is worker:

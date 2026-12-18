@@ -39,6 +39,7 @@ from .service.speed_monitor import scan_speed_monitor as _scan_speed_monitor_imp
 from .service.upload_limiter import run_upload_limit_cycle as _run_upload_limit_cycle_impl
 from .service.auto_delete import runtime_of as _auto_delete_runtime_of
 from .service.tag_completion import run_tag_completion_task as _run_tag_completion_task_impl
+from .service.notification_types import build_notification_types
 
 class DownloadManagerLocal(_PluginBase):
     """下载中心插件入口，负责声明 MoviePilot 契约并委托 service 层执行。"""
@@ -62,6 +63,10 @@ class DownloadManagerLocal(_PluginBase):
     plugin_order = 18
     # 可使用的用户级别
     auth_level = 2
+
+    def get_notification_types(self) -> list[Any]:
+        """纯声明六类通知与静态样本，兼容旧版宿主。"""
+        return build_notification_types()
 
     # 私有属性
     _scheduler = None
