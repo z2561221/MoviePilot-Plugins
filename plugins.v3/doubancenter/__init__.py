@@ -40,8 +40,8 @@ class DoubanCenter(RuntimeOwner, _PluginBase):
 
     plugin_name = "豆瓣中心"
     plugin_desc = "「未来道具研究所」出品 · EL PSY CONGROO！"
-    plugin_icon = "douban.png"
-    plugin_color = "#2E7D32"
+    plugin_icon = "https://raw.githubusercontent.com/z2561221/MoviePilot-Plugins/main/icons/doubancenter.png?v=3"
+    plugin_color = "#16A34A"
     plugin_version = "3.0.22"
     plugin_author = "Kurisu"
     author_url = "https://github.com/z2561221"
