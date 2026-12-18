@@ -1,5 +1,5 @@
 """
-DoubanCenter v3.0.21 - MoviePilot V3 本地插件
+DoubanCenter v3.1.0 - MoviePilot V3 本地插件
 整合：榜单订阅 + 豆瓣时间 + 仪表盘双面板
 """
 from pathlib import Path
@@ -42,7 +42,7 @@ class DoubanCenter(RuntimeOwner, _PluginBase):
     plugin_desc = "「未来道具研究所」出品 · EL PSY CONGROO！"
     plugin_icon = "https://raw.githubusercontent.com/z2561221/MoviePilot-Plugins/main/icons/doubancenter.png?v=3"
     plugin_color = "#16A34A"
-    plugin_version = "3.0.22"
+    plugin_version = "3.1.0"
     plugin_author = "Kurisu"
     author_url = "https://github.com/z2561221"
     plugin_config_prefix = "doubancenter_"

@@ -2,7 +2,7 @@
 
 ## 插件用途
 
-DoubanCenter 3.0.21 是 MoviePilot V3 专用本地插件，整合豆瓣榜单订阅、豆瓣时间同步、仪表盘概览、观察期治理和归档管理。V2 实现独立保留在 `plugins.v2/doubancenter`。
+DoubanCenter 是 MoviePilot V3 专用本地插件，当前版本以源码 `plugin_version`、存在的 `plugin.json` 及 `package.v3.json` 对应条目为准；整合豆瓣榜单订阅、豆瓣时间同步、仪表盘概览、观察期治理和归档管理。V2 实现独立保留在 `plugins.v2/doubancenter`。
 
 ## 入口与渲染
 

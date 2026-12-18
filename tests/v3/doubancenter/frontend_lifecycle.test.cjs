@@ -59,7 +59,7 @@ async function load(file) {
   const vueModule = new vm.SyntheticModule(Object.keys(vue), function () {
     for (const [key, value] of Object.entries(vue)) this.setExport(key, value)
   }, { context })
-  async function read(file) {
+  function read(file) {
     if (cache.has(file)) return cache.get(file)
     let code = fs.readFileSync(file, 'utf8')
     if (file.endsWith('.vue')) {
@@ -68,15 +68,16 @@ async function load(file) {
     }
     const module = new vm.SourceTextModule(code, { context, identifier: file })
     cache.set(file, module)
-    await module.link(async (name, parent) => {
-      if (name === 'vue') return vueModule
-      let target = path.resolve(path.dirname(parent.identifier), name)
-      if (!path.extname(target)) target += '.js'
-      return read(target)
-    })
     return module
   }
-  const module = await read(path.join(root, 'src/components', file))
+  const module = read(path.join(root, 'src/components', file))
+  // Let VM link the complete graph once, including shared panel composables.
+  await module.link((name, parent) => {
+    if (name === 'vue') return vueModule
+    let target = path.resolve(path.dirname(parent.identifier), name)
+    if (!path.extname(target)) target += '.js'
+    return read(target)
+  })
   await module.evaluate()
   return module.namespace
 }

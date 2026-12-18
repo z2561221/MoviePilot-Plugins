@@ -13,6 +13,7 @@ const props = defineProps({
   nativeSubscribe: { type: Function, default: null },
   navKey: { type: String, default: 'main' },
   pluginId: { type: String, default: 'DoubanCenter' },
+  sourcePluginId: { type: String, default: '' },
 })
 const host = usePluginHost(props, { onBack: () => {
     if (settingsDialog.value && !savingSettings.value && !loadingSettings.value) {
@@ -21,6 +22,10 @@ const host = usePluginHost(props, { onBack: () => {
     return false
   } })
 
+const configDialogMaxWidth = ref('76rem')
+function onConfigLayout(layout) {
+  if (typeof layout?.maxWidth === 'string' && layout.maxWidth.trim()) configDialogMaxWidth.value = layout.maxWidth.trim()
+}
 const settingsDialog = ref(false)
 const loadingSettings = ref(false)
 const savingSettings = ref(false)
@@ -78,20 +83,24 @@ async function saveSettings(config) {
       :host-sdk="host.sdk"
       :api="host.api"
       :plugin-id="host.pluginId"
+      :source-plugin-id="props.sourcePluginId"
       :native-subscribe="host.nativeSubscribe"
       app-page
       show-settings
       @switch="openSettings"
     />
 
-    <VDialog v-model="settingsDialog" max-width="1160" :persistent="savingSettings || loadingSettings">
+    <VDialog v-model="settingsDialog" :max-width="configDialogMaxWidth" :persistent="savingSettings || loadingSettings">
       <VProgressLinear v-if="loadingSettings" indeterminate color="primary" />
       <Config
         v-if="!loadingSettings"
         :host-sdk="host.sdk"
       :api="host.api"
         :plugin-id="host.pluginId"
+      :source-plugin-id="props.sourcePluginId"
         :initial-config="settingsConfig"
+        :show_switch="false"
+        @layout="onConfigLayout"
         @save="saveSettings"
         @close="settingsDialog = false"
       />
