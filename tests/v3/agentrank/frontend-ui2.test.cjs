@@ -173,8 +173,9 @@ test('single-line selection measures field/container/viewport and disconnects it
 
 test('UI 2.0 keeps safety/evidence, removes info clutter, hides scroll tracks and avoids deep button overrides', () => {
   assert.ok(!config.includes('<VAlert type="info"'))
-  assert.equal((config.match(/aria-label="[^"]+说明"/g) || []).length, 5)
-  for (const marker of ['Playback Reporting 硬依赖未满足', '固定安全规则（只读）', 'confirmation_token', '清空全部数据', 'retrieval_trace', 'container: ar-ui / inline-size', '.ar-ui .ar-form-grid.ar-form-grid', '@media (max-width: 760px)', '@media (max-width: 390px)', '@container ar-ui (max-width: 760px)']) assert.ok(config.includes(marker))
+  assert.equal((config.match(/aria-label="[^"]+说明"/g) || []).length, 9)
+  for (const marker of ['Playback Reporting 硬依赖未满足', '固定安全规则（只读）', 'confirmation_token', '清空全部数据', 'retrieval_trace', 'container: ar-ui / inline-size', '.ar-ui .ar-form-grid.ar-form-grid', '@media (max-width: 760px)', '@media (max-width: 390px)', '@container ar-ui (max-width: 760px)', "agent: '已策划'", "cheap_media_type: '类型不符'", 'function aggregateLabeledCounts(', 'justify-content: flex-start;', 'grid-template-columns: repeat(2, minmax(0, 1fr));']) assert.ok(config.includes(marker), marker)
+  assert.ok(!config.includes('交互模式</VExpansionPanelTitle>'))
   assert.ok(!config.includes('scrollbar-width: thin'))
   for (const name of ['Config.vue', 'Page.vue', 'Dashboard.vue', 'AgentAnalysisDialog.vue', 'FeedbackCommentDialog.vue']) {
     const source = read(name); assert.ok(!source.includes(':deep(.v-btn'))
