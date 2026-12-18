@@ -95,7 +95,10 @@ def test_v3_sdk_migrations_use_current_public_exports():
     subscription_source = (V3_PLUGIN_ROOT / "service" / "subscription.py").read_text(encoding="utf-8-sig")
     assert "from app.sdk.media import resolve_media_identity" in api_source
     assert "from app.sdk.media import normalize_media_source, resolve_media_identity" in identity_source
-    assert "from app.sdk.services import MediaServerHelper, MediaServerIdentityHelper" in folio_source
+    host_media_source = (V3_PLUGIN_ROOT / "adapter" / "host_media.py").read_text(encoding="utf-8-sig")
+    assert "from ..adapter.host_media import MediaServerHelper, MediaServerIdentityHelper" in folio_source
+    assert "from app.sdk.services import MediaServerHelper as HostMediaServerHelper" in host_media_source
+    assert "from app.sdk.services import MediaServerIdentityHelper as HostIdentityHelper" in host_media_source
     assert "from app.schemas.types import MediaSource, MediaType" in folio_source
     account_source = (V3_PLUGIN_ROOT / "service/folio_account.py").read_text(encoding="utf-8")
     assert "from app.schemas.types import MessageType" in account_source

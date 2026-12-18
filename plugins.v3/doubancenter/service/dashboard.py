@@ -3,7 +3,7 @@ DoubanCenter - 仪表盘模块
 """
 from typing import Any, Optional
 
-from app.chain.media import MediaChain
+from ..adapter.host_media import MediaChain
 from app.schemas.types import MediaType
 from app.sdk.media import MetaInfo
 

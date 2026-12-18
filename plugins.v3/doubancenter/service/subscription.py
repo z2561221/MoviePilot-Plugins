@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from functools import wraps
 from typing import Any, Dict, List, Optional
 
-from app.chain.subscribe import SubscribeChain
+from ..adapter.host_media import SubscribeChain
 from app.sdk.logging import logger
 from app.schemas.types import MediaType
 
@@ -39,7 +39,7 @@ class SubscriptionResult:
 
 def _default_media_server_oper_cls():
     """按调用时环境读取 MoviePilot 媒体库数据库操作类。"""
-    from app.db.oper.mediaserver import MediaServerOper
+    from ..adapter.host_media import MediaServerOper
 
     return MediaServerOper
 

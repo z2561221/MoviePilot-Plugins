@@ -2,7 +2,7 @@
 
 import datetime
 
-from app.chain.media import MediaChain
+from ..adapter.host_media import MediaChain
 from app.schemas.types import MediaSource, MediaType
 from app.sdk.logging import logger
 from app.sdk.media import MetaInfo

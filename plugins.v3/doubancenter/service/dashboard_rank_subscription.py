@@ -12,14 +12,14 @@ from . import lifecycle
 
 def _default_media_chain_cls():
     """按调用时环境读取 MoviePilot 媒体链类。"""
-    from app.chain.media import MediaChain
+    from ..adapter.host_media import MediaChain
 
     return MediaChain
 
 
 def _default_subscribe_chain_cls():
     """按调用时环境读取 MoviePilot 订阅链类。"""
-    from app.chain.subscribe import SubscribeChain
+    from ..adapter.host_media import SubscribeChain
 
     return SubscribeChain
 

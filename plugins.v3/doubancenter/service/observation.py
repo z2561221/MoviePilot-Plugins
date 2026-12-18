@@ -179,10 +179,10 @@ def observed_item_subscription_exists(
         if meta_factory is None:
             from app.sdk.media import MetaInfo as meta_factory
         if media_chain_factory is None:
-            from app.chain.media import MediaChain
+            from ..adapter.host_media import MediaChain
             media_chain_factory = MediaChain
         if subscribe_chain_factory is None:
-            from app.chain.subscribe import SubscribeChain
+            from ..adapter.host_media import SubscribeChain
             subscribe_chain_factory = SubscribeChain
 
         raw_type = str((item or {}).get("mtype") or (item or {}).get("media_type") or "").lower()

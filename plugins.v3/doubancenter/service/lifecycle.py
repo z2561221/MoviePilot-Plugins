@@ -5,6 +5,8 @@ from contextvars import ContextVar
 from functools import wraps
 from threading import Event, RLock
 
+from ..model.runtime import _FALLBACK_LIFECYCLE_LOCK, publish_owner_cache
+
 
 class RunStopped(RuntimeError):
     """当前任务所属运行代次已经停止。"""
@@ -12,7 +14,6 @@ class RunStopped(RuntimeError):
 
 _CURRENT_RUN = ContextVar("doubancenter_run", default=None)
 _FALLBACK_RANK_LOCK = RLock()
-_FALLBACK_LIFECYCLE_LOCK = RLock()
 
 
 def start(plugin) -> None:
@@ -34,12 +35,8 @@ def stop(plugin) -> None:
 
 
 def publish_cache(plugin, event, field: str, cache: dict) -> bool:
-    """仅保护代次核对和缓存挂接，与停止共用短锁；锁内不执行媒体IO。"""
-    with getattr(plugin, "_lifecycle_lock", _FALLBACK_LIFECYCLE_LOCK):
-        if event is not getattr(plugin, "_run_stop", None) or (event is not None and event.is_set()):
-            return False
-        setattr(plugin, field, cache)
-        return True
+    """委托模型层在与停止共用的短锁内发布缓存，保留既有公开调用合同。"""
+    return publish_owner_cache(plugin, event, field, cache)
 
 
 def checkpoint(plugin) -> None:

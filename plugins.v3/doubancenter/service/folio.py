@@ -7,12 +7,12 @@ from collections.abc import Mapping
 from typing import Any, Optional
 from urllib.parse import urlparse
 
-from app.chain.media import MediaChain
-from app.chain.mediaserver import MediaServerChain
+from ..adapter.host_media import MediaChain
+from ..adapter.host_media import MediaServerChain
 from app.schemas.types import MediaSource, MediaType
 from app.sdk.logging import logger
 from app.sdk.media import MetaInfo
-from app.sdk.services import MediaServerHelper, MediaServerIdentityHelper
+from ..adapter.host_media import MediaServerHelper, MediaServerIdentityHelper
 
 from .. import utils
 from ..adapter import folio_library, folio_media

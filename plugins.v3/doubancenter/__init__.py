@@ -23,7 +23,7 @@ from .model.config import (
     default_config,
     normalize_rank_configs,
 )
-from .model.frontend_assets import federation_assets_path
+from .adapter.frontend_assets import federation_assets_path
 from .model.notification_types import build_notification_types
 from .model.runtime import RuntimeOwner
 from .service import dashboard as dash

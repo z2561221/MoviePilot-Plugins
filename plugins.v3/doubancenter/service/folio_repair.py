@@ -10,7 +10,7 @@ import time
 import uuid
 from pathlib import Path
 
-from app.chain.media import MediaChain
+from ..adapter.host_media import MediaChain
 from app.sdk.logging import logger
 
 from ..adapter import folio_library, folio_media

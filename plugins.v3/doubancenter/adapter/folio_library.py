@@ -14,7 +14,7 @@ from app.sdk.services import MediaServerHelper
 from PIL import Image
 
 from ..model import folio_record
-from ..service.lifecycle import publish_cache
+from ..model.runtime import publish_owner_cache as publish_cache
 
 CACHE_SECONDS = 300
 MISS_CACHE_SECONDS = 60

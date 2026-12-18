@@ -4,7 +4,7 @@ import datetime
 import re
 from typing import Any, Optional
 
-from app.chain.subscribe import SubscribeChain
+from ..adapter.host_media import SubscribeChain
 from app.schemas.types import MediaType
 from app.sdk.config import settings
 from app.sdk.logging import logger

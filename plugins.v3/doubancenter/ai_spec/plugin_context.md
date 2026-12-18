@@ -8,7 +8,7 @@ DoubanCenter 是 MoviePilot V3 专用本地插件，当前版本以源码 `plugi
 
 - 主类入口：`__init__.py` 中的 `DoubanCenter`。
 - API 路由：`controller/api.py`，只做路由声明、入参转换、异常兜底和转发。
-- 渲染模式：`get_render_mode()`委托`model/frontend_assets.py`核验`dist/federation.json`的完整安全内容目录，返回`("vue", "dist/assets/r<sha256>")`；旧版本无清单或坏清单退回`dist/assets`兼容入口。
+- 渲染模式：`get_render_mode()`委托`adapter/frontend_assets.py`核验`dist/federation.json`的完整安全内容目录，返回`("vue", "dist/assets/r<sha256>")`；旧版本无清单或坏清单退回`dist/assets`兼容入口。
 - Vue 联邦运行产物：`dist/assets/r<sha256>/remoteEntry.js`及同目录完整引用，根`dist/assets/remoteEntry.js`是小转发；已缓存的旧根入口不会被这个转发自动刷新。
 - 构建封装：`build/federationArtifacts.js`只使用本次Vite发射资产，规范化相对路径按UTF-8字节排序，将文件内容SHA256清单编码后取完整SHA256作为revision；完整目录先就绪，根转发次之、清单最后发布，不把目录名或时间/随机数据纳入摘要。只有实际产物变化才换URL。
 - Vue 注入客户端返回最终 `{success,message,data}` envelope，业务数据从 `response.data` 读取。
