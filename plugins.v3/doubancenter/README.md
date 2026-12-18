@@ -13,7 +13,9 @@ DoubanCenter 是 MoviePilot V3 插件，用于同步豆瓣榜单、豆瓣时间�
 实际入口位于 `dist/assets/r<内容摘要>/remoteEntry.js`；根 `dist/assets/remoteEntry.js`
 保留兼容转发。相同构建沿用同一地址，产物变化才切换入口，业务版号不因重新构建递增。
 
-`v3.1.0`：[1]升级配置页至UI标准2.0;[2]优化详情页顶栏与无障碍体验;[3]支持配置页弹窗动态宽度
+`v3.1.0`：[1]升级配置页至UI标准2.0;[2]适配v3.3.6结构化富文本通知;[3]重构后端分层与模块结构
+
+MoviePilot v3.3.6 及以上使用结构化通知卡片，覆盖观察入队、观察处理结果、观影同步、想看同步失败和账号告警；旧宿主继续使用原文本通知。Telegram 观察操作完成后原地更新卡片并移除按钮，编辑失败时发送无按钮回执；账号告警不包含 Cookie 原文。
 
 配置页采用 UI 标准 2.0：紧凑导航、按需帮助与单行多选；App 主动读取配置并保护未保存字段。
 配置弹窗通过 layout 申请 76rem，详情页申请 84rem；详情页保留原看板与归档交互，补齐行内图标标签。
@@ -82,9 +84,15 @@ Telegram 绑定有效管理员个人 ID 且该渠道启用对应通知分类时�
 
 ## 维护结构
 
-榜单运行编排、媒体识别和候选筛选分别由rank_pipeline、rank_media和rank_candidates维护；
-传统RSS与已识别快照共用筛选和订阅流程。想看同步由wish_sync维护，播放同步由folio维护，
-账号客户端及通知节流共用folio_account。实例缓存和运行状态集中在model/runtime。
+榜单运行编排、媒体识别和候选筛选分别由 rank_pipeline、rank_media 和 rank_candidates 维护；
+Bangumi 展示识别与历史修复由 rank_bangumi 维护，纯候选规则位于 model/bangumi_match。
+播放同步保留 folio 门面，由 folio_playback、folio_subject 与 folio_sync 分别处理播放身份、条目补全和同步落盘；
+观察状态机、列表投影和日志协调分别位于 observation、observation_query 与 observation_logs。
+传统 RSS 与已识别快照共用筛选和订阅流程。想看同步由 wish_sync 维护，
+账号客户端及通知节流共用 folio_account。实例缓存和运行状态集中在 model/runtime。
+通知卡片与类型样本分别位于 model/notification 和 model/notification_types，统一经 adapter/notification 投递；
+宿主媒体能力与前端资源选择分别由 adapter/host_media 和 adapter/frontend_assets 封装。
+tests/static/test_doubancenter_service_boundaries.py 自动守护分层依赖。
 仪表盘视图与运行逻辑分开，和详情页共用弹窗状态及榜单显示定义。接口和持久化数据键延续现有格式。
 归档服务负责存储和恢复协调，匹配规则与单次候选索引由model/archive_match维护；
 索引按来源、标题及兼容身份缩小比较范围，保留弱记录缺字段匹配、首次匹配和完整度替换顺序，操作结束后释放。

@@ -6,8 +6,15 @@ from app.schemas.types import MediaSource
 
 from ..model.identity import identity_from_media, legacy_identity, recognize_media
 from . import bangumi_tmdb as bangumi_tmdb_service
-from . import subscription as subscription_service
 from . import lifecycle
+from . import subscription as subscription_service
+
+# 显式保留拆分前的公开导出及历史依赖替换点。
+__all__ = [
+    'Any', 'Callable', 'MediaSource', 'Optional', 'add_silent_subscription', 'bangumi_tmdb_service',
+    'build_meta', 'identity_from_media', 'legacy_identity', 'lifecycle', 'rank_media_type', 'recognize_media',
+    'recognize_rank_media', 'subscribe_from_bangumi_subject', 'subscribe_from_rank', 'subscription_service',
+]
 
 
 def _default_media_chain_cls():
@@ -283,7 +290,6 @@ def subscribe_from_rank(
     subscribe_chain_cls = subscribe_chain_cls or _default_subscribe_chain_cls()
     meta_cls = meta_cls or _default_meta_cls()
     media_type_cls = media_type_cls or _default_media_type_cls()
-
     media_type_value = rank_media_type(media_type, media_type_cls)
     meta = build_meta(title, year, media_type_value, meta_cls, season=season)
     media_chain = media_chain_cls()
@@ -293,6 +299,30 @@ def subscribe_from_rank(
         if bangumi_id not in (None, "")
         else (source_id if source == MediaSource.Bangumi else None)
     )
+    mediainfo, recognition = _recognize_manual_rank(
+        plugin, media_chain, meta, media_type_value, bangumi_identity_id, tmdb_id, season,
+        bangumi_subject_fetcher, bangumi_subject_title, bangumi_subject_year, meta_cls,
+        bangumi_id, media_source, media_id,
+    )
+    subscribe_chain = subscribe_chain_cls()
+    if not mediainfo:
+        return subscribe_from_bangumi_subject(
+            plugin, subscribe_chain, media_type_value, title, year, bangumi_id,
+            bangumi_subject_fetcher=bangumi_subject_fetcher,
+            bangumi_subject_title=bangumi_subject_title, bangumi_subject_year=bangumi_subject_year,
+            rank_key=rank_key, rank_name=rank_name, source_link=source_link,
+            season=getattr(meta, "begin_season", None), subscribe_oper_cls=subscribe_oper_cls,
+            with_result=with_result,
+        )
+    return _subscribe_recognized_rank(
+        plugin, mediainfo, meta, media_type_value, subscribe_chain, subscribe_chain_cls,
+        subscribe_oper_cls, recognition, bangumi_identity_id, title, year, tmdb_id, bangumi_id,
+        rank_key, rank_name, source_link, with_result,
+    )
+
+
+def _recognize_manual_rank(plugin, media_chain, meta, media_type_value, bangumi_identity_id, tmdb_id, season, bangumi_subject_fetcher, bangumi_subject_title, bangumi_subject_year, meta_cls, bangumi_id, media_source, media_id):
+    """识别手动榜单条目，保留 Bangumi 展示上下文与季号。"""
     mediainfo = None
     recognition = {}
     if bangumi_identity_id:
@@ -322,26 +352,11 @@ def subscribe_from_rank(
             media_source=media_source,
             media_id=media_id,
         )
-    subscribe_chain = subscribe_chain_cls()
-    if not mediainfo:
-        return subscribe_from_bangumi_subject(
-            plugin,
-            subscribe_chain,
-            media_type_value,
-            title,
-            year,
-            bangumi_id,
-            bangumi_subject_fetcher=bangumi_subject_fetcher,
-            bangumi_subject_title=bangumi_subject_title,
-            bangumi_subject_year=bangumi_subject_year,
-            rank_key=rank_key,
-            rank_name=rank_name,
-            source_link=source_link,
-            season=getattr(meta, "begin_season", None),
-            subscribe_oper_cls=subscribe_oper_cls,
-            with_result=with_result,
-        )
+    return mediainfo, recognition
 
+
+def _subscribe_recognized_rank(plugin, mediainfo, meta, media_type_value, subscribe_chain, subscribe_chain_cls, subscribe_oper_cls, recognition, bangumi_identity_id, title, year, tmdb_id, bangumi_id, rank_key, rank_name, source_link, with_result):
+    """核对已识别条目的订阅状态，并创建订阅、记录回执。"""
     existing_state = subscription_service.is_existing_media(
         mediainfo,
         meta,
@@ -366,40 +381,23 @@ def subscribe_from_rank(
         season=getattr(meta, "begin_season", None),
         plugin=plugin,
     )
+    record_options = {
+        'title': display_title or getattr(mediainfo, 'title', None) or title,
+        'year': getattr(mediainfo, 'year', None) or year or '',
+        'media_type_value': media_type_value,
+        'media_source': source,
+        'media_id': resolved_id,
+        'tmdb_id': tmdb_id or getattr(mediainfo, 'tmdb_id', None),
+        'bangumi_id': bangumi_id or getattr(mediainfo, 'bangumi_id', None),
+        'rank_key': rank_key,
+        'rank_name': rank_name,
+        'source_link': source_link,
+        'mediainfo': mediainfo,
+        'season': getattr(meta, 'begin_season', None),
+        'prefer_title': bool(display_title),
+    }
     if not sid:
-        _record_manual_subscription(
-            plugin,
-            title=display_title or getattr(mediainfo, "title", None) or title,
-            year=getattr(mediainfo, "year", None) or year or "",
-            media_type_value=media_type_value,
-            tmdb_id=tmdb_id or getattr(mediainfo, "tmdb_id", None),
-            bangumi_id=bangumi_id or getattr(mediainfo, "bangumi_id", None),
-            media_source=source,
-            media_id=resolved_id,
-            rank_key=rank_key,
-            rank_name=rank_name,
-            source_link=source_link,
-            status="failed",
-            reason=msg or "订阅失败",
-            mediainfo=mediainfo,
-            season=getattr(meta, "begin_season", None),
-            prefer_title=bool(display_title),
-        )
+        _record_manual_subscription(plugin, status="failed", reason=msg or "订阅失败", **record_options)
         return {"success": False, "message": msg}
-    _record_manual_subscription(
-        plugin,
-        title=display_title or getattr(mediainfo, "title", None) or title,
-        year=getattr(mediainfo, "year", None) or year or "",
-        media_type_value=media_type_value,
-        media_source=source,
-        media_id=resolved_id,
-        tmdb_id=tmdb_id or getattr(mediainfo, "tmdb_id", None),
-        bangumi_id=bangumi_id or getattr(mediainfo, "bangumi_id", None),
-        rank_key=rank_key,
-        rank_name=rank_name,
-        source_link=source_link,
-        mediainfo=mediainfo,
-        season=getattr(meta, "begin_season", None),
-        prefer_title=bool(display_title),
-    )
+    _record_manual_subscription(plugin, **record_options)
     return {"success": True, "message": "已添加订阅", **({"status": "success"} if with_result else {})}

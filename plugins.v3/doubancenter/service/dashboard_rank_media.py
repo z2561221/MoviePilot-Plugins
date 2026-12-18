@@ -1,5 +1,6 @@
 """豆瓣中心榜单媒体识别服务。"""
 
+import sys
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Optional
 
@@ -7,7 +8,6 @@ from app.schemas.types import MediaSource
 from app.sdk.logging import logger
 
 from ..adapter import douban as douban_adapter
-from . import bangumi_tmdb as bangumi_tmdb_service
 from ..model.identity import (
     convert_identity,
     identity_from_media,
@@ -15,6 +15,15 @@ from ..model.identity import (
     legacy_identity,
     recognize_media,
 )
+from . import bangumi_tmdb as bangumi_tmdb_service
+from . import dashboard_rank_display
+
+# 显式保留拆分前的公开导出及历史依赖替换点。
+__all__ = [
+    'Any', 'Callable', 'Dict', 'MediaSource', 'Optional', 'bangumi_tmdb_service',
+    'convert_identity', 'dataclass', 'douban_adapter', 'field', 'identity_from_media', 'identity_payload',
+    'legacy_identity', 'logger', 'recognize_media', 'resolve_media_from_rank',
+]
 
 
 def _default_media_chain_cls():
@@ -63,13 +72,8 @@ def _build_meta(title: str, year: Any, media_type_value, meta_cls, season: Any =
 
 
 def _poster_path(mediainfo) -> str:
-    """从识别结果中提取海报地址。"""
-    poster_path = ""
-    if hasattr(mediainfo, "poster_path"):
-        poster_path = getattr(mediainfo, "poster_path") or ""
-    if not poster_path and hasattr(mediainfo, "get_poster_image"):
-        poster_path = mediainfo.get_poster_image() or ""
-    return poster_path
+    '从识别结果中提取海报地址。'
+    return dashboard_rank_display._poster_path(mediainfo, _api=sys.modules[__name__])
 
 
 def _fallback_media_data(
@@ -83,40 +87,8 @@ def _fallback_media_data(
     media_id: Any = None,
     season: Any = None,
 ) -> Dict[str, Any]:
-    """构造识别失败但存在外部 ID 时的兜底媒体对象。"""
-    source, resolved_id = legacy_identity(
-        media_source=media_source,
-        media_id=media_id,
-        tmdb_id=tmdb_id,
-        bangumi_id=bangumi_id,
-    )
-    source_value = getattr(source, "value", source) if source else None
-    resolved_id = str(resolved_id) if resolved_id else None
-    if source == MediaSource.TMDB and not tmdb_id:
-        tmdb_id = resolved_id
-    if source == MediaSource.Bangumi and not bangumi_id:
-        bangumi_id = resolved_id
-    douban_id = resolved_id if source == MediaSource.Douban else None
-    mediaid_prefix = source_value or ("tmdb" if tmdb_id else "bangumi")
-    return {
-        "title": title or "",
-        "name": title or "",
-        "year": year or "",
-        "type": media_type_name,
-        "tmdb_id": tmdb_id,
-        "tmdbid": tmdb_id,
-        "douban_id": douban_id,
-        "doubanid": douban_id,
-        "bangumi_id": bangumi_id,
-        "bangumiid": bangumi_id,
-        "mediaid_prefix": mediaid_prefix,
-        "media_id": resolved_id,
-        "media_source": source_value,
-        "poster_path": "",
-        "overview": "",
-        "season": season,
-        "source": source_value or ("themoviedb" if tmdb_id else "bangumi"),
-    }
+    '构造识别失败但存在外部 ID 时的兜底媒体对象。'
+    return dashboard_rank_display._fallback_media_data(media_type_name=media_type_name, title=title, year=year, tmdb_id=tmdb_id, bangumi_id=bangumi_id, media_source=media_source, media_id=media_id, season=season, _api=sys.modules[__name__])
 
 
 def _mediainfo_media_data(
@@ -131,48 +103,8 @@ def _mediainfo_media_data(
     douban_id: Any = None,
     season: Any = None,
 ) -> Dict[str, Any]:
-    """将 MoviePilot 媒体识别结果转换为前端媒体对象。"""
-    primary_source, primary_id = legacy_identity(media_source=media_source, media_id=media_id)
-    resolved_tmdb_id = (
-        getattr(mediainfo, "tmdb_id", None)
-        or (primary_id if primary_source == MediaSource.TMDB else None)
-    )
-    resolved_bangumi_id = (
-        getattr(mediainfo, "bangumi_id", None)
-        or (primary_id if primary_source == MediaSource.Bangumi else None)
-        or bangumi_id
-    )
-    resolved_douban_id = getattr(mediainfo, "douban_id", None) or douban_id
-    payload = {
-        "title": getattr(mediainfo, "title", "") or title,
-        "name": getattr(mediainfo, "title", "") or title,
-        "year": getattr(mediainfo, "year", "") or year or "",
-        "type": media_type_name,
-        "tmdb_id": resolved_tmdb_id,
-        "tmdbid": resolved_tmdb_id,
-        "douban_id": resolved_douban_id,
-        "doubanid": resolved_douban_id,
-        "bangumi_id": resolved_bangumi_id,
-        "bangumiid": resolved_bangumi_id,
-        "mediaid_prefix": "tmdb" if resolved_tmdb_id else ("bangumi" if resolved_bangumi_id else None),
-        "media_id": resolved_tmdb_id or resolved_bangumi_id,
-        "poster_path": _poster_path(mediainfo),
-        "overview": getattr(mediainfo, "overview", "") or "",
-        "season": season,
-        "source": "themoviedb" if resolved_tmdb_id else ("bangumi" if resolved_bangumi_id else "themoviedb"),
-    }
-    payload.update(identity_payload(
-        mediainfo,
-        media_source=media_source,
-        media_id=media_id,
-        tmdb_id=resolved_tmdb_id,
-        bangumi_id=resolved_bangumi_id,
-    ))
-    if payload.get("media_source"):
-        payload["mediaid_prefix"] = payload["media_source"]
-        payload["source"] = payload["media_source"]
-        payload["media_id"] = str(payload.get("media_id") or "")
-    return payload
+    '将 MoviePilot 媒体识别结果转换为前端媒体对象。'
+    return dashboard_rank_display._mediainfo_media_data(mediainfo, media_type_name=media_type_name, title=title, year=year, bangumi_id=bangumi_id, media_source=media_source, media_id=media_id, douban_id=douban_id, season=season, _api=sys.modules[__name__])
 
 
 def _subject_media_response(
@@ -184,21 +116,8 @@ def _subject_media_response(
     bangumi_subject_fetcher: Optional[Callable[[object, Any], Optional[dict]]] = None,
     bangumi_subject_converter: Optional[Callable[..., Dict[str, Any]]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """尝试用 Bangumi subject 详情生成媒体响应。"""
-    if not bangumi_id or not bangumi_subject_fetcher or not bangumi_subject_converter:
-        return None
-    subject = bangumi_subject_fetcher(plugin, bangumi_id)
-    if not subject:
-        return None
-    return {
-        "success": True,
-        "data": bangumi_subject_converter(
-            subject,
-            media_type_name,
-            fallback_title=title,
-            bangumiid=bangumi_id,
-        ),
-    }
+    '尝试用 Bangumi subject 详情生成媒体响应。'
+    return dashboard_rank_display._subject_media_response(plugin, media_type_name=media_type_name, title=title, bangumi_id=bangumi_id, bangumi_subject_fetcher=bangumi_subject_fetcher, bangumi_subject_converter=bangumi_subject_converter, _api=sys.modules[__name__])
 
 
 @dataclass

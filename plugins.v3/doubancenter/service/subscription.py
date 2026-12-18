@@ -6,16 +6,24 @@ from dataclasses import dataclass
 from functools import wraps
 from typing import Any, Dict, List, Optional
 
-from ..adapter.host_media import SubscribeChain
-from app.sdk.logging import logger
 from app.schemas.types import MediaType
+from app.sdk.logging import logger
 
 from .. import utils
 from ..adapter import subscription_query
+from ..adapter.host_media import SubscribeChain
 from ..model.identity import identity_from_media, identity_payload, legacy_identity
 from ..storage import records as storage
-from . import observation, lifecycle
+from . import lifecycle, observation
 
+# 显式保留拆分前的公开导出及历史依赖替换点。
+__all__ = [
+    'Any', 'Dict', 'List', 'MediaType', 'Optional', 'SubscribeChain',
+    'SubscriptionResult', 'add_subscription', 'dataclass', 'datetime', 'history_index_by_unique', 'history_item_existing',
+    'history_item_subscribed', 'identity_from_media', 'identity_payload', 'is_existing_identity', 'is_existing_library_media', 'is_existing_media',
+    'legacy_identity', 'lifecycle', 'logger', 'observation', 'record_existing_history', 'serialized',
+    'storage', 'subscription_query', 'threading', 'utils', 'wraps', 'write_subscribe_record',
+]
 
 _SUBSCRIBE_LOCK = threading.Lock()
 
@@ -321,92 +329,55 @@ def add_subscription(
     with_result: bool = False,
 ) -> bool | SubscriptionResult:
     """按 MoviePilot V3 通用媒体身份执行自动订阅。"""
-    def receipt(status: str, reason: str = ""):
-        """保留旧布尔合同，同时为队列提供明确结果。"""
-        return SubscriptionResult(status, reason) if with_result else status == "success"
-
     if meta is not None:
         meta.begin_season = utils.resolve_media_season(meta, titles=(record_title,))
-    # 订阅链本身是先查后建，锁住整个区段以防并发榜单任务重复创建同一媒体。
+    record_options = {
+        "rank_key": rank_key, "rank_name": rank_name, "source_link": source_link,
+        "title": record_title, "year": record_year,
+        "prefer_title": bool(record_title),
+    }
     with lifecycle.serialized(plugin, _SUBSCRIBE_LOCK):
-        lifecycle.checkpoint(plugin)
-        existing_state = is_existing_media(
-            mediainfo,
-            meta,
-            subscribe_chain_cls=subscribe_chain_cls,
-            subscribe_oper_cls=subscribe_oper_cls,
-            media_server_oper_cls=media_server_oper_cls,
+        result = _create_subscription_locked(
+            plugin, mediainfo, meta, record_options, subscribe_chain_cls,
+            subscribe_oper_cls, media_server_oper_cls,
         )
-        if existing_state is None:
-            write_subscribe_record(
-                plugin, mediainfo, rank_key=rank_key, rank_name=rank_name,
-                status="failed", reason="订阅状态检查失败，未提交订阅",
-                source_link=source_link, title=record_title,
-                year=record_year,
-                season=getattr(meta, "begin_season", None) if meta else None,
-                prefer_title=bool(record_title),
-            )
-            return receipt("failed", "订阅状态检查失败，未提交订阅")
-        if existing_state:
-            observation.cleanup_observe_logs(plugin, title=getattr(mediainfo, "title", ""))
-            return receipt("existing")
-        subscribe_chain = subscribe_chain_cls()
-        season = getattr(meta, "begin_season", None) if meta else None
-        media_source, media_id = identity_from_media(mediainfo)
-        if not media_source or not media_id:
-            write_subscribe_record(
-                plugin,
-                mediainfo,
-                rank_key=rank_key,
-                rank_name=rank_name,
-                status="failed",
-                reason="缺少有效媒体身份",
-                year=record_year,
-                source_link=source_link,
-                title=record_title,
-                season=season,
-                prefer_title=bool(record_title),
-            )
-            return receipt("failed", "缺少有效媒体身份")
-        lifecycle.checkpoint(plugin)
-        sid, msg = subscribe_chain.add(
-            title=mediainfo.title,
-            year=mediainfo.year or "",
-            mtype=mediainfo.type if mediainfo.type else MediaType.TV,
-            media_source=media_source,
-            media_id=media_id,
-            season=season,
-            resolution=None,
-            sites=None,
-            exist_ok=True,
-            username="豆瓣中心",
-        )
-        if not sid:
-            write_subscribe_record(
-                plugin,
-                mediainfo,
-                rank_key=rank_key,
-                rank_name=rank_name,
-                status="failed",
-                reason=msg or "订阅失败",
-                year=record_year,
-                source_link=source_link,
-                title=record_title,
-                season=season,
-                prefer_title=bool(record_title),
-            )
-            return receipt("failed", msg or "订阅失败")
-        observation.cleanup_observe_logs(plugin, title=mediainfo.title)
-        write_subscribe_record(
-            plugin,
-            mediainfo,
-            rank_key=rank_key,
-            rank_name=rank_name,
-            status="success",
-            year=record_year,
-            source_link=source_link,
-            title=record_title,
-            season=season,
-            prefer_title=bool(record_title),
-        )
-        return receipt("success")
+    return result if with_result else result.status == "success"
+
+
+def _subscription_failure(plugin, mediainfo, record_options, reason):
+    """保存订阅失败事实并返回明确结果。"""
+    write_subscribe_record(plugin, mediainfo, status="failed", reason=reason, **record_options)
+    return SubscriptionResult("failed", reason)
+
+
+def _create_subscription_locked(plugin, mediainfo, meta, record_options, subscribe_chain_cls,
+                                subscribe_oper_cls, media_server_oper_cls):
+    """在实例串行锁内完成查重、身份核验、创建订阅和历史收口。"""
+    lifecycle.checkpoint(plugin)
+    existing_state = is_existing_media(
+        mediainfo, meta, subscribe_chain_cls=subscribe_chain_cls,
+        subscribe_oper_cls=subscribe_oper_cls, media_server_oper_cls=media_server_oper_cls,
+    )
+    if existing_state is None:
+        record_options["season"] = getattr(meta, "begin_season", None) if meta else None
+        return _subscription_failure(plugin, mediainfo, record_options, "订阅状态检查失败，未提交订阅")
+    if existing_state:
+        observation.cleanup_observe_logs(plugin, title=getattr(mediainfo, "title", ""))
+        return SubscriptionResult("existing", "")
+    subscribe_chain = subscribe_chain_cls()
+    record_options["season"] = getattr(meta, "begin_season", None) if meta else None
+    media_source, media_id = identity_from_media(mediainfo)
+    if not media_source or not media_id:
+        return _subscription_failure(plugin, mediainfo, record_options, "缺少有效媒体身份")
+    lifecycle.checkpoint(plugin)
+    sid, msg = subscribe_chain.add(
+        title=mediainfo.title, year=mediainfo.year or "",
+        mtype=mediainfo.type if mediainfo.type else MediaType.TV,
+        media_source=media_source, media_id=media_id, season=record_options["season"],
+        resolution=None, sites=None, exist_ok=True, username="豆瓣中心",
+    )
+    if not sid:
+        return _subscription_failure(plugin, mediainfo, record_options, msg or "订阅失败")
+    observation.cleanup_observe_logs(plugin, title=mediainfo.title)
+    write_subscribe_record(plugin, mediainfo, status="success", **record_options)
+    return SubscriptionResult("success", "")

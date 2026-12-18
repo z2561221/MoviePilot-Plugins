@@ -2,20 +2,20 @@
 DoubanCenter - 豆瓣档案模块
 """
 import re
+import sys
 import time
 from collections.abc import Mapping
 from typing import Any, Optional
 from urllib.parse import urlparse
 
-from ..adapter.host_media import MediaChain
-from ..adapter.host_media import MediaServerChain
 from app.schemas.types import MediaSource, MediaType
 from app.sdk.logging import logger
 from app.sdk.media import MetaInfo
-from ..adapter.host_media import MediaServerHelper, MediaServerIdentityHelper
 
 from .. import utils
 from ..adapter import folio_library, folio_media
+from ..adapter import host_media as _host_media
+from ..adapter.host_media import MediaServerHelper, MediaServerIdentityHelper
 from ..model import folio_record
 from ..model.identity import (
     convert_identity,
@@ -25,8 +25,28 @@ from ..model.identity import (
 )
 from ..storage import records as storage
 from . import folio_account as _folio_account_compat
-from . import folio_retry, folio_watch, lifecycle
+from . import (
+    folio_playback,
+    folio_retry,
+    folio_subject,
+    folio_sync,
+    folio_watch,
+    lifecycle,
+)
 from . import wish_sync as _wish_sync_compat
+
+MediaChain = _host_media.MediaChain
+MediaServerChain = _host_media.MediaServerChain
+
+# 显式保留拆分前的公开导出及历史依赖替换点。
+__all__ = [
+    'FOLIO_SERIES_CACHE_KEY', 'FOLIO_SERIES_CACHE_LIMIT', 'FOLIO_SERIES_CACHE_SECONDS', 'FOLIO_SERIES_MISS_CACHE_SECONDS', 'Any', 'Mapping',
+    'MediaChain', 'MediaServerChain', 'MediaServerHelper', 'MediaServerIdentityHelper', 'MediaSource', 'MediaType',
+    'MetaInfo', 'Optional', 'check_cookie_periodically', 'convert_identity', 'folio_library', 'folio_media',
+    'folio_record', 'folio_retry', 'folio_watch', 'identity_from_media', 'legacy_identity', 'lifecycle',
+    'logger', 'process_wish_queue', 're', 'recognize_media', 'repair_folio_history', 'run_wish_scheduled',
+    'run_wish_sync', 'storage', 'sync_log_handler', 'time', 'urlparse', 'utils',
+]
 
 # 旧符号是领域实现的直接别名，不承载额外流程。
 _create_douban_api = _folio_account_compat._create_douban_api
@@ -95,301 +115,54 @@ def sync_log_handler(self, event_info, played: bool = False):
 
 
 def _event_payload_item(event_info) -> Mapping:
-    """读取播放事件中的原始媒体服务器 Item。"""
-    payload = getattr(event_info, "json_object", None)
-    if not isinstance(payload, Mapping):
-        return {}
-    item = payload.get("Item")
-    return item if isinstance(item, Mapping) else payload
+    '读取播放事件中的原始媒体服务器 Item。'
+    return folio_playback._event_payload_item(event_info, _api=sys.modules[__name__])
 
 
 def _provider_identity(provider_ids: Any, source: MediaSource):
-    """从原始 ProviderIds 中提取指定来源，绕开宿主单身份优先级。"""
-    if not isinstance(provider_ids, Mapping):
-        return None, None
-    for key in _PROVIDER_KEYS.get(source, ()):
-        value = provider_ids.get(key)
-        if value not in (None, "") and str(value).strip() not in {"", "0"}:
-            return source, str(value).strip()
-    return None, None
+    '从原始 ProviderIds 中提取指定来源，绕开宿主单身份优先级。'
+    return folio_playback._provider_identity(provider_ids, source, _api=sys.modules[__name__])
 
 
 def _provider_id_from_item(item: Mapping, source: MediaSource):
-    """兼容媒体服务器把父级来源 ID平铺在 Item 中的字段。"""
-    source, media_id = _provider_identity(item.get("ProviderIds"), source)
-    if source and media_id:
-        return source, media_id
-    names = {
-        MediaSource.TMDB: ("TmdbId", "TMDBId", "tmdb_id", "SeriesTmdbId", "SeriesTMDBId"),
-        MediaSource.Douban: ("DoubanId", "douban_id", "SeriesDoubanId"),
-        MediaSource.Bangumi: ("BangumiId", "bangumi_id", "SeriesBangumiId"),
-    }
-    for key in names.get(source, ()):
-        value = item.get(key)
-        if value not in (None, "") and str(value).strip() not in {"", "0"}:
-            return source, str(value).strip()
-    return None, None
+    '兼容媒体服务器把父级来源 ID平铺在 Item 中的字段。'
+    return folio_playback._provider_id_from_item(item, source, _api=sys.modules[__name__])
 
 
 def _event_media_identity(event_info):
-    """按原始 Douban、TMDB 和稳定来源顺序提取播放事件身份。"""
-    item = _event_payload_item(event_info)
-
-    # WebhookEventInfo.media_source 可能已被宿主按 TMDB 优先级固定；先读原始
-    # ProviderIds，确保真实存在的 Douban ID不会被宿主的单身份适配器遮蔽。
-    source, media_id = _provider_id_from_item(item, MediaSource.Douban)
-    if source and media_id:
-        return source, media_id
-
-    direct_source, direct_id = legacy_identity(
-        media_source=getattr(event_info, "media_source", None),
-        media_id=getattr(event_info, "media_id", None),
-    )
-    if direct_source == MediaSource.Douban and direct_id:
-        return direct_source, direct_id
-    if direct_source == MediaSource.TMDB and direct_id:
-        return direct_source, direct_id
-
-    # 路径标签通常是整理时写入的主 TMDB ID，优先于 Episode 的 TVDB/IMDb。
-    path = str(getattr(event_info, "item_path", None) or item.get("Path") or "")
-    match = re.search(r"(?i)(?:\[|\b)tmdbid\s*[:=]\s*(\d+)", path)
-    if match:
-        return legacy_identity(tmdb_id=match.group(1))
-
-    source, media_id = _provider_id_from_item(item, MediaSource.TMDB)
-    if source and media_id:
-        return source, media_id
-
-    # 保留宿主已选的其它稳定来源，最后才使用其固定优先级结果。
-    if direct_source and direct_id:
-        return direct_source, direct_id
-    source, media_id = MediaServerIdentityHelper.from_provider_ids(item.get("ProviderIds"))
-    if source and media_id:
-        return source, media_id
-    return None, None
+    '按原始 Douban、TMDB 和稳定来源顺序提取播放事件身份。'
+    return folio_playback._event_media_identity(event_info, _api=sys.modules[__name__])
 
 
 def _series_payload_item(event_info) -> Mapping:
-    """读取 Webhook 中可能携带的父级 Series 对象。"""
-    item = _event_payload_item(event_info)
-    for key in ("Series", "SeriesItem", "Parent", "SeriesInfo"):
-        candidate = item.get(key)
-        if isinstance(candidate, Mapping):
-            return candidate
-    return {}
+    '读取 Webhook 中可能携带的父级 Series 对象。'
+    return folio_playback._series_payload_item(event_info, _api=sys.modules[__name__])
 
 
 def _server_names_for_event(event_info) -> list[str]:
-    """返回查询父级 Series 时可尝试的媒体服务器名称。"""
-    payload = getattr(event_info, "json_object", None)
-    names = [
-        getattr(event_info, "server_name", None),
-        payload.get("ServerName") if isinstance(payload, Mapping) else None,
-        payload.get("source") if isinstance(payload, Mapping) else None,
-    ]
-    try:
-        names.extend(MediaServerHelper().get_services().keys())
-    except Exception:
-        pass
-    result = []
-    for name in names:
-        value = str(name or "").strip()
-        if value and value not in result:
-            result.append(value)
-    return result
+    '返回查询父级 Series 时可尝试的媒体服务器名称。'
+    return folio_playback._server_names_for_event(event_info, _api=sys.modules[__name__])
 
 
 @lifecycle.scoped
 def _series_context(plugin, event_info) -> dict:
-    """取得父级 Series 的标题、首播年份和媒体身份。"""
-    item = _event_payload_item(event_info)
-    parent = _series_payload_item(event_info)
-    title = (
-        parent.get("Name") or parent.get("name") or item.get("SeriesName")
-        or item.get("SeriesNamePrimary") or ""
-    )
-    year = (
-        parent.get("ProductionYear") or parent.get("Year") or parent.get("year")
-        or item.get("SeriesProductionYear") or item.get("SeriesYear")
-    )
-    source, media_id = _provider_id_from_item(parent, MediaSource.Douban)
-    if not source:
-        source, media_id = _provider_id_from_item(parent, MediaSource.TMDB)
-    if not source:
-        source, media_id = _provider_id_from_item(parent, MediaSource.Bangumi)
-
-    series_id = getattr(event_info, "item_id", None) or item.get("SeriesId")
-    if series_id:
-        cache = getattr(plugin, FOLIO_SERIES_CACHE_KEY, None)
-        if not isinstance(cache, dict):
-            cache = {}
-            setattr(plugin, FOLIO_SERIES_CACHE_KEY, cache)
-        now = time.monotonic()
-        for key, entry in list(cache.items()):
-            if not isinstance(entry, tuple) or len(entry) != 2 or entry[0] <= now:
-                cache.pop(key, None)
-        server_names = _server_names_for_event(event_info)
-        cache_key = (tuple(server_names), str(series_id))
-        entry = cache.get(cache_key)
-        cached = entry[1] if entry is not None else None
-        if cached is None:
-            cached = None
-            try:
-                chain = MediaServerChain()
-                for server in server_names:
-                    result = chain.iteminfo(server=server, item_id=str(series_id))
-                    lifecycle.checkpoint(plugin)
-                    if result:
-                        cached_source, cached_id = identity_from_media(result)
-                        cached = {
-                            "title": _value_from_mapping(result, "title", "name"),
-                            "year": _value_from_mapping(result, "year", "first_air_date", "release_date"),
-                            "media_source": cached_source,
-                            "media_id": cached_id,
-                        }
-                        break
-            except lifecycle.RunStopped:
-                raise
-            except Exception as err:
-                logger.debug(f"查询父级 Series 失败 {series_id}：{err}")
-            lifecycle.checkpoint(plugin)
-            while len(cache) >= FOLIO_SERIES_CACHE_LIMIT:
-                cache.pop(next(iter(cache)))
-            ttl = FOLIO_SERIES_CACHE_SECONDS if cached else FOLIO_SERIES_MISS_CACHE_SECONDS
-            cache[cache_key] = (time.monotonic() + ttl, cached or {})
-        if cached:
-            title = _value_from_mapping(cached, "title", "name") or title
-            year = _value_from_mapping(cached, "year", "first_air_date", "release_date") or year
-            if isinstance(year, str):
-                year_match = re.search(r"(?:19|20)\d{2}", year)
-                year = year_match.group(0) if year_match else year
-            cached_source, cached_id = identity_from_media(cached)
-            if cached_source and cached_id and source != MediaSource.Douban:
-                source, media_id = cached_source, cached_id
-
-    if isinstance(year, str):
-        year_match = re.search(r"(?:19|20)\d{2}", year)
-        year = year_match.group(0) if year_match else year
-    return {
-        "title": str(title or "").strip(),
-        "year": str(year or "").strip(),
-        "media_source": source,
-        "media_id": media_id,
-    }
+    '取得父级 Series 的标题、首播年份和媒体身份。'
+    return folio_playback._series_context(plugin, event_info, _api=sys.modules[__name__])
 
 
 def _process_tv_show(self, event_info, processed: dict, played: bool = False):
-    context = _series_context(self, event_info)
-    item_name = str(getattr(event_info, "item_name", None) or "")
-    idx = item_name.find(" S")
-    title = context["title"] or (item_name[:idx] if idx >= 0 else item_name)
-    season_id, episode_id = map(int, [event_info.season_id, event_info.episode_id])
-    media_source = context.get("media_source")
-    media_id = context.get("media_id")
-    if not media_source or not media_id:
-        media_source, media_id = _event_media_identity(event_info)
-    if not played:
-        logger.info(f"开始播放 {title} 第{season_id}季 第{episode_id}集")
-    meta = MetaInfo(title)
-    meta.begin_season = season_id
-    meta.type = MediaType("电视剧")
-    if context.get("year"):
-        meta.year = context["year"]
-    mediainfo = _recognize_media(meta, media_source=media_source, media_id=media_id)
-    if mediainfo and not _recognized_media_matches_meta(mediainfo, meta):
-        logger.warning(
-            f"父级 Series 识别结果年份不匹配：{title} {meta.year} -> "
-            f"{getattr(mediainfo, 'title', '')} {getattr(mediainfo, 'year', '')}"
-        )
-        mediainfo = None
-    if not mediainfo:
-        logger.warning(f'标题：{title}，媒体身份：{media_source}/{media_id}，尝试仅使用标题识别')
-        meta.tmdbid = None
-        mediainfo = _recognize_title_media(meta)
-        if not mediainfo:
-            logger.error('仍然未识别到媒体信息')
-            return
-    origin = _playback_origin(mediainfo, "TV", season_id)
-    library_context = folio_library.playback_context(event_info)
-    noted_library_time = False
-    if library_context:
-        origin["mediaserver"] = library_context
-        if folio_record.library_key(origin):
-            folio_watch.observe(self, origin, event_info, processed, played=played)
-            noted_library_time = True
-        library = folio_library.load_season(self, origin)
-        if not library:
-            origin["library_season"] = {}
-            wait_key, _ = folio_record.find_record(self._wait_process or {}, origin, title)
-            _save_waiting_playback(self, wait_key, title, "do", event_info.item_type, origin,
-                                   {"resolved": False, "reason": "实际媒体库分季暂不可核验"})
-            return
-        origin = folio_library.bind_season(origin, library)
-    if not noted_library_time:
-        folio_watch.observe(self, origin, event_info, processed, played=played)
-    if episode_id < 2 and self._folio_first:
-        logger.info("已记录首次播放时间，第1集活动不同步到豆瓣档案")
-        return
-    episodes = mediainfo.seasons.get(season_id, mediainfo.seasons.get(str(season_id), []))
-    if library_context:
-        episodes = origin["library_season"]["episode_numbers"]
-    title = utils.format_title(title, season_id)
-    # 开始播放末集只证明在看；缺少库内上下文也不能绕过明确已看事件。
-    finished = bool(episodes) and episode_id == max(episodes)
-    status = "collect" if finished and played else "do"
-    _, previous = folio_record.find_record(processed, origin, title)
-    if (folio_record.origin_key(previous.get("origin") or {}) == folio_record.origin_key(origin)
-            and folio_record.already_synced(previous, status)):
-        logger.info(f"{title} 相同播放身份已同步，不重复处理")
-        return
-    if _sync_to_douban(self, title, status, event_info.item_type, processed, mediainfo, origin=origin):
-        self._wait_process = storage.read_folio_wait(self)
-        due = [(key, value) for key, value in self._wait_process.items()
-               if folio_retry.is_due(value, value.get("origin") or {}, value["status"])]
-        if due:
-            logger.info(f"尝试同步之前同步失败的条目，本轮到期 {len(due)} 条")
-        for k, v in due:
-            retry_title = v.get("display_title") or v.get("subject_name") or k
-            logger.info(f"尝试同步: {retry_title}")
-            _sync_to_douban(self, retry_title, v["status"], v["type"], processed, None, origin=v.get("origin"))
+    '按播放事件核验剧集季并推进观影状态。'
+    return folio_playback._process_tv_show(self, event_info, processed, played, _api=sys.modules[__name__])
 
 
 def _process_movie(self, event_info, processed: dict, played: bool = False):
-    title = event_info.item_name
-    if not played:
-        logger.info(f"开始播放 {title}")
-    meta = MetaInfo(title)
-    meta.type = MediaType("电影")
-    media_source, media_id = _event_media_identity(event_info)
-    mediainfo = _recognize_media(meta, media_source=media_source, media_id=media_id)
-    if not mediainfo:
-        logger.warning(f'标题：{title}，媒体身份：{media_source}/{media_id}，尝试仅使用标题识别')
-        meta.tmdbid = None
-        mediainfo = _recognize_media(meta)
-        if not mediainfo:
-            logger.error('仍然未识别到媒体信息')
-            return
-    origin = _playback_origin(mediainfo, "MOV")
-    library_context = folio_library.playback_context(event_info)
-    if library_context:
-        origin["mediaserver"] = library_context
-    _, previous = folio_record.find_record(processed, origin, title)
-    if previous:
-        logger.info(f"{title} 已同步到豆瓣在看，不处理")
-        return
-    _sync_to_douban(self, title, "collect", event_info.item_type, processed, mediainfo, origin=origin)
+    '识别电影播放身份并同步看过状态。'
+    return folio_playback._process_movie(self, event_info, processed, played, _api=sys.modules[__name__])
 
 
 def _playback_origin(mediainfo, media_type: str, season=None) -> dict:
-    """保存播放器实际使用的媒体身份、季号和剧集组。"""
-    source, media_id = identity_from_media(mediainfo)
-    return {
-        "media_source": getattr(source, "value", source) or "",
-        "media_id": str(media_id or ""),
-        "type": folio_record.media_kind(media_type),
-        "season": season,
-        "episode_group": str(getattr(mediainfo, "episode_group", None) or ""),
-    }
+    '保存播放器实际使用的媒体身份、季号和剧集组。'
+    return folio_playback._playback_origin(mediainfo, media_type, season, _api=sys.modules[__name__])
 
 
 def _recognize_media(
@@ -398,485 +171,105 @@ def _recognize_media(
     media_id=None,
     tmdb_id: Optional[int] = None,
 ):
-    """通过 V3 媒体身份对识别豆瓣时间条目。"""
-    return recognize_media(
-        MediaChain(),
-        meta=meta,
-        mtype=meta.type,
-        media_source=media_source,
-        media_id=media_id,
-        tmdb_id=tmdb_id,
-        cache=True,
-    )
+    '通过 V3 媒体身份对识别豆瓣时间条目。'
+    return folio_subject._recognize_media(meta, media_source, media_id, tmdb_id, _api=sys.modules[__name__])
 
 
 def _recognized_media_matches_meta(mediainfo, meta) -> bool:
-    """校验识别结果的类型、标题和父级年份。"""
-    expected_type = getattr(meta, "type", None)
-    actual_type = getattr(mediainfo, "type", None)
-    if expected_type and actual_type and actual_type != expected_type:
-        return False
-    expected_year = str(getattr(meta, "year", None) or "").strip()
-    actual_year = str(getattr(mediainfo, "year", None) or "").strip()
-    if expected_year and actual_year and expected_year != actual_year[:4]:
-        return False
-    expected_title = _normalize_subject_title(getattr(meta, "title", ""))
-    actual_title = _normalize_subject_title(getattr(mediainfo, "title", ""))
-    return not expected_title or not actual_title or expected_title == actual_title
+    '校验识别结果的类型、标题和父级年份。'
+    return folio_subject._recognized_media_matches_meta(mediainfo, meta, _api=sys.modules[__name__])
 
 
 def _recognize_title_media(meta):
-    """按标题、年份和类型筛选媒体候选，歧义时拒绝盲选。"""
-    try:
-        candidates = MediaChain().search_medias(meta, media_source=MediaSource.TMDB) or []
-    except Exception as err:
-        logger.debug(f"标题候选搜索不可用，回退标准识别：{err}")
-        return _recognize_media(meta)
-
-    valid = [candidate for candidate in candidates if _recognized_media_matches_meta(candidate, meta)]
-    unique = []
-    seen = set()
-    for candidate in valid:
-        source, media_id = identity_from_media(candidate)
-        identity = (str(source or ""), str(media_id or ""))
-        if identity == ("", "") or identity in seen:
-            continue
-        seen.add(identity)
-        unique.append(candidate)
-    if len(unique) == 1:
-        return unique[0]
-    if len(unique) > 1:
-        logger.warning(
-            f"标题识别存在多个同名同年候选，拒绝盲选：{getattr(meta, 'title', '')} {getattr(meta, 'year', '')}"
-        )
-        return None
-    return _recognize_media(meta)
+    '按标题、年份和类型筛选媒体候选，歧义时拒绝盲选。'
+    return folio_subject._recognize_title_media(meta, _api=sys.modules[__name__])
 
 
 def _normalize_subject_title(value: str) -> str:
-    """清理年份、季号和标点，生成豆瓣条目标题比较键。"""
-    text = str(value or "").strip()
-    text = re.sub(r"\s*[（(]?\s*(?:19|20)\d{2}\s*[）)]?\s*$", "", text)
-    text = re.sub(r"\s*(?:第\s*\d+\s*季|第\s*[一二三四五六七八九十]+\s*季|S\s*\d+|Season\s*\d+)\s*$", "", text, flags=re.IGNORECASE)
-    return re.sub(r"[^0-9A-Za-z\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+", "", text).casefold()
+    '清理年份、季号和标点，生成豆瓣条目标题比较键。'
+    return folio_subject._normalize_subject_title(value, _api=sys.modules[__name__])
 
 
 def _subject_title_matches(query: str, candidate: str) -> bool:
-    """判断豆瓣搜索候选是否与目标主标题精确对应。"""
-    query_key = _normalize_subject_title(query)
-    candidate_key = _normalize_subject_title(candidate)
-    return bool(query_key and candidate_key and query_key == candidate_key)
+    '判断豆瓣搜索候选是否与目标主标题精确对应。'
+    return folio_subject._subject_title_matches(query, candidate, _api=sys.modules[__name__])
 
 
 def _media_type_for_douban(media_type: str) -> MediaType:
-    """把媒体服务器类型转换为 V3 豆瓣链媒体类型。"""
-    value = str(media_type or "").strip().upper()
-    return MediaType.TV if value in {"TV", "电视剧", "剧集", "SERIES"} else MediaType.MOVIE
+    '把媒体服务器类型转换为 V3 豆瓣链媒体类型。'
+    return folio_subject._media_type_for_douban(media_type, _api=sys.modules[__name__])
 
 
 def _media_season(title: str, mediainfo=None) -> Optional[int]:
-    """提取跨源转换需要的剧集季号。"""
-    explicit = re.search(r"(?:第\s*(\d+)\s*季|\bS(\d+)\b)", title, re.IGNORECASE)
-    value = next((part for part in explicit.groups() if part), None) if explicit else None
-    if value is None:
-        value = getattr(mediainfo, "season", None) if mediainfo is not None else None
-    if value is None:
-        value = getattr(MetaInfo(title), "begin_season", None)
-    try:
-        return int(value) if value is not None else None
-    except (TypeError, ValueError):
-        return None
+    '提取跨源转换需要的剧集季号。'
+    return folio_subject._media_season(title, mediainfo, _api=sys.modules[__name__])
 
 
 def _value_from_mapping(value, *keys):
-    """从字典或对象读取第一个非空字段。"""
-    for key in keys:
-        current = value.get(key) if isinstance(value, Mapping) else getattr(value, key, None)
-        if current not in (None, ""):
-            return current
-    return None
+    '从字典或对象读取第一个非空字段。'
+    return folio_subject._value_from_mapping(value, *keys, _api=sys.modules[__name__])
 
 
 def _poster_from_douban(value) -> str:
-    """从豆瓣转换结果或媒体对象中提取海报地址。"""
-    direct = _value_from_mapping(value, "poster_path", "cover_url", "image", "poster")
-    if direct:
-        return str(direct)
-    for key in ("pic", "cover", "cover_img"):
-        nested = _value_from_mapping(value, key)
-        if isinstance(nested, Mapping):
-            poster = _value_from_mapping(nested, "large", "normal", "url")
-            if poster:
-                return str(poster)
-    return ""
+    '从豆瓣转换结果或媒体对象中提取海报地址。'
+    return folio_subject._poster_from_douban(value, _api=sys.modules[__name__])
 
 
 def _is_douban_poster_url(value: str) -> bool:
-    """识别旧档案中的豆瓣原图地址。"""
-    host = (urlparse(str(value or "")).hostname or "").lower().rstrip(".")
-    return bool(re.fullmatch(r"img\d*\.doubanio\.com", host))
+    '识别旧档案中的豆瓣原图地址。'
+    return folio_subject._is_douban_poster_url(value, _api=sys.modules[__name__])
 
 
 def _poster_from_tmdb_media(value) -> str:
-    """仅从明确拥有 TMDB 身份的媒体对象提取海报。"""
-    source, media_id = identity_from_media(value)
-    poster = _value_from_mapping(value, "poster_path", "poster", "image")
-    if source == MediaSource.TMDB and media_id and poster:
-        return str(poster)
-    return ""
+    '仅从明确拥有 TMDB 身份的媒体对象提取海报。'
+    return folio_subject._poster_from_tmdb_media(value, _api=sys.modules[__name__])
 
 
 def _canonical_douban_id_from_poster(poster: str, current_id: str = "") -> str:
-    """只修复已核实的真人版错配，不从共用海报推断任意分季身份。"""
-    if str(current_id) != "35861087":
-        return ""
-    normalized = str(poster or "").split("?", 1)[0].rstrip("/")
-    if not normalized:
-        return ""
-    for douban_id, fallback in _FOLIO_TMDB_POSTER_FALLBACKS.items():
-        expected = str(fallback.get("poster_path") or "").split("?", 1)[0].rstrip("/")
-        if douban_id == "34925294" and expected and normalized == expected:
-            return str(douban_id)
-    return ""
+    '只修复已核实的真人版错配，不从共用海报推断任意分季身份。'
+    return folio_subject._canonical_douban_id_from_poster(poster, current_id, _api=sys.modules[__name__])
 
 
 def _douban_match_from_identity(title: str, media_type: str, mediainfo=None):
-    """用已确认的媒体身份转换豆瓣条目，不成功时不退化为标题搜索。"""
-    source, media_id = identity_from_media(mediainfo) if mediainfo is not None else (None, None)
-    if not source or not media_id:
-        return None, None, "", False
-    if source == MediaSource.Douban:
-        return (
-            _value_from_mapping(mediainfo, "title", "name") or title,
-            str(media_id),
-            _poster_from_douban(mediainfo),
-            True,
-        )
-    chain = MediaChain()
-    season = _media_season(title, mediainfo)
-    conversion_kwargs = {
-        "target_source": MediaSource.Douban,
-        "media_source": source,
-        "media_id": str(media_id),
-        "mtype": _media_type_for_douban(media_type),
-        "season": season,
-    }
-    try:
-        converted = chain.convert_media_identity(**conversion_kwargs)
-        if not converted and season is not None:
-            logger.info(f"{title} 未匹配到分季豆瓣条目，尝试复用整剧媒体身份")
-            conversion_kwargs["season"] = None
-            converted = chain.convert_media_identity(**conversion_kwargs)
-    except Exception as err:
-        logger.warning(f"{title} 媒体身份转换豆瓣失败：{err}")
-        return None, None, "", True
-    subject_id = _value_from_mapping(converted, "id", "douban_id", "doubanid", "media_id")
-    if not subject_id:
-        return None, None, "", True
-    return (
-        _value_from_mapping(converted, "title", "name") or title,
-        str(subject_id),
-        _poster_from_douban(converted),
-        True,
-    )
+    '用已确认的媒体身份转换豆瓣条目，不成功时不退化为标题搜索。'
+    return folio_subject._douban_match_from_identity(title, media_type, mediainfo, _api=sys.modules[__name__])
 
 
 def _load_douban_media(subject_id: str, title: str, media_type: str):
-    """按豆瓣 subject ID 回读媒体详情，用于补齐正式名称和海报。"""
-    meta = MetaInfo(title)
-    meta.type = _media_type_for_douban(media_type)
-    try:
-        return _recognize_media(
-            meta,
-            media_source=MediaSource.Douban,
-            media_id=str(subject_id),
-        )
-    except Exception as err:
-        logger.warning(f"回读豆瓣 subject {subject_id} 详情失败：{err}")
-        return None
+    '按豆瓣 subject ID 回读媒体详情，用于补齐正式名称和海报。'
+    return folio_subject._load_douban_media(subject_id, title, media_type, _api=sys.modules[__name__])
 
 
 def _load_tmdb_media(tmdb_id: str, title: str, media_type: str, year: str = ""):
-    """按 TMDB ID 回读媒体详情，用于取得官方 TMDB 海报。"""
-    meta = MetaInfo(title)
-    meta.type = _media_type_for_douban(media_type)
-    if year:
-        meta.year = str(year)
-    try:
-        return _recognize_media(
-            meta,
-            media_source=MediaSource.TMDB,
-            media_id=str(tmdb_id),
-        )
-    except Exception as err:
-        logger.warning(f"回读 TMDB {tmdb_id} 详情失败：{err}")
-        return None
+    '按 TMDB ID 回读媒体详情，用于取得官方 TMDB 海报。'
+    return folio_subject._load_tmdb_media(tmdb_id, title, media_type, year, _api=sys.modules[__name__])
 
 
 def _tmdb_poster_for_record(self, title: str, record: Mapping, detail=None) -> str:
-    """把豆瓣时间记录转换为 TMDB 海报，失败时使用已核对的精确兜底。"""
-    if record.get("identity_status") == "verified" and record.get("origin"):
-        # 经分季核验后只复用该季的图片依据，不能退回首部的固定海报。
-        return str((record.get("season_facts") or {}).get("poster_path") or "")
-    source, media_id = identity_from_media(record)
-    if not source or not media_id:
-        return ""
-
-    # 已经核对过的历史记录直接使用固定 TMDB 地址，避免恢复过程再次受标题、
-    # 年份或第三方转换服务波动影响。
-    fallback = _FOLIO_TMDB_POSTER_FALLBACKS.get(str(media_id)) if source == MediaSource.Douban else None
-    if fallback:
-        logger.info(f"{title} 使用已核对的 TMDB 海报：{fallback['tmdb_id']}")
-        return fallback["poster_path"]
-
-    subject_name = str(record.get("subject_name") or title)
-    media_type = str(record.get("type") or "TV")
-    year = str(record.get("year") or "")
-    detail_source, detail_id = identity_from_media(detail) if detail is not None else (None, None)
-    tmdb_id = (
-        str(detail_id)
-        if detail_source == MediaSource.TMDB and detail_id
-        else str(media_id) if source == MediaSource.TMDB else ""
-    )
-    if source == MediaSource.Douban and not (detail_source == MediaSource.TMDB and detail_id):
-        try:
-            converted_source, converted_id = convert_identity(
-                MediaChain(),
-                target_source=MediaSource.TMDB,
-                media_source=source,
-                media_id=media_id,
-                mtype=_media_type_for_douban(media_type),
-                season=_media_season(subject_name, detail),
-            )
-        except Exception as err:
-            logger.warning(f"{title} 豆瓣 ID {media_id} 转换 TMDB 失败：{err}")
-            converted_source, converted_id = None, None
-        if converted_source == MediaSource.TMDB and converted_id:
-            tmdb_id = str(converted_id)
-
-    if tmdb_id:
-        tmdb_media = _load_tmdb_media(tmdb_id, subject_name, media_type, year=year)
-        poster = _poster_from_tmdb_media(tmdb_media)
-        if poster:
-            return poster
-
-    return ""
+    '把豆瓣时间记录转换为 TMDB 海报，失败时使用已核对的精确兜底。'
+    return folio_subject._tmdb_poster_for_record(self, title, record, detail, _api=sys.modules[__name__])
 
 
 def _resolve_douban_subject(self, title: str, media_type: str, mediainfo=None, api=None):
-    """按身份转换、失败记录和严格标题搜索顺序解析豆瓣 subject。"""
-    name, subject_id, poster, had_identity = _douban_match_from_identity(title, media_type, mediainfo)
-    if subject_id:
-        return name, subject_id, poster
-
-    wait_record = (self._wait_process or {}).get(title) or {}
-    wait_source, wait_id = legacy_identity(
-        media_source=wait_record.get("media_source"),
-        media_id=wait_record.get("media_id"),
-        douban_id=wait_record.get("subject_id"),
-    )
-    subject_id = str(wait_id or "") if wait_source == MediaSource.Douban else ""
-    if subject_id:
-        name = wait_record.get("subject_name") or title
-        poster = wait_record.get("poster_path") or wait_record.get("poster") or ""
-        return name, subject_id, poster
-
-    if had_identity:
-        logger.warning(f"{title} 已有媒体身份但未转换出豆瓣 ID，跳过标题兜底")
-        return None, None, ""
-
-    dh = api or _create_douban_api(self)
-    search = f"{title} {getattr(mediainfo, 'year', '')}".strip() if mediainfo and getattr(mediainfo, "year", None) else title
-    name, subject_id = dh.get_subject_id(title=search)
-    if not subject_id and search != title:
-        logger.info(f"带年份搜索无结果，回退到原标题: {title}")
-        name, subject_id = dh.get_subject_id(title=title)
-    if subject_id and not _subject_title_matches(title, name):
-        logger.warning(f"豆瓣候选标题不匹配，拒绝写入：{title} -> {name}")
-        return None, None, ""
-    return name, subject_id, ""
+    '按身份转换、失败记录和严格标题搜索顺序解析豆瓣 subject。'
+    return folio_subject._resolve_douban_subject(self, title, media_type, mediainfo, api, _api=sys.modules[__name__])
 
 
 def _validated_playback_subject(title, mediainfo, origin, previous, waiting):
-    """已核验的季身份可复用，否则先执行严格分季匹配。"""
-    for record in (previous, waiting):
-        if (record.get("identity_status") == "verified"
-                and (not folio_record.library_key(origin) or record.get("identity_scope") == "library_season")
-                and folio_record.origin_key(record.get("origin") or {}) == folio_record.origin_key(origin)
-                and record.get("subject_id")):
-            return {
-                "resolved": True, "subject_id": str(record["subject_id"]),
-                "subject_name": record.get("subject_name") or title,
-                "poster_path": record.get("poster_path") or (record.get("season_facts") or {}).get("poster_path") or "",
-                 "identity_scope": record.get("identity_scope") or "season",
-                "related_subjects": record.get("related_subjects") or [],
-                "facts": record.get("season_facts") or {},
-            }
-    try:
-        chain = MediaChain()
-        if mediainfo is None:
-            mediainfo = folio_media.load_playback_media(chain, origin, title)
-        if mediainfo is None:
-            return {"resolved": False, "reason": "缺少可核验的原始播放媒体"}
-        return folio_media.resolve_tv_subject(chain, mediainfo, origin)
-    except (folio_media.FolioLookupError, ValueError, TypeError, AttributeError) as err:
-        logger.warning(f"{title} 分季媒体查询失败：{type(err).__name__}", exc_info=True)
-        return {"resolved": False, "reason": "分季媒体查询失败，等待后续重试"}
+    '已核验的季身份可复用，否则先执行严格分季匹配。'
+    return folio_sync._validated_playback_subject(title, mediainfo, origin, previous, waiting, _api=sys.modules[__name__])
 
 
 def _save_waiting_playback(self, key, title, status, media_type, origin, verified, poster=""):
-    """按播放身份保留待重试项，不让后来的在看事件覆盖看过状态。"""
-    self._wait_process = self._wait_process or {}
-    previous = self._wait_process.get(key) or {}
-    record = {
-        **previous, "display_title": title,
-        "status": "collect" if previous.get("status") == "collect" else status,
-        "type": media_type,
-    }
-    if origin:
-        record["origin"] = dict(origin)
-    if verified:
-        record["identity_status"] = "verified" if verified.get("resolved") else "unresolved"
-        record["identity_reason"] = verified.get("reason") or ""
-        record["season_facts"] = verified.get("facts") or {}
-        if not verified.get("resolved"):
-            folio_retry.defer(record, previous)
-    if verified.get("resolved"):
-        record.update({
-            "subject_id": str(verified["subject_id"]),
-            "subject_name": verified["subject_name"],
-            "media_source": MediaSource.Douban.value,
-            "media_id": str(verified["subject_id"]),
-            "identity_scope": verified["identity_scope"], "poster_path": poster,
-        })
-    self._wait_process[key] = record
-    storage.save_folio_wait(self, self._wait_process)
+    '按播放身份保留待重试项，不让后来的在看事件覆盖看过状态。'
+    return folio_sync._save_waiting_playback(self, key, title, status, media_type, origin, verified, poster, _api=sys.modules[__name__])
 
 
 def _sync_to_douban(
     self, title: str, status: str, mediaType: str, processed: dict, mediainfo=None, *, origin=None,
 ) -> bool:
-    """按播放身份核验并同步，未确认的剧集季禁止写入豆瓣。"""
-    is_tv = folio_record.media_kind(mediaType) == "tv"
-    if is_tv and not origin and mediainfo is not None:
-        origin = _playback_origin(mediainfo, mediaType, _media_season(title, mediainfo) or 1)
-    if is_tv and not folio_record.origin_key(origin or {}):
-        logger.warning(f"{title} 缺少原始播放身份，保留旧待重试条目，暂不写入豆瓣")
-        return False
-    record_key, previous = folio_record.find_record(processed, origin or {}, title)
-    if previous.get("identity_scope") == "library_season" and not folio_record.library_key(origin or {}):
-        # 已修复的真实季接管旧 Cours 待重试项，不能重新写回旧分组身份。
-        origin = previous["origin"]
-    if (is_tv and origin and not origin.get("library_season")
-            and (origin.get("mediaserver") or (is_tv and mediainfo is None))):
-        # 旧重试没有服务器字段时也先查唯一库内季，避免新旧剧集组各写一条。
-        library = folio_library.load_season(self, origin, refresh=True)
-        if not library and origin.get("mediaserver"):
-            wait_key, _ = folio_record.find_record(self._wait_process or {}, origin, title)
-            _save_waiting_playback(self, wait_key, title, status, mediaType, origin,
-                                   {"resolved": False, "reason": "实际媒体库分季暂不可核验"})
-            return False
-        if library:
-            origin = folio_library.bind_season(origin, library)
-            record_key, previous = folio_record.find_record(processed, origin, title)
-    wait_key, waiting = folio_record.find_record(self._wait_process or {}, origin or {}, title)
-    same_waiting_origin = folio_record.origin_key(waiting.get("origin") or {}) == folio_record.origin_key(origin or {})
-    if waiting.get("status") == "collect" and same_waiting_origin:
-        status = "collect"
-    if (origin and folio_record.origin_key(previous.get("origin") or {}) == folio_record.origin_key(origin)
-            and folio_record.already_synced(previous, status)):
-        return True
-    if is_tv and not folio_retry.is_due(waiting, origin or {}, status):
-        return False
-    logger.info(f"开始尝试获取 {title} 豆瓣id")
-    dh = _create_douban_api(self)
-    verified = {}
-    if is_tv:
-        verified = _validated_playback_subject(title, mediainfo, origin, previous, waiting)
-        if not verified.get("resolved"):
-            if folio_retry.failure_changed(waiting, origin or {}, status, verified.get("reason") or ""):
-                logger.warning(f"{title} 分季身份待核实，暂不写入豆瓣：{verified.get('reason', '')}")
-            _save_waiting_playback(self, wait_key, title, status, mediaType, origin, verified)
-            return False
-        name, sid, poster = verified["subject_name"], verified["subject_id"], verified.get("poster_path", "")
-    else:
-        name, sid, poster = _resolve_douban_subject(self, title, mediaType, mediainfo, api=dh)
-    if sid and not poster:
-        detail = _load_douban_media(sid, name or title, mediaType)
-        if detail:
-            name = _value_from_mapping(detail, "title", "name") or name or title
-            poster = _poster_from_douban(detail)
-    # 已核验条目优先使用各自的豆瓣海报，缺图时沿用 TMDB 回退。
-    poster = poster or _FOLIO_TMDB_POSTER_FALLBACKS.get(str(sid), {}).get("poster_path", "")
-    if not poster:
-        poster = _poster_from_tmdb_media(mediainfo)
-    if not poster:
-        poster = _tmdb_poster_for_record(
-            self,
-            title,
-            {
-                "media_source": MediaSource.Douban.value,
-                "media_id": str(sid or ""),
-                "subject_name": name or title,
-                "type": mediaType,
-            },
-            detail=mediainfo,
-        )
-    if sid:
-        logger.info(f"查询：{title} => 匹配豆瓣：{name}")
-        lifecycle.checkpoint(self)
-        if dh.set_watching_status(subject_id=sid, status=status, private=self._folio_private):
-            lifecycle.checkpoint(self)
-            record = {
-                **previous,
-                "subject_id": sid, "subject_name": name or title,
-                "media_source": MediaSource.Douban.value, "media_id": str(sid),
-                **folio_watch.sync_fields(self, origin or {}, previous),
-                "poster_path": poster,
-                "type": "电视剧" if is_tv else "电影",
-                "watch_status": status,
-            }
-            if origin:
-                record["origin"] = dict(origin)
-                record["display_title"] = (folio_record.library_title(name or title)
-                                           if folio_record.library_key(origin) else name or title)
-            if verified:
-                record.update({
-                    "identity_status": "verified", "identity_scope": verified["identity_scope"],
-                    "season_facts": verified.get("facts") or {},
-                    "related_subjects": verified.get("related_subjects") or [],
-                    "season_label": f"第{origin['season']}季" if origin.get("season") is not None else "",
-                })
-            processed[record_key] = record
-            if wait_key in (self._wait_process or {}):
-                del self._wait_process[wait_key]
-            storage.save_folio_data(self, processed)
-            storage.save_folio_wait(self, self._wait_process)
-            logger.info(f"{title} 同步到档案成功")
-            _send_folio_notification(self, True, f"《{title}》已成功同步到豆瓣档案。")
-            return True
-        logger.error(f'{title} 同步到档案失败')
-        if verified:
-            _save_waiting_playback(self, wait_key, title, status, mediaType, origin, verified, poster)
-        else:
-            self._wait_process = self._wait_process or {}
-            self._wait_process[wait_key] = {
-                "subject_id": sid,
-                "subject_name": name or title,
-                "media_source": MediaSource.Douban.value,
-                "media_id": str(sid),
-                "status": status,
-                "poster_path": poster,
-                "type": mediaType,
-            }
-            if origin:
-                self._wait_process[wait_key]["origin"] = dict(origin)
-            storage.save_folio_wait(self, self._wait_process)
-        logger.error(f'{title} 添加到待同步列表')
-        _send_folio_notification(self, False, f"《{title}》同步到豆瓣档案失败")
-    else:
-        logger.warning(f"获取 {title} subject_id 失败")
-    return False
+    '按播放身份核验并同步，未确认的剧集季禁止写入豆瓣。'
+    return folio_sync._sync_to_douban(self, title, status, mediaType, processed, mediainfo, origin=origin, _api=sys.modules[__name__])
 
 
 def repair_folio_history(self) -> int:
