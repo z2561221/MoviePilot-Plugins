@@ -5,7 +5,14 @@ import datetime
 from app.schemas.types import MessageType
 from app.sdk.logging import logger
 
+from ..adapter import notification as notification_adapter
 from ..adapter.douban_account import DoubanApi
+from ..model.notification import (
+    build_account_alert_card,
+    build_folio_sync_card,
+    build_wish_sync_card,
+    redact_credentials,
+)
 from . import lifecycle
 
 WISH_NOTIFY_THROTTLE_SECONDS = 6 * 60 * 60
@@ -56,14 +63,21 @@ def check_cookie_periodically(self) -> None:
 
 
 def _send_folio_notification(self, success: bool, message: str):
+    """遵循观影通知开关投递脱敏卡片，旧宿主保留原标题与时间正文。"""
     if not self._folio_notify:
         return
     t = f"豆瓣观影档案 {'成功' if success else '失败'}"
-    msg = message.strip() + f"\n时间：{datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
+    message = redact_credentials(message, (getattr(self, "_folio_cookie", ""),)).strip()
+    timestamp = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    msg = message + f"\n时间：{timestamp}"
     try:
-        self.post_message(mtype=MessageType.Plugin, title=t, text=msg, parse_mode="plain")
+        notification_adapter.post_card(
+            self, mtype=MessageType.Plugin,
+            card=build_folio_sync_card(success=success, message=message, time=timestamp),
+            legacy_title=t, legacy_text=msg,
+        )
     except Exception as e:
-        logger.error(f'{self.plugin_name} 发送通知失败: {e}')
+        logger.error(f'{self.plugin_name} 发送通知失败: {type(e).__name__}')
 
 
 
@@ -90,10 +104,16 @@ def _send_failure_notification(
     last_ts = float(last_map.get(throttle_key, 0) or 0)
     if throttle_seconds and now_ts - last_ts < throttle_seconds:
         return
-    msg = message.strip() + f"\n时间：{datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
+    message = redact_credentials(message, (getattr(self, "_folio_cookie", ""),)).strip()
+    timestamp = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    msg = message + f"\n时间：{timestamp}"
     try:
-        self.post_message(mtype=MessageType.Plugin, title=title, text=msg, parse_mode="plain")
+        title = redact_credentials(title, (getattr(self, "_folio_cookie", ""),))
+        card = (build_wish_sync_card(message=message, time=timestamp) if title == "豆瓣想看同步失败"
+                else build_account_alert_card(title=title, message=message, time=timestamp))
+        notification_adapter.post_card(self, mtype=MessageType.Plugin, card=card,
+                                       legacy_title=title, legacy_text=msg)
         last_map[throttle_key] = now_ts
         self._wish_notification_last_times = last_map
     except Exception as e:
-        logger.error(f'{self.plugin_name} 发送同步想看通知失败: {e}')
+        logger.error(f'{self.plugin_name} 发送同步想看通知失败: {type(e).__name__}')

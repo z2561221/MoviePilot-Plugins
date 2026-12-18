@@ -9,6 +9,7 @@ from app.sdk.logging import logger
 
 from ..adapter import notification as notification_adapter
 from ..model.identity import identity_payload
+from ..model.notification import build_observation_entry_card
 from ..storage import records as storage
 from . import lifecycle
 
@@ -65,16 +66,22 @@ def is_observing(item: dict) -> bool:
     )))
 
 
-def message_text(item: dict, rank: dict, days: int) -> str:
-    """通知明确指出尚未订阅，并展示观察期限。"""
-    title = str(item.get("title") or "未命名条目")[:160]
-    season = item.get("season")
-    season_text = f" · 第 {season} 季" if season is not None else ""
+def observation_deadline(item: dict, days: int) -> str:
+    """根据已有观察起点计算展示期限，坏日期沿用旧提示。"""
     try:
         start = datetime.datetime.strptime(item["first_seen"], "%Y-%m-%d %H:%M:%S")
         deadline = (start + datetime.timedelta(days=days)).strftime("%Y-%m-%d %H:%M")
     except (KeyError, TypeError, ValueError):
         deadline = "以观察区显示为准"
+    return deadline
+
+
+def message_text(item: dict, rank: dict, days: int) -> str:
+    """通知明确指出尚未订阅，并展示观察期限。"""
+    title = str(item.get("title") or "未命名条目")[:160]
+    season = item.get("season")
+    season_text = f" · 第 {season} 季" if season is not None else ""
+    deadline = observation_deadline(item, days)
     return (
         f"{title}{season_text}\n榜单：{str(rank.get('name') or rank['key'])[:100]}\n"
         f"观察期：{days} 天，预计到期 {deadline}\n"
@@ -96,6 +103,7 @@ def send_pending(plugin, rank: dict) -> None:
 
 
 def _send_pending(plugin, rank: dict) -> None:
+    """逐渠道认领后投递卡片，保留七天期限与原通知分类。"""
     from . import observation_actions
 
     history = storage.read_rank_history(plugin, rank["key"])
@@ -116,15 +124,20 @@ def _send_pending(plugin, rank: dict) -> None:
             notice["state"] = "expired"
             storage.save_rank_history(plugin, rank["key"], history)
             continue
+        days = int(getattr(plugin, "_observe_days", 0))
+        card = build_observation_entry_card(
+            title=item.get("title"), season=item.get("season"), rank_name=rank.get("name") or rank["key"],
+            days=days, deadline=observation_deadline(item, days), link=link,
+        )
         failed = False
         for route in routes:
             route_key = f"{route['id']}:{route['name']}"
             if route_key in notice["attempted"]:
                 continue
             payload = {
-                "source": route["name"], "mtype": mtype, "title": "豆瓣中心 · 进入观察区",
-                "text": message_text(item, rank, int(getattr(plugin, "_observe_days", 0))),
-                "link": link, "parse_mode": "plain",
+                "source": route["name"], "mtype": mtype, "legacy_title": "豆瓣中心 · 进入观察区",
+                "legacy_text": message_text(item, rank, days),
+                "link": link, "card": card,
             }
             if route["type"] == "telegram" and actor and route["id"]:
                 buttons = observation_actions.prepare_buttons(plugin, item, route, actor)
@@ -136,7 +149,7 @@ def _send_pending(plugin, rank: dict) -> None:
             storage.save_rank_history(plugin, rank["key"], history)
             lifecycle.checkpoint(plugin)
             try:
-                plugin.post_message(**payload)
+                notification_adapter.post_card(plugin, **payload)
             except Exception as error:
                 failed = True
                 logger.warning(f"豆瓣中心：观察通知提交失败（{type(error).__name__}），请检查通知渠道")

@@ -9,6 +9,7 @@ from app.schemas.types import NotificationChannel
 from app.sdk.logging import logger
 
 from ..adapter import notification as notification_adapter
+from ..model.notification import build_observation_action_card, field, redact_credentials
 from ..storage import records as storage
 from . import lifecycle, rank_notifications
 
@@ -32,7 +33,7 @@ def _buttons(plugin, token: str) -> list[list[dict]]:
 
 
 def prepare_buttons(plugin, item: dict, route: dict, actor: str) -> list[list[dict]]:
-    """先保存不可猜测的引用；回调不接受任何客户端传来的媒体参数。"""
+    """保存不可猜测引用与有界展示摘要，回调执行仍只信任指纹匹配的当前条目。"""
     if not item.get("media_source") or not item.get("media_id") or item.get("media_type") not in ("tv", "movie"):
         return []
     token = secrets.token_urlsafe(12)
@@ -49,39 +50,34 @@ def prepare_buttons(plugin, item: dict, route: dict, actor: str) -> list[list[di
         "instance": plugin.__class__.__name__, "userid": actor, "source": route["name"], "source_id": route["id"],
         "rank_key": item["rank_key"], "unique": item["unique"], "fingerprint": fingerprint(item),
         "expires_at": now + rank_notifications.NOTICE_TTL, "state": "open",
+        "title": field(item.get("title"), 160), "rank_name": field(item.get("rank_name") or item["rank_key"]),
+        "season": item.get("season"),
     }
     storage.write_dict(plugin, SESSIONS_KEY, sessions)
     return buttons
 
 
-def _reply(plugin, data: dict, text: str, *, token: str = "", edit: bool = True) -> None:
-    """普通纯文本回执；业务成功与消息编辑成功分开，不重新生成操作令牌。"""
-    payload = {
-        "channel": NotificationChannel.Telegram, "source": data["source"], "userid": str(data["userid"]),
-        "targets": {"telegram_userid": str(data["userid"])}, "mtype": rank_notifications.resolve_notification_type(plugin),
-        "title": "豆瓣中心 · 观察操作", "text": text, "parse_mode": "plain",
-        "buttons": _buttons(plugin, token) if token else None,
-    }
+def _reply(plugin, data: dict, text: str, *, token: str = "", edit: bool = True,
+           session: dict = None, status: str = "请核验") -> None:
+    """只将已核验操作的摘要交给卡片，忙碌与失效回执不携带观察内容。"""
+    text = redact_credentials(text, (getattr(plugin, "_folio_cookie", ""),))
+    summary = session if edit and session else {}
+    card = build_observation_action_card(
+        status=status if edit else "处理中", message=text, authorized=bool(summary), busy=not edit,
+        title=summary.get("title", ""), rank_name=summary.get("rank_name", ""), season=summary.get("season"),
+    )
+
+    def before_post():
+        """在编辑失败后的独立投递边界再次检查发起时的运行代次。"""
+        lifecycle.checkpoint(plugin)
+
     try:
         lifecycle.checkpoint(plugin)
-        if edit:
-            chain = getattr(plugin, "chain", None)
-            edit_message = getattr(chain, "run_module", None)
-            if callable(edit_message):
-                try:
-                    edited = edit_message(
-                        "edit_message", channel=NotificationChannel.Telegram, source=data["source"],
-                        message_id=data["original_message_id"], chat_id=data["original_chat_id"],
-                        title=payload["title"], text=text, parse_mode="plain", buttons=payload["buttons"],
-                    )
-                    if edited is True:
-                        return
-                except Exception:
-                    logger.warning("豆瓣中心：原观察卡片编辑失败，改为无按钮回执")
-            lifecycle.checkpoint(plugin)
-        # 编辑失败也不再创建一张可操作卡，防止同一令牌出现多个入口。
-        payload["buttons"] = None
-        plugin.post_message(**payload)
+        notification_adapter.edit_or_reply_card(
+            plugin, data=data, mtype=rank_notifications.resolve_notification_type(plugin), card=card,
+            legacy_title="豆瓣中心 · 观察操作", legacy_text=text,
+            buttons=_buttons(plugin, token) if token else None, edit=edit, before_post=before_post,
+        )
     except lifecycle.RunStopped:
         raise
     except Exception as error:
@@ -135,6 +131,7 @@ def _execute(plugin, session: dict, item: dict, action: str) -> dict:
 
 
 def _handle_locked(plugin, data: dict, token: str, action: str) -> bool:
+    """核验用户、来源、期限和指纹后认领操作，异常结果禁止自动重试。"""
     from . import observation
 
     sessions = copy.deepcopy(storage.read_dict(plugin, SESSIONS_KEY))
@@ -178,7 +175,9 @@ def _handle_locked(plugin, data: dict, token: str, action: str) -> bool:
         session.update(state="uncertain", result="处理结果未确认，请在 MoviePilot 检查后再操作，不会自动重复提交。")
         logger.warning(f"豆瓣中心：观察操作结果未确认（{type(error).__name__}）")
     storage.write_dict(plugin, SESSIONS_KEY, sessions)
-    _reply(plugin, data, session["result"], token=token if session["state"] == "open" else "")
+    status = {"done": "已完成", "open": "未完成", "uncertain": "待核验"}[session["state"]]
+    _reply(plugin, data, session["result"], token=token if session["state"] == "open" else "",
+           session=session, status=status)
     return True
 
 

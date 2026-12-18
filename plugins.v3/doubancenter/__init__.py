@@ -24,6 +24,7 @@ from .model.config import (
     normalize_rank_configs,
 )
 from .model.frontend_assets import federation_assets_path
+from .model.notification_types import build_notification_types
 from .model.runtime import RuntimeOwner
 from .service import dashboard as dash
 from .service import folio as _folio_module
@@ -48,6 +49,11 @@ class DoubanCenter(RuntimeOwner, _PluginBase):
     plugin_config_prefix = "doubancenter_"
     plugin_order = 14
     auth_level = 1
+
+    @staticmethod
+    def get_notification_types():
+        """委托纯模型提供通知模板类型，兼容不支持结构化通知的旧宿主。"""
+        return build_notification_types()
 
     def __init__(self, *args, **kwargs):
         """建立当前插件实例独享的配置和运行状态。"""
