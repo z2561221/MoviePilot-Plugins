@@ -11,7 +11,9 @@ from typing import Any
 
 from app.schemas.types import MessageType, NotificationChannel
 
+from ..adapter import notification as notice_adapter
 from ..adapter.telegram import TelegramTargetAdapter
+from ..model import notification as notice_format
 from ..model.telegram_retry import TelegramRetrySession
 from .notification import _compact_text, _safe_notice_text, failure_notice_text
 from .notification_type import resolve_notification_type
@@ -114,11 +116,7 @@ class TelegramRunRetryService:
     def _result_buttons(self) -> list[list[dict]]:
         """成功后提供榜单页面入口，不再另发结果卡片。"""
         try:
-            from app.sdk.config import settings
-
-            link = settings.MP_DOMAIN(
-                f"#/plugin-app/{self._plugin.__class__.__name__}/main"
-            )
+            link = notice_adapter.plugin_app_link(self._plugin)
         except Exception:
             logger.debug("AgentRank 榜单详情入口不可用", exc_info=True)
             return []
@@ -141,26 +139,41 @@ class TelegramRunRetryService:
         )
         if self._last_rendered.get(session.profile_id) == fingerprint:
             return True
-        chain = getattr(self._plugin, "chain", None)
-        dispatcher = getattr(chain, "run_module", None)
-        if not callable(dispatcher):
-            logger.warning(
-                "AgentRank 消息编辑入口不可用 profile_id=%s", session.profile_id
+        payload = {
+            "channel": NotificationChannel.Telegram,
+            "source": session.source, "message_id": session.message_id, "chat_id": session.chat_id,
+            "title": f"{configured_agent_display_name(self._config.get('agent_display_name'))} · 榜单运行",
+            "text": html.escape(body), "buttons": buttons, "parse_mode": "HTML",
+        }
+        if notice_format.supports_rich_plugin_notice():
+            state = "retrying" if session.status == "submitted" else "failed"
+            label = "重试中" if state == "retrying" else "重试失败"
+            if session.status == "completed":
+                state = "recommendation_incomplete" if "推荐不足" in body else "completed"
+                label = "已完成（推荐不足）" if state == "recommendation_incomplete" else "已完成"
+            elif "已停止" in body:
+                state, label = "stopped", "已停止"
+            elif "正在运行" in body or "已有任务运行中" in body:
+                state, label = "running", "已有任务运行中"
+            preserved = True if "旧榜单：已保留" in body else (False if "旧榜单：无可用数据" in body else None)
+            details = [line for line in body.splitlines()
+                       if not line.startswith(("状态：", "运行 ID：", "旧榜单："))]
+            stage_message = details[0] if details else ""
+            for prefix in ("阶段：", "原因："):
+                if stage_message.startswith(prefix):
+                    stage_message = stage_message[len(prefix):]
+                    break
+            card = notice_format.build_run_retry_card(
+                agent_name=configured_agent_display_name(self._config.get("agent_display_name")),
+                stage_status=state, status_label=label, run_id=session.run_id,
+                stage_message=stage_message, summary_lines=details[1:], old_board_preserved=preserved,
             )
-            return False
+            payload.update(title=card.title, text=card.render(html_mode=True))
+            if not buttons:
+                payload["metadata"] = {"telegram_wait_for_edit_interval": True}
         try:
             # Chain.edit_message 不透传 parse_mode，使用同一公开模块分发入口明确选择 HTML。
-            edited = dispatcher(
-                "edit_message",
-                channel=NotificationChannel.Telegram,
-                source=session.source,
-                message_id=session.message_id,
-                chat_id=session.chat_id,
-                title=f"{configured_agent_display_name(self._config.get('agent_display_name'))} · 榜单运行",
-                text=html.escape(body),
-                buttons=buttons,
-                parse_mode="HTML",
-            )
+            edited = notice_adapter.edit_telegram_card(self._plugin, payload)
         except Exception:
             logger.warning(
                 "AgentRank 原通知编辑异常 profile_id=%s",

@@ -86,6 +86,13 @@ class AgentRank(_PluginBase):
         return []
 
     @staticmethod
+    def get_notification_types():
+        """返回与配置和运行状态无关的静态通知类型声明。"""
+        from .model.notification_types import build_notification_types
+
+        return build_notification_types()
+
+    @staticmethod
     def get_render_mode() -> Tuple[str, str]:
         """声明插件使用 Vue 联邦组件渲染。"""
         return "vue", federation_assets_path(Path(__file__).resolve().parent)

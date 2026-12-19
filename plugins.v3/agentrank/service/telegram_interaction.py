@@ -9,8 +9,10 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from app.schemas.types import MessageType, NotificationChannel
 
+from ..adapter import notification as notice_adapter
 from ..adapter.telegram import TelegramTargetAdapter
 from ..adapter.telegram_compat import telegram_message_not_found_guard
+from ..model import notification as notice_format
 from ..model.board import RecommendationBoard, RecommendationItem
 from ..model.constants import RECOMMENDATION_LIMIT
 from ..model.pending_center import PendingNotice
@@ -74,31 +76,7 @@ class TelegramSelectionService:
     @staticmethod
     def _notification_sources(notification_type: MessageType) -> List[str]:
         """返回所有允许当前通知类型的启用 Telegram 配置名。"""
-        try:
-            from app.sdk.services import ServiceConfigHelper
-
-            configs = ServiceConfigHelper.get_notification_configs() or []
-        except Exception:
-            logger.debug("AgentRank Telegram 通知来源读取失败", exc_info=True)
-            return []
-        expected_value = getattr(notification_type, "value", str(notification_type))
-        expected_name = getattr(notification_type, "name", "")
-        sources: List[str] = []
-        for config in configs:
-            if str(getattr(config, "type", "") or "").strip().lower() != "telegram":
-                continue
-            if not bool(getattr(config, "enabled", False)):
-                continue
-            switchs = {
-                str(value or "").strip()
-                for value in (getattr(config, "switchs", None) or [])
-            }
-            if expected_value not in switchs and expected_name not in switchs:
-                continue
-            source = str(getattr(config, "name", "") or "").strip()
-            if source and source not in sources:
-                sources.append(source)
-        return sources
+        return notice_adapter.telegram_notification_sources(notification_type)
 
     @classmethod
     def _notification_source(
@@ -259,15 +237,12 @@ class TelegramSelectionService:
         self,
         session: TelegramPendingSession,
         message_payload: Dict[str, Any],
+        card=None,
     ) -> bool:
         """同步发送待办卡片，仅在持久化消息身份后报告成功。"""
-        chain = getattr(self._plugin, "chain", None)
-        send_direct_message = getattr(chain, "send_direct_message", None)
-        if callable(send_direct_message):
+        if getattr(self._plugin, "chain", None) is not None:
             try:
-                from app.schemas.message import Notification
-
-                response = send_direct_message(Notification(**message_payload))
+                response = notice_adapter.send_direct_card(self._plugin, message_payload)
                 if self._response_value(response, "success", False):
                     message_id = self._response_value(response, "message_id")
                     if message_id not in (None, ""):
@@ -285,30 +260,11 @@ class TelegramSelectionService:
                             or "Telegram"
                         )
                         self._repository.save_telegram_pending_session(session)
-                        edit_message = getattr(chain, "edit_message", None)
-                        run_module = getattr(chain, "run_module", None)
-                        if (
-                            (callable(run_module) or callable(edit_message))
-                            and message_payload.get("buttons")
-                        ):
+                        if message_payload.get("buttons"):
                             try:
-                                edit_kwargs = {
-                                    "channel": NotificationChannel.Telegram,
-                                    "source": session.source,
-                                    "message_id": session.message_id,
-                                    "chat_id": session.chat_id,
-                                    "title": message_payload.get("title"),
-                                    "text": message_payload.get("text"),
-                                    "buttons": message_payload.get("buttons"),
-                                }
-                                if callable(run_module):
-                                    edited = run_module(
-                                        "edit_message",
-                                        **edit_kwargs,
-                                        parse_mode=message_payload.get("parse_mode"),
-                                    )
-                                else:
-                                    edited = edit_message(**edit_kwargs)
+                                edited = notice_adapter.attach_card_buttons(
+                                    self._plugin, payload=message_payload, session=session, card=card,
+                                )
                                 if edited is False:
                                     logger.warning(
                                         "AgentRank Telegram 待办按钮补挂失败 item_id=%s",
@@ -414,8 +370,19 @@ class TelegramSelectionService:
             disable_web_page_preview=True,
             save_history=False,
         )
+        card = None
+        if notice_format.supports_rich_plugin_notice():
+            card = notice_format.build_pending_notice_card(
+                agent_name=self._agent_label(), item_type=item.item_type,
+                type_label=self._pending_type_label(item.item_type), summary=item.summary,
+                requires_superuser=item.requires_superuser, allow_custom_answer=item.allow_custom_answer,
+                link=detail_link,
+            )
+            message_payload.pop("parse_mode")
+            message_payload.update(card.rich_payload())
         delivered = (
-            self._send_pending_card(session, message_payload)
+            (self._send_pending_card(session, message_payload, card=card)
+             if card is not None else self._send_pending_card(session, message_payload))
             if notification_source
             else False
         )
@@ -460,6 +427,8 @@ class TelegramSelectionService:
             return True
         if self._edit_session_terminal(session, text):
             return True
+        if notice_format.supports_rich_plugin_notice():
+            return False
         notification_type = resolve_notification_type(self._config, MessageType)
         notification_source = self._notification_source(notification_type)
         payload = dict(
@@ -581,21 +550,15 @@ class TelegramSelectionService:
         """按持久化消息身份有界重试删除原卡片。"""
         if not session.message_id:
             return False
-        chain = getattr(self._plugin, "chain", None)
-        delete_message = getattr(chain, "delete_message", None)
-        if not callable(delete_message):
-            return False
         sources = self._pending_message_sources(session)
         for attempt in range(self.pending_message_retry_attempts):
             for source in sources:
                 try:
                     with telegram_message_not_found_guard():
-                        result = delete_message(
-                            channel=NotificationChannel.Telegram,
-                            source=source,
-                            message_id=session.message_id,
-                            chat_id=session.chat_id or None,
-                        )
+                        result = notice_adapter.delete_telegram_message(self._plugin, {
+                            "channel": NotificationChannel.Telegram, "source": source,
+                            "message_id": session.message_id, "chat_id": session.chat_id or None,
+                        })
                     if result is True:
                         session.source = source
                         return True
@@ -615,23 +578,32 @@ class TelegramSelectionService:
         """删除失败时有界重试原地编辑并移除按钮。"""
         if not session.message_id or not session.chat_id:
             return False
-        chain = getattr(self._plugin, "chain", None)
-        edit_message = getattr(chain, "edit_message", None)
-        if not callable(edit_message):
-            return False
+        rich = notice_format.supports_rich_plugin_notice()
+        card = None
+        if rich:
+            card = notice_format.build_pending_notice_card(
+                agent_name=self._agent_label(), item_type=session.item_type,
+                type_label=self._pending_type_label(session.item_type), summary=session.summary,
+                requires_superuser=session.requires_superuser, link=session.detail_link,
+                terminal_message=text or "该事项已处理。",
+            )
         sources = self._pending_message_sources(session)
         for attempt in range(self.pending_message_retry_attempts):
             for source in sources:
                 try:
                     with telegram_message_not_found_guard():
-                        result = edit_message(
-                            channel=NotificationChannel.Telegram,
-                            source=source,
-                            message_id=session.message_id,
-                            chat_id=session.chat_id,
-                            title=f"{self._agent_label()} · 已处理",
-                            text=_compact_text(text, 300),
-                            buttons=None,
+                        payload = dict(
+                            channel=NotificationChannel.Telegram, source=source,
+                            message_id=session.message_id, chat_id=session.chat_id,
+                            title=f"{self._agent_label()} · 已处理", text=_compact_text(text, 300), buttons=None,
+                        )
+                        if card is not None:
+                            payload.update(
+                                title=card.title, text=card.render(html_mode=True), parse_mode="HTML",
+                                metadata={"telegram_wait_for_edit_interval": True},
+                            )
+                        result = notice_adapter.edit_telegram_card(
+                            self._plugin, payload, allow_chain_edit=True, prefer_module=rich,
                         )
                     if result is True:
                         session.source = source
@@ -758,11 +730,7 @@ class TelegramSelectionService:
 
     def _selection_detail_link(self) -> str:
         """显式取得宿主默认详情链接，使发送与长度预算使用同一地址。"""
-        from app.sdk.config import settings
-
-        return settings.MP_DOMAIN(
-            f"#/plugins?tab=installed&id={self._plugin.__class__.__name__}"
-        ) or ""
+        return notice_adapter.plugin_installed_link(self._plugin) or ""
 
     def _single_page_payload(
         self,
@@ -883,7 +851,22 @@ class TelegramSelectionService:
         title: str,
         text: str,
     ) -> None:
-        """删除原榜单卡片并另发结果；失败时编辑为无按钮终态。"""
+        """删除原榜单；富文本宿主失败时只编辑，旧宿主保留原回执行为。"""
+        if notice_format.supports_rich_plugin_notice():
+            if not self._delete_original_message(event_data):
+                if not event_data.get("original_message_id") or not event_data.get("original_chat_id"):
+                    return
+                try:
+                    notice_adapter.edit_telegram_card(self._plugin, {
+                        "channel": NotificationChannel.Telegram, "source": event_data.get("source"),
+                        "message_id": event_data.get("original_message_id"),
+                        "chat_id": event_data.get("original_chat_id"),
+                        "title": title, "text": text, "parse_mode": "HTML", "buttons": None,
+                        "metadata": {"telegram_wait_for_edit_interval": True},
+                    }, allow_chain_edit=True)
+                except Exception:
+                    logger.warning("AgentRank Telegram 榜单终态编辑失败，保留原卡片", exc_info=True)
+            return
         board = (
             self._repository.load_board(session.profile_id)
             if session.profile_id
@@ -916,19 +899,16 @@ class TelegramSelectionService:
     def _delete_original_message(self, event_data: Dict[str, Any]) -> bool:
         """通过 MoviePilot 消息链删除原 Telegram 交互卡片。"""
         message_id = (event_data or {}).get("original_message_id")
-        chain = getattr(self._plugin, "chain", None)
-        delete_message = getattr(chain, "delete_message", None)
-        if message_id in (None, "") or not callable(delete_message):
+        if message_id in (None, ""):
             return False
         try:
             with telegram_message_not_found_guard():
                 return bool(
-                    delete_message(
-                        channel=NotificationChannel.Telegram,
-                        source=(event_data or {}).get("source"),
-                        message_id=message_id,
-                        chat_id=(event_data or {}).get("original_chat_id"),
-                    )
+                    notice_adapter.delete_telegram_message(self._plugin, {
+                        "channel": NotificationChannel.Telegram,
+                        "source": (event_data or {}).get("source"), "message_id": message_id,
+                        "chat_id": (event_data or {}).get("original_chat_id"),
+                    })
                 )
         except Exception:
             logger.exception("AgentRank Telegram 原交互消息删除失败，回退原地编辑")

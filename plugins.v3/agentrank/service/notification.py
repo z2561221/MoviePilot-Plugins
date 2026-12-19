@@ -4,11 +4,12 @@ import hashlib
 import html
 import json
 import logging
-import re
 from typing import Any, Optional
 
 from app.schemas.types import MessageType, NotificationChannel
 
+from ..adapter import notification as notice_adapter
+from ..model import notification as notice_format
 from ..model.board import RecommendationBoard
 from ..model.constants import RECOMMENDATION_LIMIT
 from ..model.pending_center import PendingNotice
@@ -62,21 +63,7 @@ _NOTIFICATION_SUPPRESSED = "suppressed_unacted_duplicate"
 
 def _safe_notice_text(value: Any) -> str:
     """移除异常消息中的地址、凭据与稳定 Emby 身份细节。"""
-    text = str(value or "")
-    text = re.sub(r"https?://[^\s,;]+", "[地址已隐藏]", text, flags=re.IGNORECASE)
-    text = re.sub(
-        r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b",
-        "[地址已隐藏]",
-        text,
-    )
-    text = re.sub(r"\bemby:[^\s,;]+", "[Emby身份已隐藏]", text, flags=re.IGNORECASE)
-    text = re.sub(
-        r"\b(?:api[_ -]?key|token|password|authorization|user[_ -]?id|userid|host|address|base[_ -]?url)\s*[:=]\s*[^\s,;]+",
-        "[敏感信息已隐藏]",
-        text,
-        flags=re.IGNORECASE,
-    )
-    return text
+    return notice_format.safe_notice_text(value)
 
 
 def _compact_text(value: Any, limit: int) -> str:
@@ -265,7 +252,19 @@ class NotificationService:
             f"{_format_ranking_block(board, html_mode=True)}\n\n"
             f"请前往 <b>{html.escape(agent_name)}</b> 手动订阅；此通知不会自动创建订阅。"
         )
-        self._post_summary(username, f"{agent_name}推荐确认", text, html_text)
+        if notice_format.supports_rich_plugin_notice():
+            card = notice_format.build_board_summary_card(
+                agent_name=agent_name, count=count,
+                items=board.recommendations[:RECOMMENDATION_LIMIT], run_id=board.run_id,
+            )
+            notice_adapter.post_card(
+                self._plugin,
+                mtype=resolve_notification_type(getattr(self._plugin, "_config", {}), MessageType),
+                card=card, legacy_title=f"{agent_name}推荐确认", legacy_text=text,
+                username=username, disable_web_page_preview=True,
+            )
+        else:
+            self._post_summary(username, f"{agent_name}推荐确认", text, html_text)
         self._record_notification_state(board, fingerprint, _NOTIFICATION_SENT)
         return True
 
@@ -277,9 +276,7 @@ class NotificationService:
             getattr(self._plugin, "_config", {}), MessageType
         )
         try:
-            from app.sdk.services import ServiceConfigHelper
-
-            configs = ServiceConfigHelper.get_notification_configs() or []
+            configs = notice_adapter.notification_configs()
         except Exception:
             logger.warning("AgentRank 读取通知源失败，使用纯文本摘要", exc_info=True)
             configs = []
@@ -326,26 +323,25 @@ class NotificationService:
                     kwargs["buttons"] = buttons
             except Exception:
                 logger.warning("AgentRank 重试按钮创建失败，保留异常通知", exc_info=True)
-        self._plugin.post_message(
+        card = notice_format.build_run_failure_card(
+            agent_name=self._agent_name(), status=status,
+            status_label=STATUS_LABELS.get(str(status or ""), "运行异常"),
+            run_id=run_id, message=message, old_board_preserved=old_board_preserved,
+        )
+        notice_adapter.post_card(
+            self._plugin,
             mtype=resolve_notification_type(
                 getattr(self._plugin, "_config", {}), MessageType
             ),
-            title=f"{self._agent_name()}运行异常",
-            text=text,
+            card=card, legacy_title=f"{self._agent_name()}运行异常", legacy_text=text,
             username=username,
-            parse_mode="plain",
             **kwargs,
         )
 
     def _pending_detail_link(self) -> Any:
         """返回待处理中心深链；未配置外部域名时交给宿主默认详情链接。"""
         try:
-            from app.sdk.config import settings
-
-            plugin_id = self._plugin.__class__.__name__
-            return settings.MP_DOMAIN(
-                f"#/plugin-app/{plugin_id}/main?panel=pending"
-            )
+            return notice_adapter.plugin_app_link(self._plugin, "?panel=pending")
         except Exception:
             return None
 
@@ -381,16 +377,21 @@ class NotificationService:
             "状态：尚未生效",
             f"请前往 {self._agent_name()} 的待处理区域处理。",
         ]
+        card = notice_format.build_pending_notice_card(
+            agent_name=self._agent_name(), item_type=item.item_type, type_label=label,
+            summary=item.summary, requires_superuser=item.requires_superuser,
+            allow_custom_answer=item.allow_custom_answer, link=detail_link or "",
+        )
         kwargs = {
             "mtype": resolve_notification_type(
                 getattr(self._plugin, "_config", {}), MessageType
             ),
-            "title": f"{self._agent_name()}待处理",
-            "text": "\n".join(lines),
             "username": username,
-            "parse_mode": "plain",
         }
         if detail_link:
             kwargs["link"] = detail_link
-        self._plugin.post_message(**kwargs)
+        notice_adapter.post_card(
+            self._plugin, card=card, legacy_title=f"{self._agent_name()}待处理",
+            legacy_text="\n".join(lines), **kwargs,
+        )
         return False
