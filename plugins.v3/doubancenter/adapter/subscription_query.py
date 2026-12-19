@@ -3,6 +3,26 @@
 from app.sdk.logging import logger
 from sqlalchemy.exc import SQLAlchemyError
 
+from ..model.identity import identity_from_media
+
+
+def list_active_identities(limit: int = 500) -> set[tuple[str, str]]:
+    """只取 SDK 的有界首屏身份，缺失宿主或查询失败时安全返回空集。"""
+    identities = set()
+    try:
+        queries = _sdk_queries()
+        if queries is None:
+            return identities
+        page = queries.list_subscriptions(page={"page": 1, "count": limit})
+        items = page.get("items", []) if isinstance(page, dict) else page.items
+        for item in items:
+            source, media_id = identity_from_media(item)
+            if source and media_id:
+                identities.add((str(getattr(source, "value", source)), str(media_id)))
+    except Exception:
+        return set()
+    return identities
+
 
 def _sdk_queries():
     """只有旧镜像确实缺少该模块时才回退，查询故障不能降级为空。"""

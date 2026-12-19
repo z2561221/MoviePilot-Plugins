@@ -215,6 +215,10 @@ class DoubanCenter(RuntimeOwner, _PluginBase):
     def __update_config(self):
         self.update_config(self.__current_config())
 
+    def persist_config(self):
+        """通过公开入口保存当前完整配置。"""
+        self.__update_config()
+
     def get_widgets(self):
         """返回只读桌面小组件目录。"""
         from .widgets import get_widgets
@@ -243,9 +247,9 @@ class DoubanCenter(RuntimeOwner, _PluginBase):
         """返回插件对外开放的 API 路由定义。"""
         return api_controller.get_api(self)
 
-    def api_folio_data(self, raw: bool = False):
+    def api_folio_data(self, raw: bool = False, all_months: bool = False):
         """返回豆瓣时间数据。"""
-        return api_controller.api_folio_data(self, raw=raw)
+        return api_controller.api_folio_data(self, raw=raw, all_months=all_months)
 
     def api_folio_repair_preview(self, request: api_schemas.FolioRepairPreviewRequest):
         """预览观影档案的分季身份修正。"""
@@ -267,9 +271,9 @@ class DoubanCenter(RuntimeOwner, _PluginBase):
         """返回前端配置选项和当前配置。"""
         return api_controller.api_config(self)
 
-    def api_rank_history(self):
+    def api_rank_history(self, scope: str = "dashboard", limit: int = 0):
         """返回榜单历史快照。"""
-        return api_controller.api_rank_history(self)
+        return api_controller.api_rank_history(self, scope=scope, limit=limit)
 
     def api_resolve_media(
         self,
@@ -366,6 +370,14 @@ class DoubanCenter(RuntimeOwner, _PluginBase):
     def api_delete_observation(self, unique="", rank_key="", title=""):
         """删除指定观察记录。"""
         return api_controller.api_delete_observation(self, unique=unique, rank_key=rank_key, title=title)
+
+    def api_promote_observation(self, unique: str = "", rank_key: str = "", title: str = ""):
+        """提前订阅并收束指定观察记录。"""
+        return api_controller.api_promote_observation(self, unique=unique, rank_key=rank_key, title=title)
+
+    def api_blacklist_observation(self, unique: str = "", rank_key: str = "", title: str = "", keyword: str = ""):
+        """将关键词加入黑名单并归档指定观察记录。"""
+        return api_controller.api_blacklist_observation(self, unique=unique, rank_key=rank_key, title=title, keyword=keyword)
 
     def api_delete_anti_cheat_log(self, time="", title="", reason=""):
         """删除指定反作弊日志。"""

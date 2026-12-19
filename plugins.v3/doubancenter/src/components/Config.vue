@@ -44,7 +44,7 @@ onMounted(() => {
         </div>
       </VToolbar>
       <VDivider />
-      <div class="dc-progress-slot"><VProgressLinear v-show="config.loadingOverview || config.loadingConfig" indeterminate color="primary" height="2" aria-label="正在读取配置" /></div>
+      <div class="dc-progress-slot"><VProgressLinear v-if="config.loadingOverview || config.loadingConfig" indeterminate color="primary" height="2" aria-label="正在读取配置" /></div>
       <div class="dc-body">
         <nav class="dc-nav">
           <VList density="compact" nav class="dc-nav-list">

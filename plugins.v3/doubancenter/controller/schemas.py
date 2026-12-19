@@ -218,6 +218,14 @@ class DeleteObservationData(RootModel[OperationPayload]):
     """观察条目删除响应。"""
 
 
+class PromoteObservationData(RootModel[OperationPayload]):
+    """观察条目提前订阅响应。"""
+
+
+class BlacklistObservationData(RootModel[OperationPayload]):
+    """观察条目加入黑名单响应。"""
+
+
 class DeleteAntiCheatLogData(RootModel[OperationPayload]):
     """观察日志删除响应。"""
 
@@ -259,6 +267,8 @@ API_RESPONSE_MODELS = {
     "/anti_cheat_logs": AntiCheatLogsData,
     "/delete_subscribe_history": DeleteSubscribeHistoryData,
     "/delete_observation": DeleteObservationData,
+    "/promote_observation": PromoteObservationData,
+    "/blacklist_observation": BlacklistObservationData,
     "/delete_anti_cheat_log": DeleteAntiCheatLogData,
     "/archive_records": ArchiveRecordsData,
     "/restore_archive": RestoreArchiveData,

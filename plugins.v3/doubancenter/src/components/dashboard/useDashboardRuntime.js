@@ -1,11 +1,12 @@
 import { useManagementPermissions } from '../useManagementPermissions'
 import { rankNames, rankIconColors } from '../rankDisplay'
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 import { getPluginApi, postPluginApi, toPosterThumbnail, openNativeSubscription, isApiRequestCancellation } from '../api'
 import { sourceDescriptor } from '../source'
 import { useRankMediaActions } from '../useRankMediaActions'
 import { useRankDialog } from '../useRankDialog'
 import { useRequestScope } from '../useRequestScope'
+import { observationProgress, radarLetters } from '../mediaPresentation'
 
 
 export function useDashboardRuntime(props) {
@@ -24,6 +25,24 @@ export function useDashboardRuntime(props) {
   const subscribeResult = ref('')
   const refreshResult = ref('')
   const loadError = ref('')
+  const pendingObservations = ref([])
+  const showObsDrawer = ref(false)
+  const onlyNew = ref(false)
+  const activeRankKey = ref('')
+  const actionKey = ref('')
+  const blacklistDialog = ref(false)
+  const blacklistKeyword = ref('')
+  const blacklistTarget = ref(null)
+  let observationEpoch = 0
+  let decisionEpoch = 0
+  const dashboardRankKeys = computed(() => Array.isArray(config.value.dashboard_rank_keys)
+    ? config.value.dashboard_rank_keys.slice(0, 6) : Object.keys(rankHistory.value).slice(0, 6))
+  watch(dashboardRankKeys, keys => {
+    if (!keys.includes(activeRankKey.value)) activeRankKey.value = keys[0] || ''
+  }, { immediate: true })
+  const activeRankItems = computed(() => (rankHistory.value[activeRankKey.value] || [])
+    .map((item, index) => ({ ...item, rank_order: index + 1 }))
+    .filter(item => !onlyNew.value || !['in_library', 'subscribed', 'watched'].includes(item.radar_status)))
   const { dialogItem, showDialog, dialogResolving, dialogResolveError, dialogResolveToken, showActionDialog } = useRankDialog({
     requestScope: () => requestScope,
     resolveRankMedia: (...args) => resolveRankMedia(...args),
@@ -39,6 +58,8 @@ export function useDashboardRuntime(props) {
     loadEpoch += 1
     refreshEpoch += 1
     subscribeEpoch += 1
+    observationEpoch += 1
+    decisionEpoch += 1
     dialogResolveToken.value += 1
     loading.value = false
     folioLoading.value = false
@@ -50,6 +71,12 @@ export function useDashboardRuntime(props) {
     config.value = {}
     rankHistory.value = {}
     folioData.value = {}
+    pendingObservations.value = []
+    showObsDrawer.value = false
+    blacklistDialog.value = false
+    blacklistTarget.value = null
+    blacklistKeyword.value = ''
+    actionKey.value = ''
   }, load)
 
   const TIMELINE_MONTH_LIMIT = 3
@@ -75,6 +102,7 @@ export function useDashboardRuntime(props) {
   const {
     mediaTypeOf,
     normalizeApiData,
+    queryString,
     requestRankSubscription,
     resolveRankMedia,
     tmdbIdOf,
@@ -123,6 +151,7 @@ export function useDashboardRuntime(props) {
     loadError.value = ''
     const errors = []
     const folioRequest = Promise.allSettled([loadFolioData()])
+    void loadPendingObservations()
     const coreRequests = [
       { label: '仪表配置', run: getPluginApi(props.api, dashboardPluginId.value, 'config', { timeoutMs: INITIAL_LOAD_TIMEOUT_MS }) },
       { label: '榜单快照', run: getPluginApi(props.api, dashboardPluginId.value, 'rank_history', { timeoutMs: INITIAL_LOAD_TIMEOUT_MS }) },
@@ -164,7 +193,7 @@ export function useDashboardRuntime(props) {
   }
 
   async function refreshDashboard() {
-    if (refreshing.value || !requestScope.isActive()) return
+    if (!canManage.value || refreshing.value || !requestScope.isActive()) return
     const owner = requestScope.capture()
     const epoch = ++refreshEpoch
     const current = () => owner() && epoch === refreshEpoch
@@ -188,6 +217,66 @@ export function useDashboardRuntime(props) {
     requestScope.later(() => { if (current()) refreshResult.value = '' }, 3000)
   }
 
+  async function loadPendingObservations(silent = true) {
+    if (!requestScope.isActive()) return
+    const owner = requestScope.capture()
+    const epoch = ++observationEpoch
+    try {
+      const response = await getPluginApi(props.api, dashboardPluginId.value, 'pending_observations', { feedback: 'silent' })
+      if (!owner() || epoch !== observationEpoch) return
+      if (response?.success === false) throw new Error(response.message || '观察队列加载失败')
+      const data = normalizeApiData(response)
+      pendingObservations.value = Array.isArray(data) ? data : []
+    } catch (error) {
+      if (!silent && owner() && epoch === observationEpoch) throw error
+    }
+  }
+
+  function openBlacklistDialog(item, index) {
+    if (!canManage.value || actionKey.value || !requestScope.isActive()) return
+    blacklistTarget.value = { item, index }
+    blacklistKeyword.value = item.title || ''
+    blacklistDialog.value = true
+  }
+
+  async function decideObservation(path, item, index, keyword = '') {
+    if (!canManage.value || actionKey.value || !requestScope.isActive()) return
+    const owner = requestScope.capture()
+    const epoch = ++decisionEpoch
+    const current = () => owner() && epoch === decisionEpoch
+    actionKey.value = `${path}:${item.unique || index}`
+    subscribeResult.value = ''
+    try {
+      const params = queryString({ unique: item.unique, rank_key: item.rank_key, title: item.title, keyword })
+      const response = await postPluginApi(props.api, dashboardPluginId.value, `${path}?${params}`, {})
+      if (!current()) return
+      if (!response?.success) throw new Error(response?.message || '操作失败')
+      subscribeResult.value = response.message || '观察决策已完成'
+      blacklistDialog.value = false
+      // Supersede the initial snapshot before issuing the post-decision read.
+      const rankRequestEpoch = ++rankEpoch
+      await Promise.allSettled([loadPendingObservations(false), (async () => {
+        const result = await getPluginApi(props.api, dashboardPluginId.value, 'rank_history', { timeoutMs: INITIAL_LOAD_TIMEOUT_MS })
+        if (!current() || rankRequestEpoch !== rankEpoch) return
+        if (result?.success === false) throw new Error(result.message || '榜单快照加载失败')
+        rankHistory.value = normalizeApiData(result) || {}
+      })()]).then(results => {
+        if (current() && results.some(result => result.status === 'rejected')) subscribeResult.value += '；部分数据刷新失败，请重试'
+      })
+    } catch (error) {
+      if (current() && !isApiRequestCancellation(error)) subscribeResult.value = `操作失败：${error?.message || error}`
+    } finally {
+      if (current()) actionKey.value = ''
+    }
+  }
+
+  const promoteObservation = (item, index) => decideObservation('promote_observation', item, index)
+  const deleteObservation = (item, index) => decideObservation('delete_observation', item, index)
+  async function confirmBlacklistObservation() {
+    if (!blacklistTarget.value || !blacklistKeyword.value.trim()) return
+    const { item, index } = blacklistTarget.value
+    await decideObservation('blacklist_observation', item, index, blacklistKeyword.value.trim())
+  }
 
   function markTimelineImageFailed(key) {
     timelineImageFailed.value = { ...timelineImageFailed.value, [key]: true }
@@ -319,6 +408,9 @@ export function useDashboardRuntime(props) {
   onMounted(load)
 
   return {
+    pendingObservations, showObsDrawer, onlyNew, activeRankKey, dashboardRankKeys, activeRankItems,
+    actionKey, blacklistDialog, blacklistKeyword, blacklistTarget, observationProgress, radarLetters,
+    loadPendingObservations, promoteObservation, deleteObservation, openBlacklistDialog, confirmBlacklistObservation,
     rankColorOf,
     rankIconStyle,
     rankNameOf,

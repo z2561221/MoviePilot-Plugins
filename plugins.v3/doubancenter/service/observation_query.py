@@ -193,8 +193,47 @@ def _collect_rank_pending(
             "elapsed_days": elapsed_days,
             "remaining_days": max(observe_days - elapsed_days, 0),
         })
+        pending.update(_trend_fields(item, rank_key, elapsed_days, observe_days))
         items.append(pending)
     return changed
+
+
+def _positive_int(value):
+    """只接受正整数及其文本形式，拒绝布尔值和小数截断。"""
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def _trend_fields(item, rank_key, elapsed_days, observe_days):
+    """仅从真实首榜和刷新次数生成观察趋势，旧记录保留未知。"""
+    order = _positive_int(item.get("rank_order"))
+    first_order = _positive_int(item.get("first_rank_order"))
+    seen = _positive_int(item.get("seen_count"))
+    delta = None
+    if order is not None and first_order is not None:
+        if first_order != order or (seen is not None and seen >= 2):
+            delta = first_order - order
+    wish, first_wish = item.get("wish_count"), item.get("first_wish_count")
+    wish_delta = wish - first_wish if rank_key == "coming" and type(wish) is int and type(first_wish) is int else None
+    label = ""
+    if delta is not None and delta > 0:
+        label = f"名次上升 {delta} 位"
+    elif delta is not None and delta < 0:
+        label = f"名次下降 {abs(delta)} 位"
+    elif wish_delta is not None and wish_delta > 0:
+        label = f"想看 +{wish_delta}"
+    elif seen is not None and seen >= 2:
+        label = f"连续在榜 {seen} 轮"
+    return {
+        "rank_order": order, "rank_delta": delta, "wish_delta": wish_delta, "seen_count": seen,
+        "progress_ratio": round(min(1.0, elapsed_days / observe_days), 4) if observe_days > 0 else 0.0,
+        "trend_label": label,
+    }
 
 
 def _archive_pending_overflow(

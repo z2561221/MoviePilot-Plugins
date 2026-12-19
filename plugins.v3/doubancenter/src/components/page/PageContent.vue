@@ -45,25 +45,26 @@ defineProps({
         <div class="dc-stat-card"><div class="dc-stat-value">{{ page.stats.total || 0 }}</div><div class="dc-stat-label">总订阅数</div></div>
         <div class="dc-stat-card"><div class="dc-stat-value">{{ page.stats.month_new || 0 }}</div><div class="dc-stat-label">本月新增</div></div>
         <div v-for="item in (page.stats.rank_stats || [])" :key="item.key" class="dc-stat-card">
-          <div class="dc-stat-value" :style="{ color: page.rankColorOf(item.key) }">{{ item.count }}</div>
+          <div class="dc-stat-value" >{{ item.count }}</div>
           <div class="dc-stat-label">{{ item.name || page.rankNameOf(item.key) }}</div>
         </div>
       </div>
     </div>
 
     <div v-if="page.rankHistory && Object.keys(page.rankHistory).length" class="dc-section dc-section--rank">
-      <div class="dc-section-title mb-2"><VIcon icon="mdi-format-list-numbered" size="16" class="dc-section-icon" />榜单快照 <span class="text-caption font-weight-regular text-medium-emphasis">（点击条目订阅或打开来源）</span></div>
+      <div class="dc-section-title mb-2"><VIcon icon="mdi-format-list-numbered" size="16" class="dc-section-icon" />榜单快照 <button type="button" class="dc-unsubscribed-pill" :aria-pressed="page.onlyUnsubscribed" @click="page.onlyUnsubscribed = !page.onlyUnsubscribed">仅看未订</button> <span class="text-caption font-weight-regular text-medium-emphasis">（点击条目订阅或打开来源）</span></div>
       <div class="dc-rank-grid dc-rank-grid--snapshot">
         <div v-for="[key, items] in Object.entries(page.rankHistory)" :key="key" class="dc-rank-card">
           <div class="dc-rank-head"><VIcon icon="mdi-format-list-numbered" size="15" :style="page.rankIconStyle(key)" class="mr-1" /><span>{{ page.rankNameOf(key, items?.[0]) }}</span></div>
-          <template v-if="items && items.length">
-            <div v-for="(item, i) in items.slice(0, 5)" :key="`${key}-${i}`" class="dc-rank-row" title="订阅 / 打开详情" @click="page.showActionDialog(key, item)">
+          <template v-if="page.visibleRankItems(items).length">
+            <div v-for="(item, i) in page.visibleRankItems(items)" :key="`${key}-${i}`" class="dc-rank-row" title="订阅 / 打开详情" @click="page.showActionDialog(key, item)">
               <VAvatar rounded="sm" class="dc-rank-poster"><VImg v-if="item.poster" :src="page.toPosterThumbnail(item.poster)" cover /><VIcon v-else icon="mdi-filmstrip" size="13" /></VAvatar>
               <span class="dc-rank-title">{{ item.title || '' }}</span>
+              <span v-if="page.radarLetters[item.radar_status]" class="dc-radar-micro" :title="item.radar_label">{{ page.radarLetters[item.radar_status] }}</span>
               <span v-if="key === 'coming' && item.wish_count" class="dc-rank-wish">{{ item.wish_count }}</span>
             </div>
           </template>
-          <div v-else class="dc-rank-empty">暂无榜单数据</div>
+          <div v-else class="dc-rank-empty">{{ page.onlyUnsubscribed ? '该榜暂无未订条目' : '暂无榜单数据' }}</div>
         </div>
       </div>
     </div>
@@ -86,16 +87,21 @@ defineProps({
     </div>
 
     <div class="dc-section dc-section--observe">
-      <div class="dc-section-title mb-2"><VIcon icon="mdi-clock-outline" size="16" class="dc-section-icon" />观察队列 <span class="text-caption font-weight-regular text-medium-emphasis">（待自动订阅 {{ page.pendingObservations.length }} 条）</span></div>
+      <div class="dc-section-title mb-2"><VIcon icon="mdi-clock-outline" size="16" class="dc-section-icon" />防刷榜决策台 <span class="text-caption font-weight-regular text-medium-emphasis">（待自动订阅 {{ page.pendingObservations.length }} 条）</span></div>
       <div v-if="page.pendingObservations && page.pendingObservations.length" class="dc-history-list">
-        <div v-for="(item, i) in page.pendingObservations" :key="i" class="dc-history-row dc-status-row dc-history-row--clickable" @click="page.showActionDialog(item.rank_key, item)">
-          <VAvatar size="28" class="mr-2 flex-shrink-0" color="warning" variant="tonal"><VIcon icon="mdi-clock-outline" size="14" /></VAvatar>
+        <div v-for="(item, i) in page.pendingObservations" :key="item.unique || i" class="dc-history-row dc-observation-row dc-history-row--clickable" @click="page.showActionDialog(item.rank_key, item)">
+          <div class="dc-observation-poster"><VImg v-if="item.poster" :src="page.toPosterThumbnail(item.poster)" cover /><VIcon v-else icon="mdi-clock-outline" size="18" /></div>
           <div class="dc-history-info">
             <div class="dc-history-title">{{ item.title }}</div>
-            <div class="dc-history-meta"><VChip size="x-small" :style="page.rankChipStyle(item.rank_key)" variant="tonal" class="dc-rank-chip mr-1">{{ item.rank_name || page.rankNameOf(item.rank_key, item) }}</VChip><span class="text-caption text-medium-emphasis">观察 {{ item.elapsed_days || 0 }} / {{ item.observe_days || 0 }} 天</span></div>
+            <div class="dc-history-meta"><VChip size="x-small" :style="page.rankChipStyle(item.rank_key)" variant="tonal" class="dc-rank-chip mr-1">{{ item.rank_name || page.rankNameOf(item.rank_key, item) }}</VChip><span class="dc-observation-days">观察 {{ item.elapsed_days || 0 }} / {{ item.observe_days || 0 }} 天</span></div>
+            <div class="dc-obs-progress" role="progressbar" aria-label="观察进度" :aria-valuenow="Math.round(page.observationProgress(item) * 100)" aria-valuemin="0" aria-valuemax="100"><span :class="{ 'dc-obs-progress--ready': page.observationProgress(item) >= 1 }" :style="{ width: page.observationProgress(item) * 100 + '%' }" /></div>
+            <div class="dc-observation-trends"><VChip v-if="item.trend_label" size="x-small" variant="tonal" class="dc-trend-chip">{{ item.trend_label }}</VChip><VChip size="x-small" color="warning" variant="tonal">剩余 {{ item.remaining_days || 0 }} 天</VChip></div>
           </div>
-          <VChip size="x-small" color="warning" variant="tonal" class="dc-row-status">剩余 {{ item.remaining_days || 0 }} 天</VChip>
-          <VBtn icon="mdi-delete-outline" variant="text" size="x-small" color="error" class="dc-row-action" :loading="page.actionKey === page.rowKey('obs', item, i)" @click.stop="page.deleteObservation(item, i)" title="移除观察" aria-label="移除观察" />
+          <div class="dc-observation-actions">
+            <VBtn :disabled="!canManage || !!page.actionKey" icon="mdi-rocket-launch-outline" variant="text" size="x-small" color="primary" :loading="page.actionKey === page.rowKey('obs-promote', item, i)" @click.stop="page.promoteObservation(item, i)" title="提前订阅" aria-label="提前订阅" />
+            <VBtn :disabled="!canManage || !!page.actionKey" icon="mdi-block-helper" variant="text" size="x-small" color="warning" :loading="page.actionKey === page.rowKey('obs-blacklist', item, i)" @click.stop="page.openBlacklistDialog(item, i)" title="提词加黑名" aria-label="提词加黑名" />
+            <VBtn :disabled="!canManage" icon="mdi-delete-outline" variant="text" size="x-small" color="error" :loading="page.actionKey === page.rowKey('obs', item, i)" @click.stop="page.deleteObservation(item, i)" title="忽略" aria-label="忽略" />
+          </div>
         </div>
       </div>
       <div v-else-if="!page.loading" class="text-center text-medium-emphasis py-4 text-caption">暂无观察期条目</div>
@@ -138,6 +144,19 @@ defineProps({
 </template>
 
 <style scoped>
+.dc-unsubscribed-pill { border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 999px; padding: 3px 8px; font-size: 11px; font-weight: 400; color: rgba(var(--v-theme-on-surface), .65); background: transparent; cursor: pointer; }
+.dc-unsubscribed-pill[aria-pressed="true"] { color: rgb(var(--v-theme-primary)); background: rgba(var(--v-theme-primary), .08); }
+.dc-radar-micro { flex-shrink: 0; padding: 1px 4px; font-size: 10px; border-radius: 4px; color: rgba(var(--v-theme-on-surface), .65); background: rgba(var(--v-theme-on-surface), .06); }
+.dc-observation-row.dc-observation-row { grid-template-columns: 28px minmax(0, 1fr) auto; gap: 8px; }
+.dc-observation-poster { aspect-ratio: 2 / 3; overflow: hidden; border-radius: 4px; display: grid; place-items: center; background: rgba(var(--v-theme-on-surface), .04); }
+.dc-observation-days { font-size: 11px; white-space: nowrap; color: rgba(var(--v-theme-on-surface), .6); }
+.dc-obs-progress { height: 4px; margin-block: 5px; border-radius: 4px; overflow: hidden; background: rgba(var(--v-theme-on-surface), .08); }
+.dc-obs-progress span { display: block; height: 100%; background: rgba(var(--v-theme-warning), .7); }
+.dc-obs-progress .dc-obs-progress--ready { background: rgba(var(--v-theme-primary), .7); }
+.dc-observation-trends { display: flex; flex-wrap: wrap; gap: 4px; }
+.dc-observation-actions { display: flex; flex-wrap: nowrap; }
+@media (max-width: 480px) { .dc-observation-actions { grid-column: 2 / -1; justify-content: flex-end; } .dc-observation-row .dc-history-meta { flex-wrap: wrap; } }
+
 .dc-section { border: 1px solid rgba(var(--v-theme-on-surface), 0.07); border-radius: 10px; padding: 12px; margin-bottom: 0; background: rgba(var(--v-theme-on-surface), 0.02); min-width: 0; }
 .dc-section--archive { order: 0; grid-column: 1 / -1; }
 .dc-section--rank { order: 1; grid-column: 1 / -1; }

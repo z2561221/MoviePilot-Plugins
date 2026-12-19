@@ -64,7 +64,12 @@ async function fixture(file, input = {}, dimensions = {}) {
     }
   }
   function element(type) {
-    return { type, props: {}, style: {}, children: [], parent: null,
+    const events = new Map()
+    return { type, tagName: type.toUpperCase(), value: '', props: {}, style: {}, children: [], parent: null,
+      addEventListener: (name, fn) => events.set(name, fn),
+      removeEventListener: name => events.delete(name),
+      dispatchEvent(event) { events.get(event.type)?.({ target: this, ...event }) },
+      focus() {},
       getBoundingClientRect: () => ({ width: type === 'field' ? world.field : world.container }),
       querySelector: () => element('field'), closest: () => element('container') }
   }
@@ -95,7 +100,7 @@ async function fixture(file, input = {}, dimensions = {}) {
       return () => vue.h(name, attrs, Object.values(slots).flatMap(slot => slot({})))
     } })
   }
-  app.component('VDialog', { setup(_props, { attrs, slots }) { return () => vue.h('VDialog', attrs, attrs.modelValue ? slots.default?.() : []) } })
+  app.component('VDialog', { props: ['modelValue'], setup(props, { attrs, slots }) { return () => vue.h('VDialog', attrs, props.modelValue ? slots.default?.() : []) } })
   app.component('VMenu', { setup(_props, { slots }) { return () => vue.h('VMenu', {}, slots.activator?.({ props: {} })) } })
   app.component('VSelect', { setup(_props, { attrs, slots }) {
     return () => vue.h('VSelect', attrs, (Array.isArray(attrs.modelValue) ? attrs.modelValue : []).flatMap((value, index) =>
@@ -106,7 +111,7 @@ async function fixture(file, input = {}, dimensions = {}) {
   const all = (predicate, node = container) => [...(predicate(node) ? [node] : []), ...node.children.flatMap(child => all(predicate, child))]
   const byClass = name => all(node => (node.props.class || '').split(' ').includes(name))
   return { props, events, errors, warnings, states, all, byClass, world, observers, listeners,
-    state: states.get(file), resize() { observers.forEach(observer => observer.targets.length && observer.callback([])); listeners.forEach((_name, fn) => fn()) },
+    state: states.get(path.basename(file)), resize() { observers.forEach(observer => observer.targets.length && observer.callback([])); listeners.forEach((_name, fn) => fn()) },
     close() { app.unmount(); assert.deepEqual(errors, []); assert.deepEqual(warnings, []) } }
 }
 
@@ -169,7 +174,7 @@ test('four overview cards navigate by click, Enter and Space to their real setti
 test('App dialog consumes Config layout and forwards source identity to both pages', async () => {
   const f = await fixture('AppPage.vue', { sourcePluginId: 'DoubanCenter' })
   try {
-    assert.equal(f.states.get('Page.vue').props.sourcePluginId, 'DoubanCenter')
+    assert.equal(f.states.get('DiscoveryContent.vue').props.sourcePluginId, 'DoubanCenter')
     await f.state.openSettings(); await tick()
     assert.equal(f.states.get('Config.vue').props.sourcePluginId, 'DoubanCenter')
     assert.equal(f.states.get('Config.vue').props.show_switch, false)
@@ -273,11 +278,11 @@ test('multi-select folds by actual field/container/viewport; names, +N and selec
   assert.equal(f.listeners.size, 0); assert.ok(f.observers.every(observer => observer.targets.length === 0))
 })
 
-test('six detail actions have names; production CSS retains high specificity after filtering', () => {
+test('eight detail actions have names; production CSS retains high specificity after filtering', () => {
   const page = source('page/PageContent.vue')
-  const actions = ['restoreArchive', 'deleteArchive', 'deleteAntiCheatLog', 'deleteObservation', 'deleteSubscribeHistory']
+  const actions = ['restoreArchive', 'deleteArchive', 'deleteAntiCheatLog', 'deleteObservation', 'deleteSubscribeHistory', 'promoteObservation', 'openBlacklistDialog']
   const buttons = [...page.matchAll(/<VBtn\b[^>]*\/>/g)].map(match => match[0]).filter(tag => actions.some(action => tag.includes('page.' + action + '(')))
-  assert.equal(buttons.length, 6)
+  assert.equal(buttons.length, 8)
   buttons.forEach(tag => { assert.match(tag, / title="[^"]+"/); assert.match(tag, / aria-label="[^"]+"/) })
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'dist/federation.json')))
   const css = Object.keys(manifest.files).filter(name => name.endsWith('.css')).map(name => fs.readFileSync(path.join(root, manifest.path, name), 'utf8')).join('\n')
@@ -314,25 +319,19 @@ test('Dashboard keeps a compact header and stable progress slot; close clears ea
   } finally { f.close() }
 })
 
-test('Dashboard responds to its container and scrolls the body without changing timeline/rank structure', () => {
+test('Dashboard radical stream uses container-responsive posters, tabs and hidden scrollbars', () => {
   const text = source('Dashboard.vue'), css = text.split('<style scoped>')[1]
   assert.match(css, /container: dc-dash \/ inline-size/)
-  assert.match(css, /grid-template-columns: repeat\(6, minmax\(0, 1fr\)\)/)
-  for (const [width, columns] of [[960, 'repeat(3, minmax(0, 1fr))'], [600, 'repeat(2, minmax(0, 1fr))'], [360, 'minmax(0, 1fr)']]) {
-    for (const type of ['container dc-dash', 'media']) {
-      const block = css.slice(css.indexOf('@' + type + ' (max-width: ' + width + 'px)'))
-      assert.ok(block.startsWith('@' + type), type + width)
-      assert.ok(block.split('}')[0].includes('grid-template-columns: ' + columns))
-    }
-  }
+  for (const token of ['@container dc-dash', '.dc-rank-tabs', '.dc-poster-strip', 'aspect-ratio: 2 / 3', '.dc-dash-filter-pill', '.dc-obs-drawer']) assert.ok(css.includes(token), token)
   assert.match(css, /\.dc-dash \.dc-dash-body\.dc-dash-body \{[^}]*min-height: 0;[^}]*overflow-y: auto;[^}]*scrollbar-width: none/)
-  for (const name of ['dc-dash-body', 'dc-timeline-scroll', 'dc-action-dialog']) {
+  for (const name of ['dc-dash-body', 'dc-timeline-scroll', 'dc-rank-tabs', 'dc-poster-strip', 'dc-action-dialog']) {
     assert.ok(css.includes('.' + name + '::-webkit-scrollbar { display: none; }'))
   }
   assert.doesNotMatch(css, /\.v-|\.mdi-/)
-  assert.match(text, /dashboard_rank_keys\.slice\(0, 6\)/)
-  assert.match(text, /@click="showActionDialog\(rk, item\)"/)
-  assert.ok(text.indexOf('追影时间线</div>') < text.indexOf('dashboard_rank_keys.slice'))
+  assert.match(source('dashboard/useDashboardRuntime.js'), /dashboard_rank_keys\.slice\(0, 6\)/)
+  assert.match(text, /@click="showActionDialog\(activeRankKey, item\)"/)
+  assert.ok(text.indexOf('追影时间线</div>') < text.indexOf('class="dc-rank-tabs"'))
+  for (const token of ['仅看新片', '待决观察', 'showObsDrawer && pendingObservations.length']) assert.ok(text.includes(token))
 })
 
 test('detail keeps six ordered sections, neutral headings and stats, with plugin-owned chip limits', () => {
@@ -354,7 +353,7 @@ test('detail keeps six ordered sections, neutral headings and stats, with plugin
     assert.ok(rule.includes('border-radius: ' + (name === 'dc-section' ? 10 : 8) + 'px'))
   }
   assert.match(css, /\.dc-stat-value \{[^}]*font-variant-numeric: tabular-nums/)
-  assert.ok(text.includes(':style="{ color: page.rankColorOf(item.key) }"'))
+  assert.doesNotMatch(text, /:style="\{ color: page.rankColorOf\(item.key\) \}"/)
   assert.match(css, /\.dc-history-meta \.dc-rank-chip\.dc-rank-chip, \.dc-history-meta \.dc-meta-chip\.dc-meta-chip \{ max-width: min\(120px, 100%\)/)
   assert.match(text, /class="dc-meta-chip mr-1"/)
   assert.equal((text.match(/class="dc-pagination"/g) || []).length, 2)
@@ -401,9 +400,9 @@ test('both item dialogs keep primary flat subscription, tonal links and identica
     assert.match(subscribe, /variant="flat"/); assert.match(subscribe, /color="primary"/)
     for (const action of ['doOpenTmdb', 'openSource']) assert.match(buttons.find(tag => tag.includes('@click="' + (file.startsWith('page/') ? 'page.' : '') + action + '"')), /variant="tonal"/)
     assert.doesNotMatch(css, /\.v-|\.mdi-/)
-    const dialogCss = css.slice(css.indexOf('.dc-action-dialog.dc-action-dialog'), css.indexOf('@media (max-width: 960px)') < 0 ? css.indexOf('@media (max-width: 400px)') : css.indexOf('@media (max-width: 960px)'))
-    if (dashboardDialogCss) assert.equal(dialogCss, dashboardDialogCss)
-    else dashboardDialogCss = dialogCss
+    const dialogCss = css.slice(css.indexOf('.dc-action-dialog.dc-action-dialog'), css.indexOf('@media (max-width: 400px)'))
+    if (dashboardDialogCss) assert.equal(dialogCss.replaceAll(String.fromCharCode(13), ''), dashboardDialogCss)
+    else dashboardDialogCss = dialogCss.replaceAll(String.fromCharCode(13), '')
     assert.ok(css.includes('max-width: min(420px, calc(100vw - 48px))'))
     assert.ok(css.includes('max-height: calc(100dvh - 48px)'))
     assert.ok(css.includes('.dc-action-dialog .dc-dialog-actions.dc-dialog-actions'))
@@ -418,16 +417,214 @@ test('rebuilt federation CSS retains Dashboard container queries, dialog spacing
 
 test('AppPage wraps Config dialog in an opaque VCard and keeps full-page framing clean', () => {
   const appText = source('AppPage.vue')
-  const pageText = source('Page.vue')
+  const pageText = source('discovery/DiscoveryContent.vue')
   assert.match(appText, /<VCard class="dc-settings-dialog-card" rounded="lg">/)
   assert.match(appText, /\.dc-app-page \{[^}]*padding: 0;/)
-  assert.match(pageText, /props\.appPage \? '豆瓣中心' : '豆瓣中心 · 运行详情'/)
-  assert.match(pageText, /\.dc-page--archive \.dc-flow \{[^}]*scrollbar-width: none/)
+  assert.match(appText, /import DiscoveryContent from '.\/discovery\/DiscoveryContent.vue'/)
+  assert.doesNotMatch(appText, /import Page from/)
+  assert.match(pageText, /dc-poster-wall/)
   assert.doesNotMatch(appText.split('<style scoped>')[1], /\.v-|\.mdi-/)
   assert.doesNotMatch(pageText.split('<style scoped>')[1], /\.v-|\.mdi-/)
 })
 
 // Execute the installed Vuetify component; only CSS imports are inert in Node SSR.
+
+
+test('Dashboard filters processed posters and executes all three observation decisions with readback', async () => {
+  const posts = [], gets = []
+  let pending = [{ unique: 'obs', title: '观察 A', rank_key: 'movie_weekly', elapsed_days: 2, observe_days: 5, trend_label: '名次上升 3 位' }]
+  const ranks = { movie_weekly: ['new', 'observing', 'subscribed', 'in_library', 'watched'].map((radar_status, i) => ({ title: radar_status, radar_status, tmdbid: i + 1 })) }
+  const api = { get: async url => {
+    gets.push(url)
+    if (url.endsWith('/permissions')) return ok({ can_manage: true })
+    if (url.endsWith('/config')) return ok({ dashboard_rank_keys: ['movie_weekly'] })
+    if (url.endsWith('/rank_history')) return ok(ranks)
+    if (url.endsWith('/pending_observations')) return ok(pending)
+    return ok({})
+  }, post: async url => { posts.push(url); pending = []; return { ...ok({}), message: '决策完成' } } }
+  const f = await fixture('Dashboard.vue', { api })
+  try {
+    await f.state.load(); await tick()
+    assert.equal(f.state.activeRankKey, 'movie_weekly')
+    assert.equal(f.byClass('dc-poster-card').length, 5)
+    f.byClass('dc-dash-filter-pill')[0].props.onClick(); await tick()
+    assert.deepEqual(Array.from(f.state.activeRankItems, item => item.radar_status), ['new', 'observing'])
+    assert.equal(f.byClass('dc-poster-card').length, 2)
+    f.byClass('dc-dash-obs-pill')[0].props.onClick(); await tick()
+    assert.equal(f.byClass('dc-obs-drawer').length, 1)
+    assert.equal(f.byClass('dc-obs-trend')[0].text, '名次上升 3 位')
+    assert.equal(f.byClass('dc-obs-progress')[0].props['aria-valuenow'], 40)
+    for (const [action, path] of [['提前订阅', 'promote_observation'], ['加黑名', 'blacklist_observation'], ['忽略', 'delete_observation']]) {
+      pending = [{ unique: 'obs', title: '观察 A', rank_key: 'movie_weekly', observe_days: 5 }]
+      await f.state.loadPendingObservations(); await tick()
+      const readCount = gets.filter(url => url.endsWith('/rank_history')).length
+      const button = f.byClass('dc-obs-actions')[0].children.find(node => node.type === 'VBtn' && node.children.some(child => child.text === action))
+      assert.ok(button, action)
+      const run = button.props.onClick()
+      if (path === 'blacklist_observation') {
+        await tick()
+        assert.equal(f.state.blacklistDialog, true)
+        assert.equal(f.state.blacklistKeyword, '观察 A')
+        f.state.blacklistKeyword = '编辑关键词'
+        await f.state.confirmBlacklistObservation()
+        assert.equal(new URL('https://test/' + posts.at(-1)).searchParams.get('keyword'), '编辑关键词')
+      } else await run
+      await tick()
+      assert.ok(posts.at(-1).includes('/' + path + '?'))
+      assert.equal(f.state.pendingObservations.length, 0)
+      assert.equal(gets.filter(url => url.endsWith('/rank_history')).length, readCount + 1)
+      assert.match(f.state.subscribeResult, /决策完成/)
+      assert.equal(f.byClass('dc-obs-drawer').length, 0)
+    }
+    f.state.rankHistory = { movie_weekly: [{ title: 'old', radar_status: 'watched' }] }; await tick()
+    assert.equal(f.byClass('dc-poster-card').length, 0)
+    assert.ok(f.byClass('dc-rank-empty').length)
+    f.state.canManage = false
+    await f.state.promoteObservation({ unique: 'denied' }, 0)
+    assert.equal(posts.length, 3)
+    f.state.openBlacklistDialog({ title: 'denied' }, 0)
+    assert.equal(f.state.blacklistDialog, false)
+  } finally { f.close() }
+})
+
+test('Dashboard optional pending read cannot delay the core, and late decision receipts cannot cross instances', async () => {
+  let finishPending, finishDecision
+  const first = { get: url => {
+    if (url.endsWith('/permissions')) return Promise.resolve(ok({ can_manage: true }))
+    if (url.endsWith('/pending_observations')) return new Promise(resolve => { finishPending = resolve })
+    return Promise.resolve(ok(url.endsWith('/config') ? { dashboard_rank_keys: ['a'] } : { a: [{ title: 'current', radar_status: 'new' }] }))
+  }, post: () => new Promise(resolve => { finishDecision = resolve }) }
+  const f = await fixture('Dashboard.vue', { api: first })
+  try {
+    await tick()
+    assert.equal(f.state.loading, false)
+    assert.equal(f.state.activeRankItems[0].title, 'current')
+    const request = f.state.promoteObservation({ unique: 'old' }, 0)
+    f.props.pluginId = 'Next'; f.props.api = { get: async () => ok({}) }; await tick()
+    finishDecision(ok({})); await request
+    finishPending(ok([{ title: 'stale' }]))
+    await tick()
+    assert.equal(f.state.subscribeResult, '')
+    assert.equal(f.state.pendingObservations.length, 0)
+    assert.equal(f.state.actionKey, '')
+  } finally { f.close() }
+})
+
+test('Discovery filters ranks/status/type/search and deduplicates aggregate posters before rendering', async () => {
+  const paths = [], posts = []
+  const duplicate = { title: 'Shared film', year: '2026', media_source: 'tmdb', media_id: '1', media_type: 'movie', radar_status: 'new', tmdbid: 1 }
+  const ranks = { first: [duplicate, { title: 'Library TV', type: 'tv', tmdbid: 2, radar_status: 'in_library' }],
+    second: [{ ...duplicate }, { title: 'Watching TV', type: 'tv', tmdbid: 3, radar_status: 'observing' }, { title: 'Subscribed film', type: 'movie', tmdbid: 4, radar_status: 'subscribed' }] }
+  const f = await fixture('discovery/DiscoveryContent.vue', { sourcePluginId: 'DoubanCenter', api: {
+    get: async url => { paths.push(url); return ok(url.endsWith('/permissions') ? { can_manage: true } : url.includes('rank_history?') ? ranks : { rank_options: [{ value: 'first', title: '榜一' }, { value: 'second', title: '榜二' }] }) },
+    post: async url => { posts.push(url); return ok({}) },
+  } })
+  try {
+    await f.state.discovery.loadRanks(); await tick()
+    const d = f.state.discovery
+    assert.equal(f.state.props.sourcePluginId, 'DoubanCenter')
+    assert.equal(paths.some(url => url.includes('folio_data')), false)
+    assert.ok(paths.some(url => url.endsWith('rank_history?scope=discovery&limit=30')))
+    assert.equal(f.byClass('dc-discovery-card').length, 4)
+    assert.equal(f.byClass('dc-multi-rank').length, 1)
+    assert.equal(d.aggregatedItems.find(item => item.title === 'Shared film').rankKeys.length, 2)
+    d.activeRankKey = 'first'; await tick(); assert.equal(f.byClass('dc-discovery-card').length, 2)
+    d.activeRankKey = ''; d.hideProcessed = true; await tick(); assert.equal(f.byClass('dc-discovery-card').length, 2)
+    d.statusFilter = 'observing'; await tick(); assert.equal(d.visibleItems[0].title, 'Watching TV')
+    d.typeFilter = 'movie'; await tick(); assert.equal(f.byClass('dc-discovery-card').length, 0)
+    d.hideProcessed = false; d.statusFilter = ''; d.typeFilter = 'movie'; d.search = 'shared'; await tick()
+    assert.equal(d.visibleItems.length, 1)
+    f.byClass('dc-search-clear')[0].props.onClick(); await tick(); assert.equal(d.search, '')
+    assert.equal(f.byClass('dc-discovery-card').length, 2)
+    const item = d.visibleItems[0]
+    await d.showActionDialog(item.rankKey, item); await tick()
+    assert.equal(d.showDialog, true)
+    assert.equal(f.byClass('dc-action-dialog').length, 1)
+    assert.equal(d.closeOverlays(), true)
+    await d.quickSubscribe(item)
+    assert.equal(posts.length, 1); assert.match(posts[0], /subscribe\?/)
+  } finally { f.close() }
+})
+
+test('Discovery archive loads lazily, renders neutral KPIs and monthly walls, filters and opens watched details', async () => {
+  const paths = [], now = new Date()
+  const currentMonth = String(now.getFullYear()) + '-' + String(now.getMonth() + 1).padStart(2, '0')
+  const records = { a: { subject_id: '11', subject_name: 'Film', type: 'movie', timestamp: currentMonth + '-01 12:00:00', watch_status: 'collect' },
+    b: { subject_id: '12', subject_name: 'Series', type: 'tv', timestamp: '2020-03-01 10:00:00', watch_status: 'do', origin: { season: 0 } },
+    c: { subject_id: '13', subject_name: 'Old Film', type: 'movie', timestamp: '2020-03-02 10:00:00' } }
+  const f = await fixture('discovery/DiscoveryContent.vue', { api: { get: async url => {
+    paths.push(url)
+    return ok(url.endsWith('/permissions') ? { can_manage: true } : url.includes('folio_data?') ? records : {})
+  } } })
+  try {
+    await tick(); assert.equal(paths.some(url => url.includes('folio_data')), false)
+    const d = f.state.discovery
+    await d.selectTab('archive'); await tick()
+    assert.ok(paths.some(url => url.endsWith('folio_data?all_months=true')))
+    assert.equal(f.byClass('dc-folio-kpi').length, 4)
+    assert.equal(d.archiveKpis.total, 3); assert.equal(d.archiveKpis.month, 1)
+    assert.equal(d.archiveKpis.movies, 2); assert.equal(d.archiveKpis.series, 1); assert.equal(d.archiveKpis.months, 2)
+    assert.equal(f.byClass('dc-archive-month').length, 2); assert.equal(f.byClass('dc-archive-poster').length, 3)
+    assert.equal(d.archiveGroups[0].key, currentMonth)
+    d.archiveType = 'tv'; d.archiveSearch = 'series'; await tick()
+    assert.equal(f.byClass('dc-archive-poster').length, 1)
+    f.byClass('dc-archive-poster')[0].props.onClick(); await tick()
+    assert.equal(d.watchedDialog, true); assert.equal(d.watchedItem.origin.season, 0)
+    assert.ok(f.byClass('dc-watched-content').length)
+    assert.equal(d.closeOverlays(), true)
+    await d.selectTab('ranks'); await d.selectTab('archive')
+    assert.equal(paths.filter(url => url.includes('folio_data')).length, 1)
+    await d.refreshDiscovery()
+    assert.equal(paths.filter(url => url.includes('folio_data')).length, 2)
+  } finally { f.close() }
+})
+
+test('Detail toggles unsubscribed ranks and renders real observation progress, trend and decision flows', async () => {
+  const posts = []
+  let observations = [{ unique: 'u', title: 'Observe me', rank_key: 'movie_weekly', poster: 'poster.jpg', elapsed_days: 3, observe_days: 5, trend_label: '想看 +120', remaining_days: 2 }]
+  const rank = [{ title: 'new', tmdbid: 1, radar_status: 'new' }, { title: 'sub', tmdbid: 2, is_subscribed: true, radar_status: 'subscribed' }, { title: 'lib', tmdbid: 3, in_library: true, radar_status: 'in_library' }]
+  const f = await fixture('Page.vue', { api: { get: async url => ok(url.endsWith('/permissions') ? { can_manage: true }
+    : url.endsWith('/pending_observations') ? observations : url.endsWith('/rank_history') ? { movie_weekly: rank } : {}),
+    post: async url => { posts.push(url); observations = []; return { ...ok({}), message: '完成' } } } })
+  try {
+    const page = f.state.page
+    await page.loadAll(); await tick()
+    assert.equal(f.byClass('dc-rank-row').length, 3)
+    assert.equal(f.byClass('dc-radar-micro').length, 2)
+    f.byClass('dc-unsubscribed-pill')[0].props.onClick(); await tick()
+    assert.equal(f.byClass('dc-rank-row').length, 1)
+    assert.equal(f.byClass('dc-obs-progress')[0].props['aria-valuenow'], 60)
+    assert.equal(f.byClass('dc-trend-chip').length, 1)
+    const promote = f.all(node => node.props.title === '提前订阅')[0]
+    await promote.props.onClick({ stopPropagation() {} }); await tick()
+    assert.match(posts[0], /promote_observation\?/)
+    assert.equal(page.pendingObservations.length, 0)
+    observations = [{ unique: 'u', title: 'Observe me', rank_key: 'movie_weekly', observe_days: 5 }]
+    await page.loadAll(); await tick(); assert.equal(f.byClass('dc-trend-chip').length, 0)
+    f.all(node => node.props.title === '提词加黑名')[0].props.onClick({ stopPropagation() {} }); await tick()
+    assert.equal(page.blacklistDialog, true); assert.equal(page.blacklistKeyword, 'Observe me')
+    page.blacklistKeyword = 'edited term'; await page.confirmBlacklistObservation(); await tick()
+    assert.equal(page.blacklistDialog, false)
+    assert.equal(new URL('https://test/' + posts[1]).searchParams.get('keyword'), 'edited term')
+    assert.equal(page.actionKey, '')
+    assert.equal(f.byClass('dc-section--rank').length, 1); assert.equal(f.byClass('dc-section--observe').length, 1)
+  } finally { f.close() }
+})
+
+test('Read-only Discovery and detail deny management calls and never expose invented observation trends', async () => {
+  const posts = []
+  const api = { get: async url => ok(url.endsWith('/permissions') ? { can_manage: false } : {}), post: async url => { posts.push(url); return ok({}) } }
+  const a = await fixture('discovery/DiscoveryContent.vue', { api }), b = await fixture('Page.vue', { api })
+  try {
+    const item = { unique: 'denied', title: 'Read only' }
+    await a.state.discovery.refreshRss()
+    for (const action of ['promoteObservation', 'deleteObservation', 'deleteArchive', 'restoreArchive', 'deleteSubscribeHistory', 'deleteAntiCheatLog']) await b.state.page[action](item, 0)
+    b.state.page.openBlacklistDialog(item, 0)
+    assert.equal(b.state.page.blacklistDialog, false)
+    assert.equal(posts.length, 0)
+  } finally { a.close(); b.close() }
+})
+
 test('installed Vuetify comfortable toolbar renders a 56px content row', async () => {
   const context = vm.createContext({ console, setTimeout, clearTimeout, process })
   const cache = new Map()

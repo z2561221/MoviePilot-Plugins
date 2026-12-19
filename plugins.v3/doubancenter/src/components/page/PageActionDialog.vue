@@ -26,16 +26,30 @@ defineProps({
       </VCardActions>
     </VCard>
   </VDialog>
+  <VDialog v-if="page.blacklistDialog !== undefined" :model-value="page.blacklistDialog" max-width="420" @update:model-value="page.blacklistDialog = $event">
+    <VCard rounded="lg" class="dc-blacklist-dialog">
+      <VCardTitle class="dc-blacklist-title">提词加黑名</VCardTitle>
+      <VCardText><label class="dc-keyword-label">黑名单关键词<input :value="page.blacklistKeyword" class="dc-keyword-input" aria-label="黑名单关键词" maxlength="200" @input="page.blacklistKeyword = $event.target.value" @keydown.enter.prevent="page.confirmBlacklistObservation" /></label></VCardText>
+      <VCardActions>
+        <VBtn variant="text" size="small" @click="page.blacklistDialog = false">取消</VBtn>
+        <VBtn variant="flat" color="warning" size="small" :disabled="!page.canManage() || !page.blacklistKeyword.trim() || !!page.actionKey" :loading="page.actionKey.startsWith('obs-blacklist:')" @click="page.confirmBlacklistObservation">确认加黑名</VBtn>
+      </VCardActions>
+    </VCard>
+  </VDialog>
 </template>
 
 <style scoped>
-.dc-action-dialog.dc-action-dialog { width: 100%; max-width: min(420px, calc(100vw - 48px)); max-height: calc(100dvh - 48px); border-radius: 10px; overflow-y: auto; scrollbar-width: none; font-variant-numeric: tabular-nums; }
+.dc-blacklist-dialog.dc-blacklist-dialog { background: rgb(var(--v-theme-surface)); padding: 8px; }
+.dc-blacklist-title.dc-blacklist-title { font-size: 16px; color: rgba(var(--v-theme-on-surface), .88); }
+.dc-keyword-label { display: grid; gap: 8px; font-size: 12px; }
+.dc-keyword-input { width: 100%; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 7px; padding: 8px; color: rgba(var(--v-theme-on-surface), .88); background: rgb(var(--v-theme-surface)); }
+.dc-action-dialog.dc-action-dialog { width: 100%; max-width: min(420px, calc(100vw - 48px)); max-height: calc(100dvh - 48px); border-radius: 10px; background: rgb(var(--v-theme-surface)); overflow-y: auto; scrollbar-width: none; -ms-overflow-style: none; font-variant-numeric: tabular-nums; }
 .dc-action-dialog::-webkit-scrollbar { display: none; }
 .dc-action-dialog .dc-dialog-header.dc-dialog-header { padding: 16px; min-width: 0; }
 .dc-action-dialog .dc-dialog-title.dc-dialog-title { padding: 0; font-size: 15px; font-weight: 600; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
 .dc-action-dialog .dc-dialog-subtitle.dc-dialog-subtitle { padding: 0; margin-top: 2px; font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
 .dc-action-dialog .dc-dialog-actions.dc-dialog-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 12px 16px 16px; }
 .dc-action-dialog .dc-dialog-action.dc-dialog-action { min-width: 0; min-height: 36px; height: 36px; margin: 0; padding-inline: 8px; font-size: 13px; letter-spacing: normal; }
-.dc-dialog-action--tmdb { color: #0288d1 !important; color: color-mix(in srgb, #0288d1 78%, rgb(var(--v-theme-on-surface)) 22%) !important; }
+.dc-dialog-action--tmdb { color: rgb(var(--v-theme-info)); }
 @media (max-width: 400px) { .dc-action-dialog .dc-dialog-actions.dc-dialog-actions { grid-template-columns: minmax(0, 1fr); } }
 </style>

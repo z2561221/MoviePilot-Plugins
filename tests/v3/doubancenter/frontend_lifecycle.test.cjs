@@ -83,6 +83,12 @@ async function load(file) {
 }
 
 async function mount(file, props, { keepAlive = false } = {}) {
+  // Authorize the maintenance scenarios without mixing permission probes into
+  // their deferred data reads. Permission denial has separate regressions.
+  if (props.api) {
+    const get = props.api.get?.bind(props.api)
+    props.api = { ...props.api, get: url => url.endsWith('/permissions') ? Promise.resolve(ok({ can_manage: true })) : get?.(url) }
+  }
   const module = await load(file)
   let state
   const component = { ...module.default, setup(props, context) {
@@ -114,7 +120,7 @@ test('删除旧实例的回执不回写、不刷新新实例且不清除新操�
   const id = vue.ref('DoubanCenter'), pending = [], reads = []
   const api = { post: () => new Promise(resolve => pending.push(resolve)), get: url => { reads.push(url); return Promise.resolve(ok(null)) } }
   const scope = vue.effectScope()
-  const page = scope.run(() => usePageRuntime({ api: () => api, pluginId: () => id.value, nativeSubscribe: () => null }))
+  const page = scope.run(() => usePageRuntime({ api: () => api, pluginId: () => id.value, nativeSubscribe: () => null, canManage: () => true }))
   try {
     const old = page.deleteArchive({ id: 'old' }, 0)
     id.value = 'DoubanCenterClone'

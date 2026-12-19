@@ -40,6 +40,8 @@ def get_api(plugin) -> List[Dict[str, Any]]:
         ("/anti_cheat_logs", plugin.api_anti_cheat_logs, ["GET"], "获取观察日志"),
         ("/delete_subscribe_history", plugin.api_delete_subscribe_history, ["POST"], "删除订阅历史记录"),
         ("/delete_observation", plugin.api_delete_observation, ["POST"], "删除观察队列条目"),
+        ("/promote_observation", plugin.api_promote_observation, ["POST"], "提前订阅观察条目"),
+        ("/blacklist_observation", plugin.api_blacklist_observation, ["POST"], "将观察条目加入黑名单"),
         ("/delete_anti_cheat_log", plugin.api_delete_anti_cheat_log, ["POST"], "删除观察日志"),
         ("/archive_records", plugin.api_archive_records, ["GET"], "获取归档记录"),
         ("/restore_archive", plugin.api_restore_archive, ["POST"], "恢复归档记录"),
@@ -115,9 +117,10 @@ def _normalize_request_identity(media_source: Any, media_id: Any):
     return source, normalized_id
 
 
-def api_folio_data(plugin, raw: bool = False):
+def api_folio_data(plugin, raw: bool = False, all_months: bool = False):
     """返回豆瓣时间数据。"""
-    return _invoke(api_schemas.FolioData, dash.api_folio_data, error_message="获取豆瓣时间数据失败", self=plugin, raw=raw)
+    return _invoke(api_schemas.FolioData, dash.api_folio_data, error_message="获取豆瓣时间数据失败",
+                   self=plugin, raw=raw, all_months=all_months)
 
 
 def api_folio_repair_preview(plugin, request: api_schemas.FolioRepairPreviewRequest):
@@ -158,9 +161,10 @@ def api_config(plugin):
     return _invoke(api_schemas.ConfigData, dash.api_config, error_message="获取插件配置失败", self=plugin)
 
 
-def api_rank_history(plugin):
+def api_rank_history(plugin, scope: str = "dashboard", limit: int = 0):
     """返回仪表盘榜单历史。"""
-    return _invoke(api_schemas.RankHistoryData, dash.api_rank_history, error_message="获取榜单历史失败", self=plugin)
+    return _invoke(api_schemas.RankHistoryData, dash.api_rank_history, error_message="获取榜单历史失败",
+                   self=plugin, scope=scope, limit=limit)
 
 
 def api_resolve_media(
@@ -292,6 +296,22 @@ def api_delete_observation(plugin, unique="", rank_key="", title=""):
         unique=unique,
         rank_key=rank_key,
         title=title,
+    )
+
+
+def api_promote_observation(plugin, unique: str = "", rank_key: str = "", title: str = ""):
+    """返回管理员提前订阅观察条目的操作结果。"""
+    return _invoke(
+        api_schemas.PromoteObservationData, dash.api_promote_observation, error_message="提前订阅观察条目失败",
+        self=plugin, unique=unique, rank_key=rank_key, title=title,
+    )
+
+
+def api_blacklist_observation(plugin, unique: str = "", rank_key: str = "", title: str = "", keyword: str = ""):
+    """返回管理员手动黑名单与归档的操作结果。"""
+    return _invoke(
+        api_schemas.BlacklistObservationData, dash.api_blacklist_observation, error_message="加入黑名单失败",
+        self=plugin, unique=unique, rank_key=rank_key, title=title, keyword=keyword,
     )
 
 

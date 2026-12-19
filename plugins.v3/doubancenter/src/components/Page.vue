@@ -18,6 +18,7 @@ const props = defineProps({
   show_switch: { type: Boolean, default: true },
 })
 const host = usePluginHost(props, { onBack: () => {
+    if (page.blacklistDialog) { page.blacklistDialog = false; return true }
     if (page.showDialog) { page.showDialog = false; return true }
     if (page.archivePage) { page.closeArchivePage(); return true }
     return false
@@ -31,6 +32,7 @@ const page = usePageRuntime({
   hostSdk: () => host.sdk,
   pluginId: () => host.pluginId,
   nativeSubscribe: () => host.nativeSubscribe,
+  canManage: () => canManage.value,
 })
 
 onMounted(() => { emit('layout', { maxWidth: '84rem' }); page.loadAll() })
@@ -50,7 +52,7 @@ onMounted(() => { emit('layout', { maxWidth: '84rem' }); page.loadAll() })
       </div>
     </VToolbar>
     <VDivider />
-    <div class="dc-progress-slot"><VProgressLinear v-show="page.loading" indeterminate color="primary" height="2" aria-label="正在刷新" /></div>
+    <div class="dc-progress-slot"><VProgressLinear v-if="page.loading" indeterminate color="primary" height="2" aria-label="正在刷新" /></div>
     <VCardText class="pa-3 dc-flow">
       <VAlert v-if="!canManage" type="info" variant="tonal" density="compact" class="dc-load-alert">{{ permissionError || '当前为只读模式，记录维护需要管理员权限。' }}</VAlert>
       <VAlert v-if="page.loadError" type="warning" variant="tonal" density="compact" class="dc-load-alert">
