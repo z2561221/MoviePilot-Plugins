@@ -56,7 +56,7 @@ defineExpose({ closeOverlays: () => discovery.closeOverlays() })
           <article v-for="item in discovery.visibleItems" :key="item.identity" class="dc-discovery-card">
             <button type="button" class="dc-poster-open" :aria-label="'查看 ' + item.title" @click="discovery.showActionDialog(item.rankKey, item)">
               <div class="dc-disc-art">
-                <VImg v-if="item.poster" :src="toPosterThumbnail(item.poster)" aspect-ratio="2/3" cover />
+                <VImg v-if="item.poster" :src="toPosterThumbnail(item.poster)" width="100%" height="100%" cover class="dc-art-img" />
                 <div v-else class="dc-disc-placeholder"><VIcon icon="mdi-filmstrip" size="32" /></div>
                 <span class="dc-rank-badge">{{ discovery.activeRankKey ? '#' + item.rankOrder : discovery.rankNameOf(item.rankKey, item) }}</span>
                 <span v-if="discovery.radarLabels[item.radar_status]" class="dc-status-badge" :class="'dc-status--' + item.radar_status">{{ discovery.radarLabels[item.radar_status] }}</span>
@@ -85,7 +85,7 @@ defineExpose({ closeOverlays: () => discovery.closeOverlays() })
           <div class="dc-month-heading"><h2>{{ group.label }}</h2><VChip size="x-small" variant="tonal">{{ group.items.length }} 部</VChip></div>
           <div class="dc-archive-wall">
             <button v-for="item in group.items" :key="item.key" type="button" class="dc-poster-open dc-archive-poster" @click="discovery.showWatched(item)">
-              <div class="dc-disc-art"><VImg v-if="item.poster_path || item.poster" :src="toPosterThumbnail(item.poster_path || item.poster)" aspect-ratio="2/3" cover /><div v-else class="dc-disc-placeholder"><VIcon icon="mdi-filmstrip" size="28" /></div></div>
+              <div class="dc-disc-art"><VImg v-if="item.poster_path || item.poster" :src="toPosterThumbnail(item.poster_path || item.poster)" width="100%" height="100%" cover class="dc-art-img" /><div v-else class="dc-disc-placeholder"><VIcon icon="mdi-filmstrip" size="28" /></div></div>
               <span class="dc-card-title">{{ item.title }}</span><span class="dc-card-caption">{{ item.watch_status === 'do' ? '在看' : '看过' }} · {{ String(item.timestamp).slice(0, 10) }}</span>
             </button>
           </div>
@@ -135,6 +135,7 @@ defineExpose({ closeOverlays: () => discovery.closeOverlays() })
 .dc-discovery-card { position: relative; min-width: 0; }
 .dc-poster-open { display: block; padding: 0; width: 100%; text-align: left; cursor: pointer; color: inherit; }
 .dc-disc-art { position: relative; aspect-ratio: 2 / 3; overflow: hidden; border-radius: 10px; background: rgba(var(--v-theme-on-surface), .055); }
+.dc-art-img.dc-art-img { position: absolute; inset: 0; width: 100%; height: 100%; }
 .dc-disc-placeholder { height: 100%; display: grid; place-items: center; color: rgba(var(--v-theme-on-surface), .3); }
 .dc-card-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; min-height: 36px; overflow: hidden; margin-top: 7px; font-size: 13px; font-weight: 600; line-height: 18px; overflow-wrap: anywhere; }
 .dc-card-caption { display: block; font-size: 11px; color: rgba(var(--v-theme-on-surface), .55); overflow-wrap: anywhere; }

@@ -121,7 +121,7 @@ onUnmounted(() => {
         <div v-if="activeRankItems.length" class="dc-poster-strip" :class="{ 'dc-poster-strip--balanced': activeRankItems.length <= 6 }" tabindex="0" role="region" aria-label="榜单海报">
           <button v-for="(item, idx) in activeRankItems" :key="`${item._rankKey || activeRankKey}-${item.unique || item.rank_order}-${idx}`" type="button" class="dc-poster-card" @click="showActionDialog(item._rankKey || activeRankKey, item)">
             <div class="dc-poster-art">
-              <VImg v-if="item.poster" :src="toPosterThumbnail(item.poster)" aspect-ratio="2/3" cover />
+              <VImg v-if="item.poster" :src="toPosterThumbnail(item.poster)" width="100%" height="100%" cover class="dc-art-img" />
               <div v-else class="dc-poster-placeholder"><VIcon icon="mdi-filmstrip" size="28" /></div>
               <span class="dc-poster-order">{{ activeRankKey ? '#' + item.rank_order : rankNameOf(item._rankKey, item) }}</span>
               <span v-if="radarLetters[item.radar_status]" class="dc-radar" :class="'dc-radar--' + item.radar_status" :title="item.radar_label">{{ radarLetters[item.radar_status] }}</span>
@@ -198,6 +198,7 @@ onUnmounted(() => {
 .dc-poster-strip::-webkit-scrollbar { display: none; }
 .dc-poster-card { flex: 0 0 calc((100% - (var(--dc-cols) - 1) * var(--dc-gap)) / var(--dc-cols)); width: calc((100% - (var(--dc-cols) - 1) * var(--dc-gap)) / var(--dc-cols)); min-width: 0; padding: 0; text-align: left; cursor: pointer; background: transparent; border: 0; color: rgba(var(--v-theme-on-surface), 0.88); scroll-snap-align: start; }
 .dc-poster-art { position: relative; aspect-ratio: 2 / 3; border-radius: 9px; overflow: hidden; background: rgba(var(--v-theme-on-surface), .05); transition: transform .15s; }
+.dc-art-img.dc-art-img { position: absolute; inset: 0; width: 100%; height: 100%; }
 .dc-poster-card:hover .dc-poster-art { transform: translateY(-2px); }
 .dc-poster-placeholder { height: 100%; display: grid; place-items: center; color: rgba(var(--v-theme-on-surface), .3); }
 .dc-poster-info { min-width: 0; }
