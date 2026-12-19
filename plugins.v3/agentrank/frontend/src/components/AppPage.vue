@@ -93,6 +93,7 @@ defineExpose({ handleBack })
   <div class="ar-app-page" :data-nav-key="navKey" :data-plugin-id="pluginId">
     <Page
       :key="pageKey"
+      :surface="'discovery'"
       :host-sdk="hostSdk"
       :api="api"
       :native-subscribe="nativeSubscribe"

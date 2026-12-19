@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-
 COMPONENT_DIR = Path(__file__).resolve().parents[3] / "plugins.v3" / "agentrank" / "frontend" / "src" / "components"
 
 
@@ -512,7 +511,7 @@ def test_mobile_detail_tabs_scroll_in_one_row_without_visible_scrollbar():
     assert "show-arrows" not in page
     assert '<VList density="compact" nav class="ar-page__tab-list">' in page
     assert '<template #prepend><VIcon :icon="tab.icon"' in page
-    assert ".ar-page__tabs { min-height: 40px; overflow-x: auto; }" in page
+    assert ".ar-page__tabs { min-height: 40px; overflow-x: auto;" in page
     assert "width: max-content; min-width: max-content; flex-wrap: nowrap" in page
     assert "flex: 0 0 auto; min-width: 112px" in page
     assert ".ar-page__tabs::-webkit-scrollbar { display: none; }" in page
@@ -530,7 +529,7 @@ def test_mobile_detail_hides_idle_runtime_and_wraps_copy_without_toggles():
     assert "克里斯蒂娜" in page
     assert "state.runProgress.value?.message" in page
     assert "state.runProgress.value?.stage_index" in page
-    assert ".ar-page__progress { grid-column: 1 / -1;" in page
+    assert ".ar-page__progress { flex-basis: 100%; }" in page
     assert ".ar-page__runtime-chip { display: none; }" in page
     assert ".ar-page__rank-copy { grid-template-columns: 34px minmax(0, 1fr); }" in page
     assert ".ar-page__copy-toggle" not in page
@@ -539,13 +538,13 @@ def test_mobile_detail_hides_idle_runtime_and_wraps_copy_without_toggles():
 
 
 def test_desktop_detail_fits_five_compact_rows_and_dashboard_copy_wraps():
-    """桌面详情页压缩至完整五条，仪表盘推荐文案不再单行省略。"""
+    """桌面详情页采用双栏工作台（5 部紧凑选片 + 右侧焦点证据），仪表盘焦点文案完整换行。"""
     page = _read("Page.vue")
     dashboard = _read("Dashboard.vue")
     assert "height: min(900px, calc(100dvh - 16px))" in page
-    assert "min-height: 88px" in page
+    assert ".ar-master-detail { display: grid; grid-template-columns: minmax(0, .38fr) minmax(0, .62fr);" in page
     assert "width: 50px; height: 75px" in page
-    assert "gap: 6px" in next(
+    assert "gap: 8px" in next(
         line for line in page.splitlines() if line.startswith(".ar-page__ranking,")
     )
     assert 'class="ar-dashboard__copy text-caption"' in dashboard
@@ -765,14 +764,13 @@ def test_native_subscribe_payload_uses_v3_identity_without_source_buttons():
 
 
 def test_dashboard_assigns_an_explicit_fourth_action_column_and_mobile_row():
-    """仪表盘显式分配操作列，窄屏降级为整行，避免按钮叠加。"""
+    """仪表盘聚焦单部作品操作栏，并在窄屏提供横向 5 格速切轨，避免按钮挤压重叠。"""
     dashboard = _read("Dashboard.vue")
-    assert "minmax(0, max-content)" in dashboard
-    assert "grid-column: 4; grid-row: 1 / span 2" in dashboard
-    assert ".ar-dashboard__rank, .ar-dashboard__poster { grid-row: 1; }" in dashboard
-    assert "grid-column: 1 / -1; grid-row: 2" in dashboard
-    assert ".ar-dashboard__controls :deep(.ar-actions) { order: 1; }" in dashboard
-    assert ".ar-dashboard__fit-score { order: 2; margin-left: auto; }" in dashboard
+    assert ".ar-dashboard__hero-top, .ar-dashboard__controls { display: flex; flex-wrap: wrap;" in dashboard
+    assert ".ar-dashboard__controls :deep(.ar-actions) { max-width: 100%; margin-left: auto;" in dashboard
+    assert ".ar-dashboard__fit-score { flex: 0 0 auto; margin-left: auto; }" in dashboard
+    assert ".ar-dashboard__rail { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));" in dashboard
+    assert ".ar-dashboard__rail { grid-template-columns: repeat(5, minmax(105px, 1fr)); }" in dashboard
 
 
 def test_runtime_history_uses_chinese_fallbacks_for_unknown_internal_codes():
@@ -835,7 +833,8 @@ def test_runtime_history_exposes_versioned_policy_in_chinese():
     assert "metrics.policy_memory_revision" in page
     assert "metrics.policy_evidence_count" in page
     assert "排序策略" in page
-    assert "repeat(7, minmax(90px, 1fr))" in page
+    assert "repeat(4, minmax(0, 1fr))" in page
+    assert ".ar-page__waterfall {" in page
 
 
 def test_runtime_history_explains_agent_and_safe_fallback_selection_sources():

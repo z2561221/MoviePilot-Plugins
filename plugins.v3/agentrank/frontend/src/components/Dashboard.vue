@@ -1,7 +1,7 @@
 <script setup>
 import { isPluginHostSDK } from '../sdk/moviepilot/v1/index.js'
 import { isApiRequestCancellation } from './api'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useAgentRankState } from './useAgentRankState'
 import RecommendationActions from './RecommendationActions.vue'
 
@@ -19,7 +19,24 @@ const snackbar = ref({ show: false, message: '', color: 'success' })
 let runProgressTimer = null
 let disposed = false
 
-const topItems = computed(() => (state.board.value?.recommendations || []).slice(0, 5))
+const topItems = computed(() => (state.board?.value?.recommendations || []).slice(0, 5))
+const selectedIndex = ref(0)
+const selectedItem = computed(() => topItems.value[selectedIndex.value] || null)
+const heroImage = computed(() => selectedItem.value?.backdrop_path || selectedItem.value?.poster_path || '')
+const agentName = computed(() => state.agentDisplayName?.value || '克里斯蒂娜')
+watch(() => topItems.value.length, length => {
+  selectedIndex.value = Math.max(0, Math.min(selectedIndex.value, length - 1))
+}, { flush: 'sync' })
+watch(() => state.selectedProfileId?.value, () => { selectedIndex.value = 0 }, { flush: 'sync' })
+function selectItem(index) {
+  selectedIndex.value = Math.max(0, Math.min(index, topItems.value.length - 1))
+}
+function itemStatus(item) {
+  if (item.in_library) return '已入库'
+  if (item.in_library == null) return '库状态未知'
+  if (item.subscribed) return '已订阅'
+  return item.watch_status === 'partial' ? '部分观看' : '未观看'
+}
 const fullBoardHref = computed(() => {
   const targetId = String(
     props.pluginId || props.config?.id || props.sourcePluginId || '',
@@ -151,7 +168,7 @@ onBeforeUnmount(() => {
   <VCard variant="flat" class="ar-dashboard">
     <VCardItem>
       <template #prepend><VAvatar color="primary" variant="tonal" size="38"><VIcon icon="mdi-brain" /></VAvatar></template>
-      <VCardTitle class="text-subtitle-1 font-weight-bold">Agent榜单中心 · 精选前5名</VCardTitle>
+      <VCardTitle class="text-subtitle-1 font-weight-bold">Agent榜单中心 · 今日策展</VCardTitle>
       <VCardSubtitle>{{ formatTime(generatedAt) }} · {{ statusMeta.text }}</VCardSubtitle>
       <template #append>
         <VBtn icon="mdi-refresh" variant="text" size="40" class="ar-dashboard__icon-btn" :disabled="!allowRefresh || state.isRunning.value" :loading="state.loading.action === 'refresh' || state.loading.data" aria-label="刷新仪表板" @click="refreshBoard" />
@@ -159,33 +176,44 @@ onBeforeUnmount(() => {
     </VCardItem>
     <VDivider />
     <VCardText class="ar-dashboard__content">
-      <VSkeletonLoader v-if="state.loading.data" type="list-item-three-line@3" />
-      <VAlert v-else-if="state.error.value" type="error" variant="tonal" density="compact">{{ state.error.value.message }}</VAlert>
-      <VEmptyState v-else-if="!topItems.length" icon="mdi-format-list-numbered" title="推荐榜单尚未生成" text="打开完整榜单或点击刷新开始生成。" />
-      <div v-else class="ar-dashboard__list">
-          <div v-for="item in topItems" :key="item.candidate_id" class="ar-dashboard__item">
-          <div class="ar-dashboard__rank">{{ item.rank }}</div>
-          <div class="ar-dashboard__poster">
-            <VImg v-if="item.poster_path" :src="item.poster_path" :alt="`${item.title} 海报`" cover>
-              <template #error><div class="ar-dashboard__poster-error"><VIcon icon="mdi-image-off-outline" size="18" /></div></template>
-            </VImg>
-            <VIcon v-else icon="mdi-image-off-outline" size="18" />
-          </div>
-          <div class="ar-dashboard__main">
-            <div class="font-weight-medium text-truncate">{{ item.title }}</div>
-            <div class="d-flex flex-wrap ga-1 mt-1">
-              <VChip v-if="item.in_library" size="x-small" variant="tonal" color="info">已入库</VChip>
-              <VChip v-if="item.in_library == null" size="x-small" variant="tonal" color="warning">库状态未知</VChip>
-              <VChip v-if="item.subscribed" size="x-small" variant="tonal" color="warning">已订阅</VChip>
-              <VChip v-if="item.watch_status === 'partial'" size="x-small" variant="tonal" color="secondary">部分观看</VChip>
+      <VSkeletonLoader v-if="state.loading.data && !topItems.length" type="image, list-item-two-line" />
+      <VAlert v-if="state.error.value" type="error" variant="tonal" density="compact">{{ state.error.value.message }}</VAlert>
+      <VEmptyState v-if="!state.loading.data && !topItems.length" icon="mdi-format-list-numbered" title="推荐榜单尚未生成" text="打开完整榜单或点击刷新开始生成。" />
+      <template v-if="selectedItem">
+        <section class="ar-dashboard__hero" aria-label="今日策展焦点">
+          <VImg v-if="heroImage" :key="heroImage" :src="heroImage" :alt="selectedItem.title + ' 剧照'" class="ar-dashboard__backdrop" cover>
+            <template #error><div class="ar-dashboard__image-fallback" /></template>
+          </VImg>
+          <div class="ar-dashboard__scrim" aria-hidden="true" />
+          <div class="ar-dashboard__hero-top">
+            <div class="ar-dashboard__badges">
+              <span>第 {{ String(selectedItem.rank || selectedIndex + 1).padStart(2, '0') }} 名</span>
+              <VChip size="x-small" color="white" variant="outlined" class="ar-dashboard__fit-score">{{ fitScoreText(selectedItem) }}</VChip>
             </div>
-            <div class="ar-dashboard__copy text-caption">推荐：{{ item.reason || item.summary }}</div>
-            <div class="ar-dashboard__copy text-caption text-medium-emphasis">简介：{{ item.summary }}</div>
+            <div class="ar-dashboard__badges">
+              <VChip v-if="selectedItem.in_library" size="x-small" variant="outlined">已入库</VChip>
+              <VChip v-if="selectedItem.in_library == null" size="x-small" variant="outlined">库状态未知</VChip>
+              <VChip v-if="selectedItem.subscribed" size="x-small" variant="outlined">已订阅</VChip>
+              <VChip v-if="selectedItem.watch_status === 'partial'" size="x-small" variant="outlined">部分观看</VChip>
+              <VChip v-if="selectedItem.watch_status === 'unwatched'" size="x-small" variant="outlined">未观看</VChip>
+            </div>
+          </div>
+          <div class="ar-dashboard__hero-body">
+            <h2>{{ selectedItem.title }}</h2>
+            <div class="ar-dashboard__meta">{{ selectedItem.year || '年份未知' }} · {{ ({ movie: '电影', tv: '剧集', anime: '动漫' })[selectedItem.media_type] || '其他类型' }}</div>
+            <div class="ar-dashboard__curator">
+              <VAvatar size="28" color="primary" variant="flat"><VIcon icon="mdi-brain" size="16" /></VAvatar>
+              <div class="ar-dashboard__curator-copy">
+                <strong>{{ agentName }} · 策展评语</strong>
+                <div class="ar-dashboard__copy text-caption">推荐：{{ selectedItem.reason || selectedItem.summary }}</div>
+                <div class="ar-dashboard__copy text-caption">简介：{{ selectedItem.summary }}</div>
+              </div>
+            </div>
           </div>
           <div class="ar-dashboard__controls">
-            <VChip size="x-small" color="primary" variant="tonal" class="ar-dashboard__fit-score">{{ fitScoreText(item) }}</VChip>
+            <div class="ar-dashboard__badges"><VChip v-for="tag in selectedItem.match_tags || []" :key="tag" size="x-small" variant="outlined">{{ tag }}</VChip></div>
             <RecommendationActions
-              :item="item"
+              :item="selectedItem"
               :loading-action="state.loading.action"
               :native-subscribe="nativeSubscribe"
               @like="candidateId => runItemAction(() => state.reactToRecommendation('like', candidateId), '已记录点赞')"
@@ -195,8 +223,14 @@ onBeforeUnmount(() => {
               @archive="candidateId => runItemAction(() => state.archive(candidateId), '已忽略推荐')"
             />
           </div>
+        </section>
+        <div class="ar-dashboard__rail" role="group" aria-label="速切策展胶片">
+          <button v-for="(item, index) in topItems" :key="item.candidate_id" type="button" class="ar-dashboard__film" :class="{ 'ar-dashboard__film--selected': selectedIndex === index }" :aria-pressed="selectedIndex === index" :aria-label="'第 ' + (index + 1) + ' 名 ' + item.title + '，' + fitScoreText(item)" @click="selectItem(index)">
+            <span class="ar-dashboard__film-top"><span>{{ String(index + 1).padStart(2, '0') }}</span><span>{{ fitScoreText(item) }}</span></span>
+            <strong>{{ item.title }}</strong><small>{{ itemStatus(item) }}</small>
+          </button>
         </div>
-      </div>
+      </template>
     </VCardText>
     <VDivider />
     <VCardActions>
@@ -209,25 +243,44 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.ar-dashboard { border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 8px; overflow: hidden; }
+.ar-dashboard.ar-dashboard { container: ar-dashboard / inline-size; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 14px; overflow: hidden; background: transparent; }
 .ar-dashboard .ar-dashboard__icon-btn { min-width: 40px; min-height: 40px; }
-.ar-dashboard__content { min-height: 260px; }
-.ar-dashboard__list { display: flex; flex-direction: column; gap: 7px; }
-.ar-dashboard__item { min-height: 92px; display: grid; grid-template-columns: 28px 44px minmax(0, 1fr) minmax(0, max-content); grid-template-rows: auto auto; gap: 7px 9px; align-items: center; padding: 7px 8px; border: 1px solid rgba(var(--v-border-color), calc(var(--v-border-opacity) * .75)); border-radius: 8px; }
-.ar-dashboard__rank { grid-row: 1 / span 2; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; color: rgb(var(--v-theme-primary)); background: rgba(var(--v-theme-primary), .12); font-size: 12px; font-weight: 700; }
-.ar-dashboard__poster { grid-row: 1 / span 2; width: 44px; height: 64px; display: grid; place-items: center; overflow: hidden; border-radius: 4px; color: rgba(var(--v-theme-on-surface), .4); background: rgba(var(--v-theme-on-surface), .05); }
-.ar-dashboard__poster :deep(.v-img) { width: 100%; height: 100%; }
-.ar-dashboard__poster-error { width: 100%; height: 100%; display: grid; place-items: center; }
-.ar-dashboard__main { min-width: 0; }
-.ar-dashboard__copy { white-space: normal; overflow-wrap: anywhere; line-height: 1.4; }
-.ar-dashboard__controls { grid-column: 4; grid-row: 1 / span 2; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; }
+.ar-dashboard .ar-dashboard__content { min-height: 260px; padding: 0; background: transparent; }
+.ar-dashboard__hero { position: relative; isolation: isolate; display: grid; gap: 18px; min-height: 290px; padding: 18px; color: #fff; background: radial-gradient(ellipse at 80% 15%, #482d6c, #171325 70%); }
+.ar-dashboard .ar-dashboard__backdrop { position: absolute; inset: 0; z-index: -2; width: 100%; height: 100%; }
+.ar-dashboard__image-fallback { width: 100%; height: 100%; background: radial-gradient(ellipse at 80% 15%, #482d6c, #171325 70%); }
+.ar-dashboard__scrim { position: absolute; inset: 0; z-index: -1; background: linear-gradient(95deg, rgba(13, 10, 23, .94), rgba(13, 10, 23, .55)), linear-gradient(0deg, rgba(13, 10, 23, .95), transparent); }
+.ar-dashboard__hero-top, .ar-dashboard__controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+.ar-dashboard__badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
 .ar-dashboard__fit-score { flex: 0 0 auto; margin-left: auto; }
-.ar-dashboard__controls :deep(.ar-actions) { max-width: 100%; }
-@media (max-width: 760px) {
-  .ar-dashboard__item { grid-template-columns: 28px 44px minmax(0, 1fr); }
-  .ar-dashboard__rank, .ar-dashboard__poster { grid-row: 1; }
-  .ar-dashboard__controls { grid-column: 1 / -1; grid-row: 2; justify-content: flex-end; }
-  .ar-dashboard__controls :deep(.ar-actions) { order: 1; }
-  .ar-dashboard__fit-score { order: 2; margin-left: auto; }
+.ar-dashboard__hero-body { min-width: 0; }
+.ar-dashboard__hero-body h2 { font-size: 24px; line-height: 1.25; overflow-wrap: anywhere; }
+.ar-dashboard__meta { margin-top: 4px; color: rgba(255, 255, 255, .78); font-size: 12px; }
+.ar-dashboard__curator { display: flex; align-items: flex-start; gap: 10px; margin-top: 12px; padding: 12px; border: 1px solid rgba(255, 255, 255, .16); border-radius: 12px; background: rgba(22, 17, 35, .66); backdrop-filter: blur(12px); }
+.ar-dashboard__curator-copy { min-width: 0; }
+.ar-dashboard__curator-copy strong { display: block; margin-bottom: 4px; font-size: 11px; color: rgba(255, 255, 255, .76); }
+.ar-dashboard__copy { white-space: normal; overflow-wrap: anywhere; line-height: 1.6; }
+.ar-dashboard__copy + .ar-dashboard__copy { margin-top: 5px; color: rgba(255, 255, 255, .82); }
+.ar-dashboard__controls :deep(.ar-actions) { max-width: 100%; margin-left: auto; color: #fff; }
+.ar-dashboard__controls :deep(.ar-actions__button) { color: inherit; background: rgba(255, 255, 255, .12); }
+.ar-dashboard__rail { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; padding: 12px; overflow-x: auto; scrollbar-width: none; }
+.ar-dashboard__rail::-webkit-scrollbar { display: none; }
+.ar-dashboard__film { min-width: 0; padding: 9px; text-align: left; color: inherit; font: inherit; cursor: pointer; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 10px; background: rgba(var(--v-theme-on-surface), .02); transition: border-color .18s, background .18s; }
+.ar-dashboard__film:hover, .ar-dashboard__film--selected { border-color: rgba(var(--v-theme-primary), .55); background: rgba(var(--v-theme-primary), .08); }
+.ar-dashboard__film--selected { box-shadow: 0 4px 14px rgba(var(--v-theme-primary), .12); }
+.ar-dashboard__film:focus-visible { outline: 2px solid rgb(var(--v-theme-primary)); outline-offset: -3px; }
+.ar-dashboard__film-top { display: flex; justify-content: space-between; gap: 4px; font-size: 10px; font-variant-numeric: tabular-nums; }
+.ar-dashboard__film strong, .ar-dashboard__film small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ar-dashboard__film strong { margin-top: 5px; font-size: 12px; }
+.ar-dashboard__film small { margin-top: 4px; font-size: 10px; opacity: .65; }
+@container ar-dashboard (max-width: 520px) {
+  .ar-dashboard__rail { grid-template-columns: repeat(5, minmax(105px, 1fr)); }
+  .ar-dashboard__hero { padding: 14px; }
+}
+@media (max-width: 520px) {
+  .ar-dashboard__rail { grid-template-columns: repeat(5, minmax(105px, 1fr)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ar-dashboard__film { transition: none; }
 }
 </style>

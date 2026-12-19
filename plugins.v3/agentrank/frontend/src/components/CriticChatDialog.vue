@@ -6,6 +6,7 @@ import { useDisplay } from 'vuetify'
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
   state: { type: Object, required: true },
+  initialMessage: { type: String, default: '' },
 })
 const emit = defineEmits(['update:modelValue', 'pending-change'])
 const { smAndDown } = useDisplay()
@@ -116,7 +117,12 @@ async function respondCommand(command, action) {
   }
 }
 
-watch(() => props.modelValue, open => { if (open) load(); else stopPolling() }, { immediate: true })
+watch(() => props.modelValue, open => {
+  if (open) {
+    if (!draft.value.trim() && props.initialMessage) draft.value = props.initialMessage
+    load()
+  } else stopPolling()
+}, { immediate: true })
 watch(() => messages.value.length, () => { if (props.modelValue) scrollToEnd() })
 onUnmounted(stopPolling)
 </script>

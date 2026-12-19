@@ -7,6 +7,7 @@ import CriticChatDialog from './CriticChatDialog.vue'
 import FeedbackCommentDialog from './FeedbackCommentDialog.vue'
 import PendingConfirmations from './PendingConfirmations.vue'
 import RecommendationActions from './RecommendationActions.vue'
+import RecommendationEvidence from './RecommendationEvidence.vue'
 
 const props = defineProps({
   hostSdk: { type: Object, default: null },
@@ -16,11 +17,22 @@ const props = defineProps({
   sourcePluginId: { type: String, default: '' },
   showClose: { type: Boolean, default: true },
   show_switch: { type: Boolean, default: true },
+  surface: { type: String, default: 'detail' },
 })
 const emit = defineEmits(['switch', 'close', 'layout'])
 const state = useAgentRankState(props.api, props.pluginId)
 
 const activeTab = ref('board')
+const viewMode = ref(props.surface === 'discovery' ? 'discovery' : 'detail')
+const selectedIndex = ref(0)
+const contentPane = ref(null)
+const focusedAnalysis = ref(null)
+const analysisLoading = ref(false)
+const analysisError = ref(null)
+const analysisRetry = ref(0)
+const analysisRequests = new Map()
+const criticContext = ref('')
+const moreMenu = ref(false)
 const snackbar = ref({ show: false, message: '', color: 'success' })
 const historyPage = ref(1)
 const boardHistoryPage = ref(1)
@@ -44,6 +56,8 @@ let exposureObserver = null
 let pageUnmounted = false
 
 const recommendations = computed(() => state.board.value?.recommendations?.slice(0, 5) || [])
+const selectedItem = computed(() => recommendations.value[selectedIndex.value] || null)
+const heroImage = computed(() => selectedItem.value?.backdrop_path || selectedItem.value?.poster_path || '')
 const agentName = computed(() => state.agentDisplayName.value || '克里斯蒂娜')
 const criticUnreadCount = computed(() => Number(state.conversationStatus.value?.unread_count || 0))
 const archiveEntries = computed(() => state.overview.value?.archive?.entries || [])
@@ -74,6 +88,66 @@ const boardMatchTags = computed(() => {
     .map(([tag, count]) => ({ tag, count }))
 })
 const profileRunId = computed(() => String(state.profile.value?.run_id || '').slice(0, 8) || '—')
+const tasteSpectrum = computed(() => {
+  const hits = new Map(boardMatchTags.value.map(item => [item.tag, item.count]))
+  const tags = [...new Set([...positiveTags.value, ...negativeTags.value, ...hits.keys()])]
+  const maxCount = Math.max(1, ...hits.values())
+  return tags.map(tag => ({
+    tag, count: hits.get(tag) || 0,
+    width: (hits.get(tag) || 0) / maxCount * 100,
+    negative: negativeTags.value.includes(tag),
+    positive: positiveTags.value.includes(tag),
+  }))
+})
+
+function selectItem(index) {
+  selectedIndex.value = Math.max(0, Math.min(index, recommendations.value.length - 1))
+  const item = selectedItem.value
+  if (item) void state.recordRecommendationDetailOpened(item.candidate_id)
+}
+function switchView() {
+  viewMode.value = viewMode.value === 'discovery' ? 'detail' : 'discovery'
+  if (viewMode.value === 'discovery') activeTab.value = 'board'
+  void nextTick(() => { if (contentPane.value) contentPane.value.scrollTop = 0 })
+}
+function openWorkbench(tab = 'board') {
+  viewMode.value = 'detail'
+  activeTab.value = tab
+  void nextTick(() => { if (contentPane.value) contentPane.value.scrollTop = 0 })
+  if (tab === 'board' && selectedItem.value) void state.recordRecommendationDetailOpened(selectedItem.value.candidate_id)
+}
+function openEvidenceComment(judgment) {
+  if (!selectedItem.value?.analysis_id) return
+  selectedAnalysisItem.value = selectedItem.value
+  openAnalysisComment(judgment)
+}
+function discussSelected() {
+  const item = selectedItem.value
+  criticContext.value = item ? '聊聊《' + item.title + '》，为什么把它排在第 ' + (item.rank || selectedIndex.value + 1) + ' 名？' : ''
+  criticDialog.value = true
+}
+function handleFilmstripKey(event) {
+  if (viewMode.value !== 'discovery' || !recommendations.value.length || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+  if ([analysisDialog, commentDialog, criticDialog, pendingDialog, moreMenu].some(dialog => dialog.value)) return
+  if (event.target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="dialog"], [role="menu"]')) return
+  if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return
+  event.preventDefault()
+  selectItem((selectedIndex.value + (event.key === 'ArrowRight' ? 1 : -1) + recommendations.value.length) % recommendations.value.length)
+  void nextTick(() => {
+    const card = recommendationCards.value[selectedIndex.value]
+    if (card?.scrollIntoView) card.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  })
+}
+
+function historyWaterfall(run) {
+  const stages = historyStages(run)
+  const durations = stages.map(stage => {
+    const ms = Number(run?.metrics?.stage_ms?.[stage.key])
+    return Number.isFinite(ms) && ms > 0 ? ms : 0
+  })
+  const total = durations.reduce((sum, ms) => sum + ms, 0)
+  return stages.map((stage, index) => ({ ...stage, proportion: total > 0 ? durations[index] / total * 100 : 0, index }))
+}
 const detailStats = computed(() => [
   { label: '榜单条目', value: recommendations.value.length, suffix: '部', icon: 'mdi-format-list-numbered' },
   { label: '画像样本', value: state.profile.value?.playback_count || 0, suffix: '条', icon: 'mdi-account-heart-outline' },
@@ -296,7 +370,7 @@ function formatDuration(value) {
 }
 function historyStages(run) {
   const metrics = run?.metrics || {}
-  return (Array.isArray(metrics.stage_order) ? metrics.stage_order : []).map(key => ({
+  return (Array.isArray(metrics.stage_order) && metrics.stage_order.length ? metrics.stage_order : Object.keys(historyStageLabels)).map(key => ({
     key,
     title: historyStageLabels[key] || '其他阶段',
     status: historyStageStatusLabels[metrics.stage_status?.[key]] || '未记录',
@@ -698,7 +772,7 @@ function stopExposureObserver() {
 async function observeRecommendationExposure() {
   await nextTick()
   stopExposureObserver()
-  if (pageUnmounted || activeTab.value !== 'board' || !recommendations.value.length) return
+  if (pageUnmounted || (viewMode.value !== 'discovery' && activeTab.value !== 'board') || !recommendations.value.length) return
   const candidateIds = recommendations.value.map(item => item.candidate_id).filter(Boolean)
   if (!candidateIds.length) return
   if (typeof window === 'undefined' || typeof window.IntersectionObserver !== 'function') {
@@ -745,12 +819,69 @@ watch(activeTab, async value => {
   if (value === 'history') await changeHistoryPage(1)
   if (value === 'board-history') await changeBoardHistoryPage(1)
 })
+watch(viewMode, () => { void observeRecommendationExposure() })
 
 watch(
   () => `${activeTab.value}:${state.board.value?.run_id || ''}:${state.board.value?.revision || 0}:${recommendations.value.length}`,
   () => { void observeRecommendationExposure() },
   { immediate: true },
 )
+
+watch(() => recommendations.value.length, length => {
+  selectedIndex.value = Math.max(0, Math.min(selectedIndex.value, length - 1))
+}, { flush: 'sync' })
+watch(state.selectedProfileId, () => {
+  selectedIndex.value = 0
+  analysisRequests.clear()
+  focusedAnalysis.value = null
+  analysisError.value = null
+  analysisLoading.value = false
+  selectedAnalysisItem.value = null
+  selectedJudgment.value = null
+  criticContext.value = ''
+  for (const dialog of [analysisDialog, commentDialog, criticDialog, pendingDialog]) dialog.value = false
+}, { flush: 'sync' })
+watch(() => props.surface, value => {
+  viewMode.value = value === 'discovery' ? 'discovery' : 'detail'
+})
+watch(
+  () => [state.selectedProfileId.value, state.board.value?.run_id, selectedItem.value?.candidate_id, selectedItem.value?.analysis_id, analysisRetry.value],
+  async ([profileId, runId, candidateId, analysisId], _old, onCleanup) => {
+    let current = true
+    onCleanup(() => { current = false })
+    focusedAnalysis.value = null
+    analysisError.value = null
+    analysisLoading.value = false
+    if (!profileId || !candidateId || !analysisId || pageUnmounted) return
+    const key = JSON.stringify([profileId, runId, candidateId, analysisId])
+    analysisLoading.value = true
+    try {
+      if (!analysisRequests.has(key)) {
+        const request = state.loadAnalysis(candidateId, analysisId).catch(error => {
+          if (analysisRequests.get(key) === request) analysisRequests.delete(key)
+          throw error
+        })
+        analysisRequests.set(key, request)
+        if (analysisRequests.size > 10) analysisRequests.delete(analysisRequests.keys().next().value)
+      }
+      const result = await analysisRequests.get(key)
+      if (!current || pageUnmounted || state.selectedProfileId.value !== profileId) return
+      focusedAnalysis.value = result
+      if (!result) analysisRequests.delete(key)
+    } catch (error) {
+      if (!current || pageUnmounted || state.selectedProfileId.value !== profileId) return
+      if (!isApiRequestCancellation(error)) analysisError.value = error
+    } finally {
+      if (current && !pageUnmounted) analysisLoading.value = false
+    }
+  },
+  { immediate: true },
+)
+function retryFocusedAnalysis() {
+  const item = selectedItem.value
+  analysisRequests.delete(JSON.stringify([state.selectedProfileId.value, state.board.value?.run_id, item?.candidate_id, item?.analysis_id]))
+  analysisRetry.value += 1
+}
 
 onMounted(() => {
   emit('layout', { maxWidth: '84rem' })
@@ -759,6 +890,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   pageUnmounted = true
+  analysisRequests.clear()
   stopConversationStatusPoll()
   stopRunProgressPoll()
   stopExposureObserver()
@@ -773,13 +905,15 @@ defineExpose({ handleBack })
 </script>
 
 <template>
-  <div class="ar-page" :class="{ 'ar-page--app': !showClose }">
+  <div class="ar-page" :class="{ 'ar-page--app': !showClose }" @keydown="handleFilmstripKey">
     <VToolbar density="comfortable" height="64" class="ar-page__toolbar">
       <VIcon icon="mdi-brain" size="20" class="ms-3 me-2 ar-page__icon" />
       <div class="ar-page__heading">
         <div class="ar-page__title">Agent榜单中心</div>
       </div>
+      <VChip v-if="state.selectedProfileId.value" size="small" variant="tonal" class="ar-page__profile-pill">{{ state.selectedIdentity.value?.username || state.selectedProfileId.value }}</VChip>
       <VSpacer />
+      <VBtn variant="tonal" size="small" class="ar-page__view-switch" :aria-label="viewMode === 'discovery' ? '切换到双栏工作台视图' : '切换到影院发现视图'" @click="switchView">{{ viewMode === 'discovery' ? '工作台视图' : '影院视图' }}</VBtn>
       <div class="ar-page__toolbar-actions">
         <VBadge :content="criticUnreadCount > 99 ? '99+' : criticUnreadCount" :model-value="!criticDialog && criticUnreadCount > 0" color="error" class="ar-page__critic-badge">
           <VBtn class="ar-page__icon-btn" icon="mdi-forum-outline" variant="text" size="40" :title="'对话 · ' + agentName" :aria-label="criticUnreadCount > 0 ? '打开 ' + agentName + '，' + criticUnreadCount + ' 条未读回复' : '打开 ' + agentName" @click="criticDialog = true" />
@@ -787,7 +921,7 @@ defineExpose({ handleBack })
         <VBadge :content="(state.pendingCenter.value?.total || 0) > 99 ? '99+' : (state.pendingCenter.value?.total || 0)" :model-value="Boolean(state.pendingCenter.value?.total)" color="warning" class="ar-page__pending-badge">
           <VBtn class="ar-page__icon-btn" icon="mdi-inbox-outline" variant="text" size="40" title="待处理" :aria-label="'打开待处理中心，' + (state.pendingCenter.value?.total || 0) + ' 项待处理'" @click="pendingDialog = true" />
         </VBadge>
-        <VMenu location="bottom end" max-width="calc(100vw - 24px)">
+        <VMenu v-model="moreMenu" location="bottom end" max-width="calc(100vw - 24px)">
           <template #activator="{ props: menuProps }">
             <VBtn class="ar-page__icon-btn" v-bind="menuProps" icon="mdi-dots-horizontal" variant="text" size="40" title="更多" aria-label="更多操作" />
           </template>
@@ -811,10 +945,7 @@ defineExpose({ handleBack })
     <div class="ar-progress-slot"><VProgressLinear v-if="pageRefreshing || state.loading.data" indeterminate color="primary" height="2" /></div>
     <VDivider />
 
-    <div v-if="state.selectedProfileId.value" class="ar-page__profile-scope" :title="state.selectedIdentity.value?.username || state.selectedProfileId.value">
-      当前画像：{{ state.selectedIdentity.value?.username || state.selectedProfileId.value }}
-    </div>
-    <div class="ar-page__summary-bar">
+    <div v-if="viewMode === 'detail' || state.runProgress.value?.active" class="ar-page__summary-bar">
       <div v-for="stat in detailStats" :key="stat.label" class="ar-page__stat">
         <VIcon :icon="stat.icon" color="primary" size="20" />
         <div>
@@ -846,7 +977,8 @@ defineExpose({ handleBack })
       </VChip>
     </div>
 
-    <nav class="ar-page__tabs" aria-label="详情视图">
+    <div class="ar-page__workspace" :class="{ 'ar-page__workspace--discovery': viewMode === 'discovery' }">
+    <nav class="ar-page__tabs" v-if="viewMode === 'detail'" aria-label="详情视图">
       <VList density="compact" nav class="ar-page__tab-list">
       <VListItem
         v-for="tab in tabs"
@@ -863,96 +995,116 @@ defineExpose({ handleBack })
       </VListItem>
       </VList>
     </nav>
-    <VDivider />
 
-    <div class="ar-page__content">
+    <div ref="contentPane" class="ar-page__content">
       <VAlert density="compact" v-if="state.error.value" type="error" variant="tonal" class="mb-3">{{ state.error.value.message }}</VAlert>
-      <VSkeletonLoader v-if="state.loading.data" type="list-item-avatar-three-line@5" />
+      <VSkeletonLoader v-if="state.loading.data && !recommendations.length" type="list-item-avatar-three-line@5" />
 
       <template v-else>
-        <section v-show="activeTab === 'board'" class="ar-page__pane">
+        <section v-show="viewMode === 'discovery' || activeTab === 'board'" class="ar-page__pane">
           <div class="ar-page__section-head">
             <div>
-              <div class="ar-page__section-title">个性推荐榜单</div>
-              <div class="ar-page__section-desc">Agent 根据订阅画像，从发现候选中挑出的前5名。</div>
+              <div class="ar-page__section-title">{{ viewMode === 'discovery' ? '今日私人影院' : '个性推荐榜单' }}</div>
+              <div class="ar-page__section-desc">{{ viewMode === 'discovery' ? '从你的口味出发，挑一部值得看的作品。' : '选一部作品，展开它的推荐依据。' }}</div>
             </div>
-            <VChip size="small" color="primary" variant="tonal">{{ recommendations.length }} 部</VChip>
+            <VChip size="small" variant="tonal">{{ recommendations.length }} 部</VChip>
           </div>
-
-          <VEmptyState
-            v-if="!recommendations.length"
-            icon="mdi-format-list-numbered"
-            title="推荐榜单尚未生成"
-            text="点击右上角刷新，根据播放画像生成前5名。"
-          />
-          <div v-else class="ar-page__ranking">
-            <article v-for="item in recommendations" ref="recommendationCards" :key="item.candidate_id" class="ar-page__rank-item">
-              <div class="ar-page__rank" :class="{ 'ar-page__rank--top': item.rank <= 3 }">{{ item.rank }}</div>
-              <div class="ar-page__poster">
-                <VImg v-if="item.poster_path" :src="item.poster_path" :alt="`${item.title} 海报`" cover>
-                  <template #error><div class="ar-page__poster-error"><VIcon icon="mdi-image-off-outline" size="26" /></div></template>
-                </VImg>
-                <VIcon v-else icon="mdi-image-off-outline" size="26" />
+          <VEmptyState v-if="!recommendations.length" icon="mdi-format-list-numbered" title="推荐榜单尚未生成" text="在更多菜单中生成新榜单，开始本轮策展。" />
+          <div v-else :class="viewMode === 'discovery' ? 'ar-cinema' : 'ar-master-detail'">
+            <template v-if="viewMode === 'discovery'">
+              <VImg v-if="heroImage" :key="heroImage" :src="heroImage" :alt="selectedItem.title + ' 剧照'" cover class="ar-cinema__backdrop"><template #error><div class="ar-page__image-fallback" /></template></VImg>
+              <div class="ar-cinema__scrim" aria-hidden="true" />
+            </template>
+            <div v-if="viewMode === 'detail'" class="ar-page__ranking" role="group" aria-label="推荐选片">
+              <article v-for="(item, index) in recommendations" ref="recommendationCards" :key="item.candidate_id" class="ar-page__rank-item" :class="{ 'ar-page__rank-item--selected': selectedIndex === index }">
+                <button type="button" class="ar-page__pick" :aria-pressed="selectedIndex === index" :aria-label="'选择第 ' + (index + 1) + ' 名 ' + item.title" @click="selectItem(index)">
+                  <span class="ar-page__poster">
+                    <VImg v-if="item.poster_path" :src="item.poster_path" :alt="item.title + ' 海报'" cover><template #error><div class="ar-page__poster-error"><VIcon icon="mdi-image-off-outline" size="24" /></div></template></VImg>
+                    <VIcon v-else icon="mdi-image-off-outline" size="24" />
+                    <span class="ar-page__poster-rank">{{ String(index + 1).padStart(2, '0') }}</span>
+                  </span>
+                  <span class="ar-page__rank-main">
+                    <strong class="ar-page__media-title">{{ item.title }}</strong>
+                    <span class="ar-page__meta-row">
+                      <VChip v-if="item.in_library" size="x-small" variant="tonal">已入库</VChip>
+                      <VChip v-if="item.in_library == null" size="x-small" variant="tonal">库状态未知</VChip>
+                      <VChip v-if="item.subscribed" size="x-small" variant="tonal">已订阅</VChip>
+                      <VChip v-if="item.in_library && item.watch_status === 'unwatched'" size="x-small" variant="tonal">未观看</VChip>
+                      <VChip v-if="item.watch_status === 'partial'" size="x-small" variant="tonal">部分观看</VChip>
+                    </span>
+                    <span class="ar-page__preview">{{ item.reason || item.summary }}</span>
+                  </span>
+                  <strong class="ar-page__pick-score">{{ fitScoreText(item) }}</strong>
+                </button>
+              </article>
+            </div>
+            <article v-if="selectedItem" class="ar-page__inspector" :class="{ 'ar-page__inspector--cinema': viewMode === 'discovery' }">
+              <div class="ar-page__hero">
+                <VImg v-if="viewMode === 'detail' && heroImage" :key="heroImage" :src="heroImage" :alt="selectedItem.title + ' 剧照'" cover class="ar-page__hero-backdrop"><template #error><div class="ar-page__image-fallback" /></template></VImg>
+                <div v-if="viewMode === 'detail'" class="ar-page__hero-scrim" aria-hidden="true" />
+                <div class="ar-page__hero-content">
+                  <div class="ar-page__hero-badges">
+                    <span class="ar-page__hero-rank">第 {{ String(selectedItem.rank || selectedIndex + 1).padStart(2, '0') }} 名</span>
+                    <VChip v-if="selectedItem.in_library" size="x-small" variant="outlined">已入库</VChip>
+                    <VChip v-if="selectedItem.in_library == null" size="x-small" variant="outlined">库状态未知</VChip>
+                    <VChip v-if="selectedItem.subscribed" size="x-small" variant="outlined">已订阅</VChip>
+                    <VChip v-if="selectedItem.watch_status === 'partial'" size="x-small" variant="outlined">部分观看</VChip>
+                    <VChip v-if="selectedItem.watch_status === 'unwatched'" size="x-small" variant="outlined">未观看</VChip>
+                  </div>
+                  <h2>{{ selectedItem.title }}</h2>
+                  <div class="ar-page__hero-meta">{{ selectedItem.year || '年份未知' }} · {{ mediaTypeLabel(selectedItem.media_type) }}</div>
+                  <div v-if="selectedItem.match_tags?.length" class="ar-page__match-tags"><VChip v-for="tag in selectedItem.match_tags" :key="tag" size="x-small" variant="outlined">{{ tag }}</VChip></div>
+                  <div class="ar-page__rank-copy ar-page__rank-copy--muted"><span class="ar-page__copy-label">简介：</span><span class="ar-page__copy-text ar-page__copy-text--intro">{{ selectedItem.summary || '暂无简介' }}</span></div>
+                  <div class="ar-page__curator">
+                    <VAvatar size="30" color="primary" variant="flat"><VIcon icon="mdi-brain" size="18" /></VAvatar>
+                    <div class="ar-page__curator-body">
+                      <div class="ar-page__curator-head"><strong>{{ agentName }} · 本轮策展评语</strong><VBtn variant="text" size="small" class="ar-page__discuss" @click="discussSelected">质疑 / 聊聊这部</VBtn></div>
+                      <div class="ar-page__rank-copy"><span class="ar-page__copy-label">推荐：</span><span class="ar-page__copy-text ar-page__copy-text--reason">{{ selectedItem.reason || selectedItem.summary || '等待 Agent 补充推荐理由' }}</span></div>
+                    </div>
+                  </div>
+                  <div class="ar-page__rank-actions">
+                    <div class="ar-page__analysis-score">
+                      <VBtn icon="mdi-text-box-search-outline" variant="text" size="small" :aria-label="'查看 ' + selectedItem.title + ' 的 Agent 分析'" :disabled="!selectedItem.analysis_id" @click="openAnalysis(selectedItem)" />
+                      <VChip size="x-small" variant="outlined" class="ar-page__fit-score">{{ fitScoreText(selectedItem) }}</VChip>
+                    </div>
+                    <RecommendationActions
+                      :item="selectedItem"
+                      :loading-action="state.loading.action"
+                      :native-subscribe="nativeSubscribe"
+                      size="small"
+                      @like="candidateId => runAction(() => state.reactToRecommendation('like', candidateId), '已记录点赞')"
+                      @dislike="candidateId => runAction(() => state.reactToRecommendation('dislike', candidateId), '已记录点踩')"
+                      @subscribe="candidateId => runAction(() => state.subscribe(candidateId), '订阅操作已完成')"
+                      @native-subscribe-opened="candidateId => runAction(() => state.recordNativeDrawerOpened(candidateId), '已打开订阅设置')"
+                      @archive="candidateId => runAction(() => state.archive(candidateId), '已忽略推荐')"
+                    />
+                  </div>
+                </div>
               </div>
-              <div class="ar-page__rank-main">
-                <div class="ar-page__title-row">
-                  <div class="ar-page__media-title">{{ item.title }}</div>
-                  <VChip size="x-small" variant="tonal">{{ mediaTypeLabel(item.media_type) }}</VChip>
-                </div>
-                <div class="ar-page__meta-row">
-                  <span>{{ item.year || '年份未知' }}</span>
-                  <VChip v-if="item.in_library" size="x-small" variant="tonal" color="info" prepend-icon="mdi-library-shelves">已入库</VChip>
-                  <VChip v-if="item.in_library == null" size="x-small" variant="tonal" color="warning">库状态未知</VChip>
-                  <VChip v-if="item.subscribed" size="x-small" variant="tonal" color="warning" prepend-icon="mdi-bookmark-check-outline">已订阅</VChip>
-                  <VChip v-if="item.in_library && item.watch_status === 'unwatched'" size="x-small" variant="tonal" color="secondary" prepend-icon="mdi-play-circle-outline">未观看</VChip>
-                  <VChip v-if="item.watch_status === 'partial'" size="x-small" variant="tonal" color="secondary" prepend-icon="mdi-play-circle-outline">部分观看</VChip>
-                </div>
-                <div class="ar-page__rank-copy">
-                  <span class="ar-page__copy-label">推荐：</span>
-                  <span class="ar-page__copy-text ar-page__copy-text--reason">{{ item.reason || item.summary || '等待 Agent 补充推荐理由' }}</span>
-                </div>
-                <div class="ar-page__rank-copy ar-page__rank-copy--muted">
-                  <span class="ar-page__copy-label">简介：</span>
-                  <span class="ar-page__copy-text ar-page__copy-text--intro">{{ item.summary || '暂无简介' }}</span>
-                </div>
-                <div v-if="item.match_tags?.length" class="ar-page__match-tags">
-                  <VChip v-for="tag in item.match_tags" :key="tag" size="x-small" variant="outlined">{{ tag }}</VChip>
-                </div>
-              </div>
-              <div class="ar-page__rank-actions">
-                <div class="ar-page__analysis-score">
-                  <VTooltip text="查看 Agent 分析">
-                    <template #activator="{ props: tooltipProps }">
-                      <VBtn
-                        v-bind="tooltipProps"
-                        icon="mdi-text-box-search-outline"
-                        variant="text"
-                        size="small"
-                        :aria-label="`查看 ${item.title} 的 Agent 分析`"
-                        :disabled="!item.analysis_id"
-                        @click="openAnalysis(item)"
-                      />
-                    </template>
-                  </VTooltip>
-                  <VChip size="x-small" :color="fitScoreColor(item)" variant="tonal" class="ar-page__fit-score">{{ fitScoreText(item) }}</VChip>
-                </div>
-                <RecommendationActions
-                  :item="item"
-                  :loading-action="state.loading.action"
-                  :native-subscribe="nativeSubscribe"
-                  size="small"
-                  @like="candidateId => runAction(() => state.reactToRecommendation('like', candidateId), '已记录点赞')"
-                  @dislike="candidateId => runAction(() => state.reactToRecommendation('dislike', candidateId), '已记录点踩')"
-                  @subscribe="candidateId => runAction(() => state.subscribe(candidateId), '订阅操作已完成')"
-                  @native-subscribe-opened="candidateId => runAction(() => state.recordNativeDrawerOpened(candidateId), '已打开订阅设置')"
-                  @archive="candidateId => runAction(() => state.archive(candidateId), '已忽略推荐')"
-                />
-              </div>
+              <RecommendationEvidence v-if="viewMode === 'detail'" :analysis="focusedAnalysis" :item="selectedItem" :score-text="fitScoreText(selectedItem)" :agent-name="agentName" :loading="analysisLoading" :error="analysisError" @comment="openEvidenceComment" @retry="retryFocusedAnalysis" />
             </article>
+            <RecommendationEvidence v-if="viewMode === 'discovery' && selectedItem" compact :analysis="focusedAnalysis" :item="selectedItem" :score-text="fitScoreText(selectedItem)" :agent-name="agentName" :loading="analysisLoading" :error="analysisError" class="ar-cinema__pod" @comment="openEvidenceComment" @retry="retryFocusedAnalysis" @detail="openWorkbench('board')" />
           </div>
+          <template v-if="viewMode === 'discovery'">
+            <div class="ar-filmstrip" role="group" aria-label="本轮精选前 5 名，方向键可切换">
+              <article v-for="(item, index) in recommendations" ref="recommendationCards" :key="item.candidate_id" class="ar-filmstrip__card" :class="{ 'ar-filmstrip__card--selected': selectedIndex === index }">
+                <button type="button" :aria-pressed="selectedIndex === index" :aria-label="'选择 ' + item.title" @click="selectItem(index)">
+                  <span class="ar-filmstrip__thumb">
+                    <VImg v-if="item.backdrop_path || item.poster_path" :src="item.backdrop_path || item.poster_path" :alt="item.title + ' 剧照'" cover class="ar-filmstrip__image"><template #error><div class="ar-page__image-fallback" /></template></VImg>
+                    <span class="ar-filmstrip__rank">{{ String(index + 1).padStart(2, '0') }}</span><span class="ar-filmstrip__score">{{ fitScoreText(item) }}</span>
+                  </span>
+                  <span class="ar-filmstrip__info"><strong>{{ item.title }}</strong><small>{{ (item.match_tags || []).slice(0, 2).join(' · ') || mediaTypeLabel(item.media_type) }}</small></span>
+                </button>
+              </article>
+            </div>
+            <div class="ar-taste-ribbon">
+              <strong>你的口味 DNA</strong>
+              <div class="ar-taste-ribbon__tags"><VChip v-for="tag in positiveTags.slice(0, 5)" :key="'positive-' + tag" size="small" variant="tonal">{{ tag }}</VChip><VChip v-for="tag in negativeTags.slice(0, 3)" :key="'negative-' + tag" size="small" variant="outlined">避雷：{{ tag }}</VChip><span v-if="!positiveTags.length && !negativeTags.length">尚无画像标签</span></div>
+              <VBtn variant="tonal" size="small" append-icon="mdi-arrow-right" @click="openWorkbench('profile')">调整画像标签</VBtn>
+            </div>
+          </template>
         </section>
-
-        <section v-show="activeTab === 'profile'" class="ar-page__pane">
+        <section v-show="viewMode === 'detail' && activeTab === 'profile'" class="ar-page__pane">
           <div class="ar-page__section-head">
             <div>
               <div class="ar-page__section-title">用户画像</div>
@@ -974,6 +1126,16 @@ defineExpose({ handleBack })
             </VCardItem>
             <VDivider />
             <VCardText class="ar-page__profile-body">
+              <section class="ar-page__dna">
+                <h3>口味 DNA 权重分布</h3>
+                <p>条长按本轮命中次数相对最多标签绘制，标签保留真实偏好与避雷方向。</p>
+                <div v-for="item in tasteSpectrum" :key="item.tag" class="ar-page__spectrum-row" :class="{ 'ar-page__spectrum-row--negative': item.negative }">
+                  <span>{{ item.tag }}<small>{{ item.negative ? '避雷' : item.positive ? '偏好' : '本轮命中' }}</small></span>
+                  <div class="ar-page__spectrum-track" role="img" :aria-label="item.tag + '，本轮命中 ' + item.count + ' 部'"><span :style="{ width: item.width + '%' }" /></div>
+                  <strong>{{ item.count }} 部</strong>
+                </div>
+                <span v-if="!tasteSpectrum.length" class="text-caption text-medium-emphasis">尚无画像标签或本轮命中</span>
+              </section>
               <div class="ar-page__profile-summary-panel">
                 <div class="ar-page__profile-label"><VIcon icon="mdi-text-box-search-outline" size="18" />口味摘要</div>
                 <div class="ar-page__profile-summary">{{ state.profile.value?.summary || '尚未生成用户画像' }}</div>
@@ -1055,7 +1217,7 @@ defineExpose({ handleBack })
           </VCard>
         </section>
 
-        <section v-show="activeTab === 'archive'" class="ar-page__pane">
+        <section v-show="viewMode === 'detail' && activeTab === 'archive'" class="ar-page__pane">
           <div class="ar-page__section-head">
             <div>
               <div class="ar-page__section-title">忽略归档</div>
@@ -1083,7 +1245,7 @@ defineExpose({ handleBack })
           </div>
         </section>
 
-        <section v-show="activeTab === 'history'" class="ar-page__pane">
+        <section v-show="viewMode === 'detail' && activeTab === 'history'" class="ar-page__pane">
           <div class="ar-page__section-head">
             <div>
               <div class="ar-page__section-title">运行历史</div>
@@ -1112,6 +1274,9 @@ defineExpose({ handleBack })
                   <div><strong>{{ run.metrics?.final_count ?? 0 }}</strong><span>安全推荐</span></div>
                   <div><strong class="ar-page__history-model">{{ historyModelText(run) }}</strong><span>供应商 / 模型</span></div>
                   <div><strong>{{ run.metrics?.subscription_success_count ?? 0 }}</strong><span>自动订阅</span></div>
+                </div>
+                <div v-if="historyStages(run).length" class="ar-page__waterfall" role="img" aria-label="各阶段实际耗时占比">
+                  <span v-for="stage in historyWaterfall(run)" :key="stage.key" :style="{ width: stage.proportion + '%', '--ar-stage-index': stage.index }" :title="stage.title + ' · ' + stage.duration + ' · ' + stage.proportion.toFixed(1) + '%'" />
                 </div>
                 <div v-if="historyStages(run).length" class="ar-page__history-pipeline">
                   <div v-for="stage in historyStages(run)" :key="stage.key" class="ar-page__history-stage" :class="{ 'ar-page__history-stage--failed': stage.failed }">
@@ -1171,7 +1336,7 @@ defineExpose({ handleBack })
           <span class="d-none">page_size={{ historyPageSize }}</span>
         </section>
 
-        <section v-show="activeTab === 'board-history'" class="ar-page__pane">
+        <section v-show="viewMode === 'detail' && activeTab === 'board-history'" class="ar-page__pane">
           <div class="ar-page__section-head">
             <div>
               <div class="ar-page__section-title">历史榜单</div>
@@ -1263,6 +1428,8 @@ defineExpose({ handleBack })
       </template>
     </div>
 
+    </div>
+
     <AgentAnalysisDialog v-model="analysisDialog" :state="state" :item="selectedAnalysisItem" @comment="openAnalysisComment" />
     <FeedbackCommentDialog
       v-model="commentDialog"
@@ -1271,7 +1438,7 @@ defineExpose({ handleBack })
       :judgment="selectedJudgment"
       @submitted="showFeedbackResult('评论已记录，Agent 将异步重新理解')"
     />
-    <CriticChatDialog v-model="criticDialog" :state="state" @pending-change="state.loadPendingCenter" />
+    <CriticChatDialog v-model="criticDialog" :state="state" :initial-message="criticContext" @pending-change="state.loadPendingCenter" />
     <PendingConfirmations v-model="pendingDialog" :state="state" @changed="showFeedbackResult('待处理项目已更新')" />
 
     <VSnackbar v-model="snackbar.show" :color="snackbar.color">{{ snackbar.message }}</VSnackbar>
@@ -1279,65 +1446,125 @@ defineExpose({ handleBack })
 </template>
 
 <style scoped>
-.ar-page { width: 100%; max-width: none; box-sizing: border-box; height: min(900px, calc(100dvh - 16px)); display: flex; flex-direction: column; overflow: hidden; overflow-x: hidden; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 14px; background: transparent; }
+.ar-page { width: 100%; max-width: none; box-sizing: border-box; height: min(900px, calc(100dvh - 16px)); display: flex; flex-direction: column; overflow: hidden; background: transparent; container: ar-page / inline-size; }
 .ar-page .ar-page__toolbar.ar-page__toolbar { flex: 0 0 56px; min-height: 56px; padding-block: 0; justify-content: center; background: transparent; }
 .ar-page .ar-page__icon-btn { min-width: 40px; min-height: 40px; width: 40px; height: 40px; flex: 0 0 40px; }
 .ar-page .ar-progress-slot { flex: 0 0 2px; height: 2px; overflow: hidden; }
 .ar-page :deep(.v-tabs), .ar-page :deep(.v-table), .ar-page :deep(.v-skeleton-loader), .ar-page :deep(.v-empty-state) { background: transparent; }
-.ar-page__table-wrap :deep(.v-table__wrapper > table > thead > tr > th) { background: rgba(var(--v-theme-on-surface), .018) !important; }
 .ar-page__icon { flex: 0 0 auto; }
 .ar-page__heading { flex: 0 1 auto; min-width: 0; }
-.ar-page__title { color: rgb(var(--v-theme-on-surface)); font-size: 18px; font-weight: 600; line-height: 24px; }
+.ar-page__title { color: rgb(var(--v-theme-on-surface)); font-size: 18px; font-weight: 600; line-height: 24px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ar-page__toolbar :deep(.v-toolbar__content) { align-items: center; padding-block: 0; flex-wrap: nowrap; gap: 8px; padding-right: 8px; overflow: visible; }
 .ar-page__toolbar-actions { display: flex; flex: 0 0 auto; flex-wrap: nowrap; align-items: center; gap: 4px; }
 .ar-page__toolbar-actions :deep(.v-badge) { flex: 0 0 40px; }
-.ar-page__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ar-page__profile-scope { flex: 0 0 auto; padding: 6px 16px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: rgba(var(--v-theme-on-surface), .62); font-size: 12px; }
-.ar-page__summary-bar { flex: 0 0 auto; min-height: 56px; display: grid; grid-template-columns: repeat(3, minmax(120px, .7fr)) minmax(220px, 1.3fr) auto; align-items: center; gap: 8px; padding: 6px 14px; background: transparent; }
-.ar-page__stat { min-width: 0; display: flex; align-items: center; gap: 10px; padding: 4px 10px; border-right: 1px solid rgba(var(--v-border-color), calc(var(--v-border-opacity) * .7)); }
-.ar-page__stat-value { font-size: 17px; font-weight: 700; line-height: 1.2; }
-.ar-page__stat-value span { margin-left: 2px; color: rgba(var(--v-theme-on-surface), .48); font-size: 11px; font-weight: 500; }
-.ar-page__stat-label { margin-top: 2px; color: rgba(var(--v-theme-on-surface), .55); font-size: 11px; }
-.ar-page__progress { min-width: 0; display: flex; align-items: center; gap: 9px; padding: 6px 10px; border-left: 2px solid rgba(var(--v-theme-primary), .42); background: rgba(var(--v-theme-primary), .035); }
-.ar-page__progress--agent { background: rgba(var(--v-theme-primary), .075); }
+.ar-page .ar-page__profile-pill { max-width: 160px; flex: 0 1 auto; overflow: hidden; }
+.ar-page .ar-page__view-switch { flex: 0 0 auto; }
+.ar-page__summary-bar { flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 14px; background: transparent; }
+.ar-page__stat { min-width: 0; display: flex; align-items: center; gap: 8px; padding: 0 14px; border-right: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); }
+.ar-page__stat-value { font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.ar-page__stat-value span { margin-left: 3px; font-size: 10px; opacity: .65; }
+.ar-page__stat-label { font-size: 10px; opacity: .65; }
+.ar-page__progress { display: flex; flex: 1 1 190px; align-items: center; gap: 8px; padding: 4px 10px; }
 .ar-page__progress-copy { min-width: 0; }
-.ar-page__progress-title { color: rgb(var(--v-theme-primary)); font-size: 11px; font-weight: 700; }
-.ar-page__progress-message { margin-top: 1px; overflow: hidden; color: rgba(var(--v-theme-on-surface), .72); font-size: 12px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
-.ar-page__runtime-chip { margin-inline: 8px; }
-.ar-page__tabs { flex: 0 0 auto; min-height: 40px; overflow-x: auto; overflow-y: hidden; background: transparent; scrollbar-width: none; overscroll-behavior-inline: contain; touch-action: pan-x; -webkit-overflow-scrolling: touch; }
+.ar-page__progress-title { font-size: 11px; font-weight: 600; }
+.ar-page__progress-message { font-size: 12px; overflow-wrap: anywhere; }
+.ar-page__runtime-chip { flex: 0 0 auto; }
+.ar-page__workspace { display: grid; grid-template-columns: 160px minmax(0, 1fr); flex: 1 1 0; min-height: 0; }
+.ar-page__workspace--discovery { grid-template-columns: minmax(0, 1fr); }
+.ar-page__tabs { min-height: 0; overflow-y: auto; border-right: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); background: transparent; scrollbar-width: none; }
 .ar-page__tabs::-webkit-scrollbar { display: none; }
-.ar-page__tab-list { display: flex; flex-wrap: nowrap; gap: 4px; min-width: max-content; padding: 4px 10px !important; background: transparent; }
-.ar-page__tab { flex: 0 0 auto; min-width: 112px; margin: 0; padding-inline: 12px; font-size: 13px; font-weight: 600; letter-spacing: 0; }
-.ar-page__tab :deep(.v-list-item-title) { white-space: nowrap; }
-.ar-page__content { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 10px 14px 12px; background: transparent; scrollbar-width: none; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.ar-page .ar-page__tab-list { display: flex; flex-direction: column; gap: 4px; padding: 10px 8px; background: transparent; }
+.ar-page .ar-page__tab { flex: 0 0 auto; min-width: 112px; min-height: 40px; margin: 0; padding-inline: 10px; font-size: 13px; }
+.ar-page__tab :deep(.v-list-item-title) { white-space: nowrap; font-size: 13px; }
+.ar-page__tab :deep(.v-list-item__spacer) { width: 10px; }
+.ar-page__content { min-width: 0; min-height: 0; overflow-y: auto; padding: 16px; background: transparent; scrollbar-width: none; overscroll-behavior: contain; }
 .ar-page__content::-webkit-scrollbar { display: none; }
 .ar-page__pane { min-height: 100%; }
-.ar-page__section-head { min-height: 38px; display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
-.ar-page__section-title { font-size: 15px; font-weight: 700; }
-.ar-page__section-desc { margin-top: 3px; color: rgba(var(--v-theme-on-surface), .58); font-size: 12px; line-height: 1.5; }
-.ar-page__ranking, .ar-page__archive-list { display: flex; flex-direction: column; gap: 6px; }
-.ar-page__rank-item { display: grid; grid-template-columns: 34px 50px minmax(0, 1fr) auto; gap: 9px; align-items: center; min-height: 88px; padding: 6px 9px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 8px; background: transparent; transition: background .12s, border-color .12s; }
-.ar-page__rank-item:hover { border-color: rgba(var(--v-theme-primary), .28); background: rgba(var(--v-theme-primary), .045); }
-.ar-page__poster { width: 50px; height: 75px; display: grid; place-items: center; overflow: hidden; border-radius: 6px; color: rgba(var(--v-theme-on-surface), .4); background: rgba(var(--v-theme-on-surface), .05); }
+.ar-page__section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.ar-page__section-title { font-size: 15px; font-weight: 600; }
+.ar-page__section-desc { margin-top: 3px; font-size: 12px; line-height: 1.5; opacity: .65; }
+.ar-master-detail { display: grid; grid-template-columns: minmax(0, .38fr) minmax(0, .62fr); align-items: start; gap: 16px; }
+.ar-page__ranking, .ar-page__archive-list { display: flex; flex-direction: column; gap: 8px; }
+.ar-page__rank-item { min-width: 0; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 12px; background: rgba(var(--v-theme-on-surface), .02); transition: border-color .18s, background .18s; }
+.ar-page__rank-item:hover, .ar-page__rank-item--selected { border-color: rgba(var(--v-theme-primary), .5); background: rgba(var(--v-theme-primary), .065); }
+.ar-page__pick { display: grid; grid-template-columns: 50px minmax(0, 1fr) auto; gap: 10px; align-items: center; width: 100%; padding: 10px; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: inherit; }
+.ar-page__pick:focus-visible, .ar-filmstrip__card button:focus-visible { outline: 2px solid rgb(var(--v-theme-primary)); outline-offset: -3px; }
+.ar-page__poster { position: relative; width: 50px; height: 75px; display: grid; place-items: center; overflow: hidden; border-radius: 7px; background: rgba(var(--v-theme-on-surface), .05); }
 .ar-page__poster :deep(.v-img) { width: 100%; height: 100%; }
 .ar-page__poster-error { width: 100%; height: 100%; display: grid; place-items: center; }
-.ar-page__rank { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; color: rgba(var(--v-theme-on-surface), .62); background: rgba(var(--v-theme-on-surface), .06); font-size: 12px; font-weight: 700; }
-.ar-page__rank--top { color: rgb(var(--v-theme-primary)); background: rgba(var(--v-theme-primary), .14); }
+.ar-page__poster-rank { position: absolute; top: 3px; left: 3px; padding: 1px 5px; font-size: 10px; color: #fff; background: rgba(15, 12, 24, .85); border-radius: 4px; }
+.ar-page__rank { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; font-size: 12px; background: rgba(var(--v-theme-on-surface), .06); }
+.ar-page__rank--top { color: rgb(var(--v-theme-primary)); background: rgba(var(--v-theme-primary), .1); }
 .ar-page__rank-main { min-width: 0; }
-.ar-page__title-row { display: flex; align-items: flex-start; gap: 8px; }
-.ar-page__media-title { min-width: 0; display: -webkit-box; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: 15px; font-weight: 700; line-height: 1.4; }
-.ar-page__meta-row { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 1px; color: rgba(var(--v-theme-on-surface), .52); font-size: 11px; }
-.ar-page__rank-copy { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 5px; margin-top: 3px; font-size: 12px; line-height: 1.4; }
-.ar-page__rank-copy--muted { margin-top: 3px; color: rgba(var(--v-theme-on-surface), .62); }
-.ar-page__copy-label { color: rgb(var(--v-theme-primary)); font-size: 11px; font-weight: 600; }
-.ar-page__copy-text { min-width: 0; display: block; overflow: visible; overflow-wrap: anywhere; }
-.ar-page__match-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
-.ar-page__rank-actions { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; padding-bottom: 2px; }
-.ar-page__analysis-score { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; margin-left: auto; }
+.ar-page__media-title { display: block; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
+.ar-page__meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 5px; font-size: 11px; }
+.ar-page__preview { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 5px; font-size: 11px; line-height: 1.5; opacity: .7; }
+.ar-page__pick-score { font-size: 16px; color: rgb(var(--v-theme-primary)); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ar-page__inspector { min-width: 0; overflow: hidden; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 16px; background: transparent; }
+.ar-page__hero { position: relative; isolation: isolate; padding: 22px; color: #fff; background: radial-gradient(ellipse at 80% 15%, #482d6c, #171325 70%); }
+.ar-page .ar-page__hero-backdrop, .ar-page .ar-cinema__backdrop { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -2; }
+.ar-page__image-fallback { width: 100%; height: 100%; background: radial-gradient(ellipse at 80% 15%, #482d6c, #171325 70%); }
+.ar-page__hero-scrim, .ar-cinema__scrim { position: absolute; inset: 0; z-index: -1; background: linear-gradient(95deg, rgba(13, 10, 23, .94), rgba(13, 10, 23, .5)), linear-gradient(0deg, rgba(13, 10, 23, .95), transparent); }
+.ar-page__hero-content { position: relative; }
+.ar-page__hero-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 12px; }
+.ar-page__hero-rank { padding: 3px 9px; border-radius: 20px; background: rgba(255, 255, 255, .12); border: 1px solid rgba(255, 255, 255, .18); font-size: 12px; }
+.ar-page__hero h2 { font-size: clamp(24px, 3vw, 38px); font-weight: 800; line-height: 1.25; overflow-wrap: anywhere; }
+.ar-page__hero-meta { margin-top: 7px; color: rgba(255, 255, 255, .78); font-size: 12px; }
+.ar-page__title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ar-page__rank-copy { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 5px; margin-top: 10px; font-size: 13px; line-height: 1.65; }
+.ar-page__rank-copy--muted { color: inherit; opacity: .82; }
+.ar-page__copy-label { font-size: 11px; font-weight: 600; }
+.ar-page__copy-text,
+.ar-page__copy-text--reason,
+.ar-page__copy-text--intro { display: block; overflow: visible; -webkit-line-clamp: initial; min-width: 0; overflow-wrap: anywhere; white-space: pre-line; }
+.ar-page__match-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
+.ar-page__curator { display: flex; align-items: flex-start; gap: 10px; margin-top: 16px; padding: 12px; border: 1px solid rgba(255, 255, 255, .18); border-radius: 12px; background: rgba(22, 17, 35, .65); backdrop-filter: blur(12px); }
+.ar-page__curator-body { min-width: 0; flex: 1 1 auto; }
+.ar-page__curator-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 5px; font-size: 11px; }
+.ar-page .ar-page__discuss { color: #fff; }
+.ar-page__rank-actions { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
+.ar-page__analysis-score { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; }
 .ar-page__fit-score { flex: 0 0 auto; }
-.ar-page__section-card, .ar-page__archive-card, .ar-page__table-card { border-radius: 10px; background: transparent; }
-.ar-page__profile-head { padding: 14px 16px; }
-.ar-page__profile-body { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(270px, .65fr); gap: 12px; padding: 14px; }
+.ar-page__rank-actions :deep(.ar-actions) { flex: 1 1 auto; color: #fff; }
+.ar-page__rank-actions :deep(.ar-actions__button) { color: inherit; background: rgba(255, 255, 255, .12); }
+.ar-cinema { position: relative; isolation: isolate; display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(270px, .85fr); align-items: end; gap: 24px; min-height: 0; aspect-ratio: 16 / 9; padding: 28px; overflow: hidden; border-radius: 18px; background: radial-gradient(ellipse at 80% 15%, #482d6c, #171325 70%); color: #fff; }
+.ar-cinema__scrim { background: radial-gradient(ellipse at 80% 20%, transparent, rgba(13, 10, 23, .65)), linear-gradient(90deg, rgba(13, 10, 23, .94), rgba(13, 10, 23, .5)), linear-gradient(0deg, rgba(13, 10, 23, .95), transparent); }
+.ar-page__inspector--cinema { border: 0; border-radius: 0; overflow: visible; }
+.ar-page__inspector--cinema .ar-page__hero { background: transparent; padding: 0; }
+.ar-page .ar-cinema__pod { position: relative; align-self: end; }
+.ar-filmstrip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-top: 18px; padding: 4px 0; overflow-x: auto; scrollbar-width: none; }
+.ar-filmstrip::-webkit-scrollbar { display: none; }
+.ar-filmstrip__card { min-width: 0; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 12px; overflow: hidden; background: rgba(var(--v-theme-on-surface), .02); transition: border-color .18s, box-shadow .18s; }
+.ar-filmstrip__card--selected { border-color: rgba(var(--v-theme-primary), .65); box-shadow: 0 5px 16px rgba(var(--v-theme-primary), .12); }
+.ar-filmstrip__card button { display: block; width: 100%; height: 100%; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.ar-filmstrip__thumb { position: relative; display: block; aspect-ratio: 16 / 9; isolation: isolate; background: radial-gradient(ellipse at 80% 15%, #482d6c, #171325 70%); }
+.ar-page .ar-filmstrip__image { position: absolute; inset: 0; height: 100%; width: 100%; z-index: -1; }
+.ar-filmstrip__thumb::after { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(0deg, rgba(13, 10, 23, .8), transparent); }
+.ar-filmstrip__rank, .ar-filmstrip__score { position: absolute; padding: 2px 7px; color: #fff; font-size: 11px; font-variant-numeric: tabular-nums; border-radius: 5px; background: rgba(15, 12, 24, .78); }
+.ar-filmstrip__rank { top: 7px; left: 7px; }
+.ar-filmstrip__score { bottom: 7px; right: 7px; }
+.ar-filmstrip__info { display: block; padding: 10px; }
+.ar-filmstrip__info strong, .ar-filmstrip__info small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ar-filmstrip__info strong { font-size: 13px; }
+.ar-filmstrip__info small { margin-top: 4px; font-size: 11px; opacity: .65; }
+.ar-taste-ribbon { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 16px; padding: 14px 0; border-top: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); font-size: 12px; }
+.ar-taste-ribbon__tags { display: flex; flex: 1 1 240px; flex-wrap: wrap; gap: 6px; }
+.ar-page__dna { grid-column: 1 / -1; display: grid; gap: 10px; padding: 16px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 12px; }
+.ar-page__dna h3 { font-size: 14px; }
+.ar-page__dna p { font-size: 11px; opacity: .65; }
+.ar-page__spectrum-row { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(0, 2fr) 40px; align-items: center; gap: 12px; font-size: 12px; }
+.ar-page__spectrum-row > span { overflow-wrap: anywhere; }
+.ar-page__spectrum-row small { margin-left: 5px; font-size: 10px; opacity: .6; }
+.ar-page__spectrum-row strong { font-size: 11px; font-variant-numeric: tabular-nums; text-align: right; }
+.ar-page__spectrum-track { height: 8px; border-radius: 10px; overflow: hidden; background: rgba(var(--v-theme-on-surface), .06); }
+.ar-page__spectrum-track span { display: block; height: 100%; border-radius: inherit; background: rgba(var(--v-theme-primary), .65); }
+.ar-page__spectrum-row--negative .ar-page__spectrum-track span { background: rgba(var(--v-theme-error), .65); }
+.ar-page__waterfall { display: flex; height: 12px; margin-top: 12px; overflow: hidden; border-radius: 8px; background: rgba(var(--v-theme-on-surface), .05); }
+.ar-page__waterfall > span { flex: 0 0 auto; background: hsl(calc(170 + var(--ar-stage-index) * 23) 42% 58%); }
+.ar-page__board-history-item::before { content: ''; position: absolute; top: 22px; left: -23px; width: 8px; height: 8px; border-radius: 50%; background: rgb(var(--v-theme-primary)); box-shadow: 0 0 0 4px rgba(var(--v-theme-primary), .08); }
+.ar-page .ar-page__section-card, .ar-page .ar-page__archive-card { border-radius: 10px; background: transparent; }
+.ar-page .ar-page__profile-head { padding: 14px 16px; }
+.ar-page .ar-page__profile-body { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(270px, .65fr); gap: 12px; padding: 14px; }
 .ar-page__profile-summary-panel, .ar-page__profile-metrics, .ar-page__profile-group { border: 1px solid rgba(var(--v-border-color), calc(var(--v-border-opacity) * .72)); border-radius: 9px; background: transparent; }
 .ar-page__profile-summary-panel { min-height: 118px; padding: 12px 14px; }
 .ar-page__profile-summary { margin-top: 8px; font-size: 14px; line-height: 1.7; }
@@ -1365,13 +1592,7 @@ defineExpose({ handleBack })
 .ar-page__tag-count { margin-left: 3px; opacity: .66; font-size: 10px; }
 .ar-page__archive-card :deep(.v-card-item) { padding: 12px 14px; }
 .ar-page__archive-rank { min-width: 38px; height: 32px; display: grid; place-items: center; border-radius: 8px; color: rgb(var(--v-theme-primary)); background: rgba(var(--v-theme-primary), .1); font-size: 12px; font-weight: 700; }
-.ar-page__archive-summary { padding-top: 0; color: rgba(var(--v-theme-on-surface), .62); font-size: 12px; }
-.ar-page__table-card { overflow: hidden; }
-.ar-page__table-wrap { max-width: 100%; overflow-x: auto; }
-.ar-page__table-wrap :deep(th) { font-size: 12px; font-weight: 700; }
-.ar-page__table-wrap :deep(td) { font-size: 12px; }
-.ar-page__time-cell { min-width: 150px; white-space: nowrap; }
-.ar-page__error-cell { min-width: 240px; max-width: 360px; white-space: normal; overflow-wrap: anywhere; line-height: 1.45; }
+.ar-page .ar-page__archive-summary { padding-top: 0; color: rgba(var(--v-theme-on-surface), .62); font-size: 12px; }
 .ar-page__history-list { display: flex; flex-direction: column; gap: 10px; }
 .ar-page__history-item { padding: 12px 14px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 10px; background: transparent; }
 .ar-page__history-head, .ar-page__history-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -1386,8 +1607,8 @@ defineExpose({ handleBack })
 .ar-page__history-metrics strong { font-size: 15px; }
 .ar-page__history-metrics .ar-page__history-model { max-width: 100%; overflow-wrap: anywhere; text-align: center; font-size: 12px; }
 .ar-page__history-metrics span { color: rgba(var(--v-theme-on-surface), .6); font-size: 11px; }
-.ar-page__history-pipeline { display: grid; grid-template-columns: repeat(7, minmax(90px, 1fr)); gap: 6px; margin-top: 10px; overflow-x: auto; }
-.ar-page__history-stage { min-width: 90px; display: flex; align-items: center; gap: 6px; padding: 7px 8px; border-radius: 8px; background: rgba(var(--v-theme-success), .055); }
+.ar-page__history-pipeline { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 10px; overflow-x: auto; }
+.ar-page__history-stage { min-width: 0; display: flex; align-items: center; gap: 6px; padding: 7px 8px; border-radius: 8px; background: rgba(var(--v-theme-success), .055); }
 .ar-page__history-stage--failed { background: rgba(var(--v-theme-error), .07); }
 .ar-page__history-stage strong, .ar-page__history-stage small { display: block; white-space: nowrap; }
 .ar-page__history-stage strong { font-size: 11px; }
@@ -1408,8 +1629,8 @@ defineExpose({ handleBack })
 .ar-page__history-agent-head span, .ar-page__history-agent-call small { color: rgba(var(--v-theme-on-surface), .58); }
 .ar-page__history-agent-call small { display: block; margin-top: 2px; }
 .ar-page__history-agent-error { color: rgb(var(--v-theme-error)) !important; }
-.ar-page__board-history-list { display: flex; flex-direction: column; gap: 10px; }
-.ar-page__board-history-item { padding: 12px 14px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 10px; background: transparent; }
+.ar-page__board-history-list { display: flex; flex-direction: column; gap: 16px; padding-left: 18px; border-left: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); }
+.ar-page__board-history-item { position: relative; padding: 12px 14px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 10px; background: transparent; }
 .ar-page__board-history-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .ar-page__board-history-summary { display: flex; align-items: center; gap: 10px; margin-top: 7px; color: rgba(var(--v-theme-on-surface), .6); font-size: 11px; }
 .ar-page__board-history-summary > span:nth-child(2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1423,73 +1644,59 @@ defineExpose({ handleBack })
 .ar-page__board-history-copy .ar-page__title-row { flex-wrap: wrap; }
 .ar-page__board-history-copy .ar-page__media-title { font-size: 13px; }
 .ar-page__board-history-copy .ar-page__rank-copy { margin-top: 4px; }
-@media (max-width: 900px) {
-  .ar-page__summary-bar { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .ar-page__progress { grid-column: 1 / 3; }
-  .ar-page__runtime-chip { grid-column: 3; justify-self: end; margin-top: -2px; }
-  .ar-page__rank-item { grid-template-columns: 34px 60px minmax(0, 1fr); }
-  .ar-page__poster { width: 60px; height: 90px; }
-  .ar-page__rank-actions { grid-column: 2 / -1; justify-content: flex-end; }
-  .ar-page__profile-body { grid-template-columns: 1fr; }
-  .ar-page__profile-groups { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ar-page__profile-group--archived { grid-column: 1 / -1; }
+@container ar-page (max-width: 1050px) {
+  .ar-master-detail { grid-template-columns: minmax(0, 1fr); }
+  .ar-cinema { grid-template-columns: minmax(0, 1fr); aspect-ratio: auto; padding: 22px; }
+  .ar-page .ar-page__profile-pill { display: none; }
+}
+@container ar-page (max-width: 760px) {
+  .ar-page__workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .ar-page__workspace--discovery { grid-template-rows: minmax(0, 1fr); }
+  .ar-page__tabs { min-height: 40px; overflow-x: auto; overflow-y: hidden; border-right: 0; border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); }
+  .ar-page .ar-page__tab-list { width: max-content; min-width: max-content; flex-wrap: nowrap; flex-direction: row; padding: 4px 8px; }
+  .ar-filmstrip { grid-template-columns: repeat(5, minmax(160px, 1fr)); }
+  .ar-page__icon { display: none; }
+  .ar-page .ar-page__profile-body { grid-template-columns: minmax(0, 1fr); }
+  .ar-page__profile-groups { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 760px) {
-  .ar-page { width: min(100%, calc(100vw - 12px)); height: min(880px, calc(100dvh - 12px)); }
+  .ar-page { height: min(900px, calc(100dvh - 12px)); }
   .ar-page.ar-page--app { height: calc(100dvh - var(--layout-navbar-block-size, 4rem) - 5rem); }
   .ar-page__icon { display: none; }
-  .ar-page__heading { margin-left: 12px; }
-  .ar-page__title { font-size: 1rem; }
-  .ar-page__summary-bar { min-height: 60px; gap: 4px; padding: 8px 10px; }
-  .ar-page__stat { gap: 6px; padding-inline: 6px; }
+  .ar-page__heading { margin-left: 10px; }
+  .ar-page__title { font-size: 16px; }
+  .ar-page .ar-page__view-switch { min-width: 0; padding-inline: 8px; font-size: 11px; }
+  .ar-page__toolbar :deep(.v-toolbar__content) { gap: 4px; padding-right: 4px; }
+  .ar-page__summary-bar { gap: 5px; padding: 6px 8px; }
+  .ar-page__stat { flex: 1 1 auto; gap: 5px; padding-inline: 6px; }
   .ar-page__stat :deep(.v-icon) { display: none; }
-  .ar-page__progress { grid-column: 1 / -1; margin-top: 2px; }
+  .ar-page__progress { flex-basis: 100%; }
   .ar-page__runtime-chip { display: none; }
-  .ar-page__tabs { min-height: 40px; overflow-x: auto; }
-  .ar-page__tab-list { width: max-content; min-width: max-content; flex-wrap: nowrap; gap: 4px; padding: 6px 10px !important; }
-  .ar-page__tab { flex: 0 0 auto; min-width: 112px; min-height: 40px; padding-inline: 10px; }
   .ar-page__content { padding: 12px 10px; }
-  .ar-page__section-head { min-height: 42px; }
-  .ar-page__rank-item { grid-template-columns: 30px 54px minmax(0, 1fr); gap: 8px; padding: 9px; }
-  .ar-page__poster { width: 54px; height: 81px; }
-  .ar-page__rank { width: 28px; height: 28px; }
-  .ar-page__rank-actions { grid-column: 1 / -1; justify-content: flex-end; padding-top: 2px; border-top: 1px solid rgba(var(--v-border-color), calc(var(--v-border-opacity) * .55)); }
+  .ar-page__hero { padding: 16px; }
+  .ar-cinema { padding: 16px; gap: 18px; }
+  .ar-page__rank-copy { grid-template-columns: 34px minmax(0, 1fr); }
   .ar-page__analysis-score { order: 1; }
   .ar-page__rank-actions :deep(.ar-actions) { order: 2; flex: 1 0 100%; justify-content: flex-end; }
-  .ar-page__rank-copy { grid-template-columns: 34px minmax(0, 1fr); }
-  .ar-page__copy-text,
-  .ar-page__copy-text--reason,
-  .ar-page__copy-text--intro { display: block; overflow: visible; -webkit-line-clamp: initial; }
-  .ar-page__profile-head :deep(.v-card-item__append) { align-self: flex-start; }
-  .ar-page__profile-body { padding: 12px; }
+  .ar-page .ar-page__profile-body { padding: 12px; }
   .ar-page__profile-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .ar-page__profile-metric { justify-content: center; padding: 9px 6px; }
   .ar-page__profile-metric :deep(.v-icon) { display: none; }
-  .ar-page__profile-groups { grid-template-columns: 1fr; }
   .ar-page__profile-group--archived { grid-column: auto; }
   .ar-page__history-item { padding: 10px; }
   .ar-page__history-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ar-page__history-metrics > div:nth-child(2) { border-right: 0; }
-  .ar-page__history-metrics > div:nth-child(-n + 2) { border-bottom: 1px solid rgba(var(--v-border-color), calc(var(--v-border-opacity) * .58)); }
-  .ar-page__history-pipeline { grid-template-columns: repeat(7, minmax(105px, 1fr)); }
-  .ar-page__history-footer { align-items: flex-start; }
+  .ar-page__history-metrics > div:nth-child(-n + 2) { border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); }
+  .ar-page__history-pipeline { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ar-page__history-stage strong, .ar-page__history-stage small { white-space: normal; overflow-wrap: anywhere; }
+  .ar-page__history-footer, .ar-page__board-history-head, .ar-page__board-history-summary { align-items: flex-start; }
   .ar-page__board-history-item { padding: 10px; }
-  .ar-page__board-history-head { align-items: flex-start; }
-  .ar-page__board-history-summary { align-items: flex-start; }
   .ar-page__health-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .ar-page__spectrum-row { gap: 7px; grid-template-columns: minmax(75px, 1fr) minmax(0, 1.2fr) 35px; }
+  .ar-page__archive-card :deep(.v-card-item) { grid-template-columns: auto minmax(0, 1fr); }
+  .ar-page__archive-card :deep(.v-card-item__append) { grid-column: 1 / -1; justify-self: end; padding: 6px 0 0; }
 }
-@media (max-width: 390px) {
-  .ar-page { width: 100%; height: calc(100dvh - 4px); border-radius: 10px; }
-  .ar-page__icon { display: none; }
-  .ar-page__title { font-size: 1rem; }
-
-  .ar-page__summary-bar { grid-template-columns: repeat(3, 1fr); }
-  .ar-page__stat { justify-content: center; text-align: center; }
-  .ar-page__stat:last-of-type { border-right: none; }
-  .ar-page__content { padding: 10px 8px; }
-  .ar-page__rank-item { grid-template-columns: 26px 48px minmax(0, 1fr); gap: 7px; padding-inline: 7px; }
-  .ar-page__poster { width: 48px; height: 72px; }
-  .ar-page__rank-copy { grid-template-columns: 32px minmax(0, 1fr); }
-  .ar-page__profile-head :deep(.v-card-item__prepend) { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .ar-page__rank-item, .ar-filmstrip__card { transition: none; }
 }
 </style>

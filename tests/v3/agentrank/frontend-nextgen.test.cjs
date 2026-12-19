@@ -1,0 +1,273 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const vm = require('node:vm')
+const { createRequire } = require('node:module')
+
+const frontend = path.resolve(__dirname, '../../../plugins.v3/agentrank/frontend')
+const req = createRequire(path.join(frontend, 'package.json'))
+const vue = req('vue')
+const compiler = req('vue/compiler-sfc')
+const { useAgentRankState } = require(path.join(frontend, 'src/components/useAgentRankState.js'))
+const { isApiRequestCancellation } = require(path.join(frontend, 'src/components/api.js'))
+const read = name => fs.readFileSync(path.join(frontend, 'src/components', name), 'utf8')
+const settle = async () => { await vue.nextTick(); await new Promise(resolve => setImmediate(resolve)); await vue.nextTick() }
+function deferred() {
+  let resolve, reject
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no })
+  return { promise, resolve, reject }
+}
+function items(count = 5) {
+  return Array.from({ length: count }, (_, index) => ({
+    candidate_id: 'film-' + index, analysis_id: 'analysis-' + index,
+    title: '作品' + index, rank: index + 1, fit_score: 95 - index,
+    match_tags: index % 2 ? ['动作'] : ['动作', '悬疑'],
+  }))
+}
+
+// Execute each complete production setup. Vue effects and the shared business state
+// are real; lifecycle scheduling and host I/O alone are controlled by this fixture.
+function setup(name, input = {}, exports = '', extra = {}) {
+  const mounted = [], unmounted = [], events = []
+  const props = vue.reactive({ api: { get: async () => ({}), post: async () => ({}) }, config: {}, pluginId: 'AgentRank', ...input })
+  const descriptor = compiler.parse(read(name), { filename: name }).descriptor
+  const source = descriptor.scriptSetup.content.replace(/^import .*$/gm, '')
+  const scope = vue.effectScope()
+  const ctx = vm.createContext({ ...vue, console, useAgentRankState, isApiRequestCancellation,
+    defineProps: options => {
+      for (const [key, option] of Object.entries(options)) {
+        if (!(key in props) && 'default' in option) props[key] = typeof option.default === 'function' && option.type !== Function ? option.default() : option.default
+      }
+      return props
+    },
+    defineEmits: () => (...args) => events.push(args), defineExpose() {},
+    onMounted: callback => mounted.push(callback), onBeforeUnmount: callback => unmounted.push(callback),
+    window: { clearTimeout() {} }, ...extra,
+  })
+  scope.run(() => vm.runInContext(source + '\nglobalThis.view = {' + exports + '}', ctx))
+  return { ...ctx.view, props, mounted, events, unmount() { unmounted.forEach(callback => callback()); scope.stop() } }
+}
+const pageExports = 'state, viewMode, selectedIndex, selectedItem, heroImage, focusedAnalysis, analysisLoading, analysisError, selectItem, switchView, openWorkbench, activeTab, historyWaterfall, tasteSpectrum, openEvidenceComment, selectedAnalysisItem, selectedJudgment, commentDialog, analysisDialog, criticDialog, pendingDialog, moreMenu, criticContext, discussSelected, handleFilmstripKey, recommendationCards, observeRecommendationExposure, retryFocusedAnalysis'
+function page(input = {}, extra = {}) { return setup('Page.vue', input, pageExports, extra) }
+function setBoard(view, list = items(), profileId = 'profile-a') {
+  view.state.selectedProfileId.value = profileId
+  view.state.board.value = { profile_id: profileId, run_id: 'run-a', revision: 1, recommendations: list }
+}
+
+test('all next-generation SFC scripts, templates and scoped styles compile with real Vue', () => {
+  for (const name of ['Dashboard.vue', 'AppPage.vue', 'HostPage.vue', 'Page.vue', 'RecommendationEvidence.vue', 'CriticChatDialog.vue']) {
+    const { descriptor, errors } = compiler.parse(read(name), { filename: name })
+    assert.deepEqual(errors, [], name)
+    const script = compiler.compileScript(descriptor, { id: 'nextgen-' + name })
+    if (descriptor.template) {
+      const template = compiler.compileTemplate({ source: descriptor.template.content, filename: name,
+        id: 'nextgen-' + name, compilerOptions: { bindingMetadata: script.bindings } })
+      assert.deepEqual(template.errors, [], name)
+      assert.deepEqual(template.tips, [], name)
+    }
+    for (const style of descriptor.styles) assert.deepEqual(compiler.compileStyle({ source: style.content,
+      filename: name, id: 'nextgen-' + name, scoped: style.scoped }).errors, [], name)
+  }
+})
+
+test('dashboard focus starts at first place, switches through five films and clamps synchronously', () => {
+  const view = setup('Dashboard.vue', {}, 'state, selectedIndex, selectedItem, heroImage, selectItem')
+  try {
+    setBoard(view)
+    assert.equal(view.selectedIndex.value, 0)
+    for (let index = 1; index < 5; index++) { view.selectItem(index); assert.equal(view.selectedItem.value.candidate_id, 'film-' + index) }
+    view.state.board.value.recommendations = items(2)
+    assert.equal(view.selectedIndex.value, 1)
+    view.state.board.value.recommendations = []
+    assert.equal(view.selectedIndex.value, 0); assert.equal(view.selectedItem.value, null)
+    view.state.board.value.recommendations = items()
+    view.selectItem(3); view.state.selectedProfileId.value = 'profile-b'
+    assert.equal(view.selectedIndex.value, 0)
+  } finally { view.unmount() }
+})
+
+test('dashboard and page use backdrop then poster and retain real image failure fallbacks', () => {
+  for (const name of ['Dashboard.vue', 'Page.vue']) {
+    const view = setup(name, {}, 'state, selectedItem, heroImage')
+    try {
+      setBoard(view, [{ ...items(1)[0] }])
+      assert.equal(view.heroImage.value, '')
+      view.selectedItem.value.poster_path = '/poster.jpg'
+      assert.equal(view.heroImage.value, '/poster.jpg')
+      view.selectedItem.value.backdrop_path = '/backdrop.jpg'
+      assert.equal(view.heroImage.value, '/backdrop.jpg')
+      assert.ok(read(name).includes('<template #error><div class="'))
+      assert.ok(read(name).includes('radial-gradient('))
+      const descriptor = compiler.parse(read(name)).descriptor
+      const visit = node => {
+        if (node.tag === 'VImg') assert.ok(!node.props.some(prop => prop.name === 'eager' || prop.arg?.content === 'eager'))
+        for (const child of node.children || []) visit(child)
+      }
+      visit(descriptor.template.ast)
+    } finally { view.unmount() }
+  }
+})
+
+test('App passes discovery through the host entry and keeps its embedded settings protocol', () => {
+  const app = read('AppPage.vue')
+  for (const marker of [':surface="\'discovery\'"', ':max-width="configDialogMaxWidth"', '@layout="handleConfigLayout"', ':show-switch="false"', '@save="saveSettings"', 'onMounted(lockHostScroll)', 'onBeforeUnmount(unlockHostScroll)', 'defineExpose({ handleBack })']) assert.ok(app.includes(marker), marker)
+  const { createHostEntry } = require(path.join(frontend, 'src/hostEntry.js'))
+  let received
+  const Child = vue.defineComponent({ props: { surface: String }, setup(props) { received = props; return () => null } })
+  const renderer = vue.createRenderer({ createElement: () => ({}), createText: () => ({}), createComment: () => ({}),
+    insert() {}, remove() {}, setText() {}, setElementText() {}, patchProp() {}, parentNode: () => null, nextSibling: () => null })
+  const instance = renderer.createApp(createHostEntry(Child), { surface: 'discovery', pluginId: 'AgentRank' })
+  try { instance.mount({}); assert.equal(received.surface, 'discovery') } finally { instance.unmount() }
+})
+
+test('surface selects the initial view and the toolbar switches without losing the selected film', async () => {
+  for (const [surface, expected] of [[undefined, 'detail'], ['detail', 'detail'], ['discovery', 'discovery']]) {
+    const view = page(surface ? { surface } : {})
+    try {
+      assert.equal(view.viewMode.value, expected)
+      setBoard(view); view.selectItem(3)
+      view.switchView(); assert.notEqual(view.viewMode.value, expected)
+      assert.equal(view.selectedItem.value.candidate_id, 'film-3')
+      view.openWorkbench('profile'); assert.equal(view.viewMode.value, 'detail'); assert.equal(view.activeTab.value, 'profile')
+      const nextSurface = view.props.surface === 'discovery' ? 'detail' : 'discovery'
+      view.props.surface = nextSurface; await settle(); assert.equal(view.viewMode.value, nextSurface)
+      if (nextSurface !== 'discovery') {
+        view.props.surface = 'discovery'; await settle(); assert.equal(view.viewMode.value, 'discovery')
+      }
+    } finally { view.unmount() }
+  }
+})
+
+test('focused analysis deduplicates revisits, resets on profile change and never presents late evidence', async () => {
+  const requests = []
+  const view = page({ api: { post: async () => ({}), get: async (url, options) => {
+    if (!url.endsWith('/analysis')) return {}
+    const pending = deferred(); requests.push({ ...options.params, ...pending }); return pending.promise
+  } } })
+  try {
+    setBoard(view); await settle(); assert.equal(requests.length, 1)
+    view.selectItem(1); await settle(); assert.equal(requests.length, 2)
+    requests[0].resolve({ reason: '旧片依据' }); await settle(); assert.equal(view.focusedAnalysis.value, null)
+    requests[1].resolve({ reason: '第二部依据' }); await settle(); assert.equal(view.focusedAnalysis.value.reason, '第二部依据')
+    view.selectItem(0); await settle(); assert.equal(requests.length, 2); assert.equal(view.focusedAnalysis.value.reason, '旧片依据')
+    view.selectItem(2); await settle(); const late = requests.at(-1)
+    setBoard(view, items(), 'profile-b'); await settle(); assert.equal(view.selectedIndex.value, 0)
+    assert.equal(requests.at(-1).profile_id, 'profile-b')
+    late.resolve({ reason: '其他画像的迟到依据' }); await settle(); assert.equal(view.focusedAnalysis.value, null)
+    requests.at(-1).resolve({ reason: '当前画像依据' }); await settle(); assert.equal(view.focusedAnalysis.value.reason, '当前画像依据')
+    const count = requests.length
+    view.state.board.value = { ...view.state.board.value, revision: 2 }
+    await settle(); assert.equal(requests.length, count)
+  } finally { requests.forEach(request => request.resolve(null)); view.unmount(); await settle() }
+})
+
+test('missing analysis, cancellation, retries, changed analysis IDs and unmount retain ownership', async () => {
+  const requests = []
+  const view = page({ api: { post: async () => ({}), get: async (url, options) => {
+    if (!url.endsWith('/analysis')) return {}
+    const pending = deferred(); requests.push({ ...options.params, ...pending }); return pending.promise
+  } } })
+  try {
+    setBoard(view, [{ ...items(1)[0], analysis_id: '' }]); await settle(); assert.equal(requests.length, 0)
+    view.selectedItem.value.analysis_id = 'first'; await settle()
+    requests[0].reject(Object.assign(Error('cancelled'), { name: 'AbortError' })); await settle()
+    assert.equal(view.analysisError.value, null); assert.equal(view.analysisLoading.value, false)
+    view.retryFocusedAnalysis(); await settle(); requests[1].reject(Error('offline')); await settle()
+    assert.equal(view.analysisError.value.message, 'offline')
+    view.retryFocusedAnalysis(); await settle(); requests[2].resolve({ reason: '重试完成' }); await settle()
+    assert.equal(view.focusedAnalysis.value.reason, '重试完成')
+    view.selectedItem.value.analysis_id = 'new'; await settle(); assert.equal(requests.at(-1).analysis_id, 'new')
+    view.unmount(); requests.at(-1).resolve({ reason: '卸载后迟到' }); await settle()
+    assert.equal(view.focusedAnalysis.value, null)
+  } finally { requests.forEach(request => request.resolve(null)); view.unmount(); await settle() }
+})
+
+test('eight real stage times produce proportional waterfall segments and safely handle zero/missing/invalid times', () => {
+  const view = page()
+  try {
+    const keys = ['probe', 'playback_snapshot', 'policy', 'profile', 'retrieval', 'candidate', 'ranking', 'save']
+    const stage_ms = Object.fromEntries(keys.map((key, index) => [key, (index + 1) * 100]))
+    const waterfall = view.historyWaterfall({ metrics: { stage_order: keys, stage_ms } })
+    assert.equal(waterfall.length, 8)
+    assert.ok(Math.abs(waterfall.reduce((sum, stage) => sum + stage.proportion, 0) - 100) < 1e-9)
+    assert.equal(waterfall[7].proportion, 800 / 3600 * 100)
+    for (const value of [{}, { metrics: { stage_order: keys, stage_ms: {} } }, { metrics: { stage_order: keys, stage_ms: { probe: -1, policy: 'bad', save: Infinity } } }]) {
+      const stages = view.historyWaterfall(value)
+      assert.equal(stages.length, 8); assert.ok(stages.every(stage => stage.proportion === 0))
+    }
+  } finally { view.unmount() }
+})
+
+test('taste spectrum uses exact board hits, keeps unmatched boundaries at zero and never invents weights', () => {
+  const view = page()
+  try {
+    setBoard(view)
+    view.state.profile.value = { tags: ['动作', '科幻'], negative_tags: ['悬疑', '爱情'] }
+    const rows = view.tasteSpectrum.value
+    assert.equal(rows.find(row => row.tag === '动作').count, 5)
+    assert.equal(rows.find(row => row.tag === '悬疑').count, 3)
+    assert.equal(rows.find(row => row.tag === '悬疑').width, 60)
+    assert.equal(rows.find(row => row.tag === '爱情').width, 0)
+    assert.equal(rows.find(row => row.tag === '爱情').negative, true)
+    assert.equal(rows.find(row => row.tag === '科幻').positive, true)
+  } finally { view.unmount() }
+})
+
+test('evidence comments carry the selected film and exact judgment; chat opens without submitting anything', () => {
+  const view = page()
+  try {
+    setBoard(view); view.selectItem(2)
+    const judgment = { label: '反向证据 1', content: '真实反例完整文案' }
+    view.openEvidenceComment(judgment)
+    assert.equal(view.selectedAnalysisItem.value.candidate_id, 'film-2')
+    assert.equal(view.selectedJudgment.value.content, judgment.content); assert.equal(view.commentDialog.value, true)
+    view.discussSelected(); assert.equal(view.criticDialog.value, true); assert.ok(view.criticContext.value.includes('作品2'))
+  } finally { view.unmount() }
+})
+
+test('filmstrip arrows wrap selection and ignore editors, modifiers, menus and open dialogs', () => {
+  const view = page({ surface: 'discovery' })
+  try {
+    setBoard(view)
+    const event = (extra = {}) => ({ key: 'ArrowLeft', preventDefault() { this.prevented = true }, target: { closest: () => false }, ...extra })
+    const first = event(); view.handleFilmstripKey(first); assert.equal(view.selectedIndex.value, 4); assert.equal(first.prevented, true)
+    view.handleFilmstripKey(event({ key: 'ArrowRight' })); assert.equal(view.selectedIndex.value, 0)
+    for (const dialog of [view.analysisDialog, view.commentDialog, view.criticDialog, view.pendingDialog, view.moreMenu]) {
+      dialog.value = true; view.handleFilmstripKey(event()); assert.equal(view.selectedIndex.value, 0); dialog.value = false
+    }
+    for (const extra of [{ ctrlKey: true }, { defaultPrevented: true }, { target: { closest: () => true } }]) {
+      const key = event(extra); view.handleFilmstripKey(key); assert.equal(view.selectedIndex.value, 0); assert.equal(key.prevented, undefined)
+    }
+  } finally { view.unmount() }
+})
+
+test('both gallery modes retain exposure observation, with no reporting from a hidden workbench tab', async () => {
+  const observed = [], posts = []
+  let callback, disconnected = 0
+  const view = page({ surface: 'discovery', api: { get: async () => ({}), post: async (url, body) => { posts.push({ url, body }); return {} } } },
+    { window: { clearTimeout() {}, IntersectionObserver: class { constructor(fn) { callback = fn } observe(node) { observed.push(node) } disconnect() { disconnected++ } } } })
+  try {
+    setBoard(view); view.recommendationCards.value = [{ id: 'card' }]; await settle()
+    assert.ok(observed.length > 0)
+    callback([{ isIntersecting: true, intersectionRatio: .3 }]); await settle()
+    assert.ok(posts.some(post => post.url.endsWith('/consumption/exposure') && post.body.candidate_ids.length === 5))
+    view.openWorkbench('profile'); await settle(); const count = observed.length
+    await view.observeRecommendationExposure(); assert.equal(observed.length, count)
+    view.activeTab.value = 'board'; await settle(); assert.ok(observed.length > count)
+  } finally { view.unmount(); assert.ok(disconnected > 0) }
+})
+
+test('evidence projection keeps real positive/counter facts and uncertainty comments', () => {
+  const analysis = { confidence_level: 'medium', support_percentage: 62, positive_evidence: Array.from({ length: 5 }, () => ({ dimension: 'theme', user_value: '悬疑', candidate_value: '推理', user_refs: ['one'] })),
+    counter_evidence: [{ dimension: 'year', user_value: '新作', candidate_value: '旧作' }], uncertainties: ['尚无导演偏好证据'] }
+  const view = setup('RecommendationEvidence.vue', { analysis, item: items(1)[0] }, 'groups, preview, confidence, support, scoreRatio')
+  try {
+    assert.equal(view.preview.value.length, 3)
+    assert.equal(view.preview.value.at(-1).counter, true)
+    assert.equal(view.preview.value[0].content, '题材：悬疑 与 推理 具体匹配')
+    assert.equal(view.groups.value[2].entries[0].content, analysis.uncertainties[0])
+    assert.equal(view.confidence.value, '中置信'); assert.equal(view.support.value, '62%')
+    view.props.item.fit_score = null; assert.equal(view.scoreRatio.value, 0)
+  } finally { view.unmount() }
+})
