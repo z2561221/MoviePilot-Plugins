@@ -1589,23 +1589,18 @@ def test_fallback_reason_never_projects_profile_tag_onto_candidate():
 
 def test_recommendation_copy_validation_and_templates_never_slice_text():
     """推荐文案校验与模板函数不得用字符串切片伪造三十字总结。"""
-    tree = ast.parse((PLUGIN_DIR / "service" / "validation.py").read_text(encoding="utf-8"))
-    targets = {
-        node.name: node
-        for node in tree.body
-        if isinstance(node, ast.FunctionDef)
-        and node.name
-        in {
-            "is_complete_recommendation_copy",
-            "fallback_summary",
-            "fallback_reason",
-        }
-    }
-    assert set(targets) == {
+    target_names = {
         "is_complete_recommendation_copy",
         "fallback_summary",
         "fallback_reason",
     }
+    targets = {}
+    for rel in ("validation.py", "validation_common.py"):
+        tree = ast.parse((PLUGIN_DIR / "service" / rel).read_text(encoding="utf-8"))
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name in target_names:
+                targets[node.name] = node
+    assert set(targets) == target_names
     for function in targets.values():
         assert not any(
             isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice)

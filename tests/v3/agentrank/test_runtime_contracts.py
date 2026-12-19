@@ -405,7 +405,7 @@ def test_layered_recall_contract_has_fixed_default_quotas_and_minimum_gate():
     """分层召回保留层权重并在排序前执行 10 条门槛。"""
     discovery = _source("adapter/discovery.py")
     candidate = _source("service/candidate.py")
-    recommendation = _source("service/recommendation.py")
+    retrieval = _source("service/recommendation_retrieval.py")
     for layer, quota in {
         '"exact": 25': 25,
         '"relaxed": 10': 10,
@@ -417,7 +417,7 @@ def test_layered_recall_contract_has_fixed_default_quotas_and_minimum_gate():
     assert "def fetch_layered(" in discovery
     assert 'marked["recall_pass"] = recall_pass' in discovery
     assert "DEFAULT_MINIMUM_FROZEN_CANDIDATES = 10" in candidate
-    assert "len(candidates) < minimum_frozen_candidates" in recommendation
+    assert "len(candidates) < minimum_frozen_candidates" in retrieval
 
 
 def test_sidebar_entry_respects_discovery_page_switch():

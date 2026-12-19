@@ -54,6 +54,15 @@ from .telegram import TelegramSessionStore
 ModelType = TypeVar("ModelType")
 
 
+from . import board_store
+from . import candidate_store
+from . import feedback_store
+from . import memory_store
+from . import conversation_store
+from . import profile_store
+from . import analysis_store
+
+
 class AgentRankRepository:
     """统一封装 AgentRank 的 profile_id 隔离键与容错读取。"""
 
@@ -262,132 +271,44 @@ class AgentRankRepository:
         return self._data_store.load_scoped_model(key, model_type, profile_id)
 
     def save_profile(self, profile: UserProfile) -> None:
-        """保存当前用户画像快照。"""
-        self._plugin.save_data(
-            key=self._profile_key("profile_snapshot", profile.profile_id),
-            value=profile.to_dict(),
-        )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return profile_store.save_profile(self, profile)
 
     def load_profile(self, profile_id: str) -> Optional[UserProfile]:
-        """读取当前用户画像；损坏或不存在时返回空。"""
-        return self._load_scoped_model(
-            self._profile_key("profile_snapshot", profile_id), UserProfile, profile_id
-        )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return profile_store.load_profile(self, profile_id)
 
     def save_profile_preferences(self, preferences: ProfilePreferences) -> None:
-        """保存当前用户人工画像标签偏好。"""
-        self._plugin.save_data(
-            key=self._profile_key("profile_preferences", preferences.profile_id),
-            value=preferences.to_dict(),
-        )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return profile_store.save_profile_preferences(self, preferences)
 
     def load_profile_preferences(self, profile_id: str) -> ProfilePreferences:
-        """读取人工画像标签偏好；不存在或损坏时返回空偏好。"""
-        preferences = self._load_scoped_model(
-            self._profile_key("profile_preferences", profile_id),
-            ProfilePreferences,
-            profile_id,
-        )
-        return preferences or ProfilePreferences(profile_id=profile_id)
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return profile_store.load_profile_preferences(self, profile_id)
 
     def load_conversation_thread(
         self, profile_id: str
     ) -> Optional[ConversationThread]:
-        """读取按 profile 隔离的 CinePilot Agent 对话线程。"""
-        return self._load_scoped_model(
-            self._learning_key("conversation", profile_id),
-            ConversationThread,
-            profile_id,
-        )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return conversation_store.load_conversation_thread(self, profile_id)
 
     def load_conversation_records(
         self, profile_id: str, *, strict: bool = False
     ) -> Tuple[List[ConversationMessage], List[ConversationCommand]]:
-        """读取对话消息与命令；严格模式拒绝损坏或未知记录。"""
-        target = str(profile_id or "").strip()
-        self._scope(target, "profile_id")
-        key = self._learning_key("conversation_messages", target)
-        raw = self._plugin.get_data(key=key)
-        if raw is None:
-            return [], []
-        if not isinstance(raw, list):
-            self._record_recovery(
-                key, "ignored_corrupt_data", "conversation records must be a list"
-            )
-            if strict:
-                raise ValueError("conversation records are corrupt")
-            return [], []
-        messages: List[ConversationMessage] = []
-        commands: List[ConversationCommand] = []
-        for item in raw:
-            if not isinstance(item, Mapping):
-                self._record_recovery(
-                    key, "ignored_corrupt_item", "conversation record must be a mapping"
-                )
-                if strict:
-                    raise ValueError("conversation record is corrupt")
-                continue
-            try:
-                record_type = str(item.get("record_type") or "")
-                if record_type == "conversation_message":
-                    record = ConversationMessage.from_dict(item)
-                elif record_type == "conversation_command":
-                    record = ConversationCommand.from_dict(item)
-                else:
-                    raise ValueError("conversation record type is unknown")
-                if record.profile_id != target:
-                    raise ValueError("conversation record profile mismatch")
-                if record_type == "conversation_message":
-                    messages.append(record)
-                else:
-                    commands.append(record)
-            except (TypeError, ValueError, KeyError) as error:
-                self._record_recovery(key, "ignored_corrupt_item", str(error))
-                if strict:
-                    raise ValueError("conversation record is corrupt") from error
-        return messages, commands
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return conversation_store.load_conversation_records(self, profile_id, strict=strict)
 
     def load_conversation_read_marker(
         self, profile_id: str, actor_id: str
     ) -> Optional[str]:
-        """读取一个 MP 用户在指定画像下最后已读的 Agent 回复 ID。"""
-        target = str(profile_id or "").strip()
-        actor = self._scope(actor_id, "actor_id")
-        key = self._learning_key("conversation_reads", target)
-        raw = self._plugin.get_data(key=key)
-        if raw is None:
-            return None
-        if not isinstance(raw, Mapping):
-            self._record_recovery(
-                key, "ignored_corrupt_data", "conversation reads must be a mapping"
-            )
-            return None
-        value = raw.get(actor)
-        if not isinstance(value, Mapping):
-            return None
-        message_id = value.get("message_id")
-        return str(message_id or "")[:128]
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return conversation_store.load_conversation_read_marker(self, profile_id, actor_id)
 
     def save_conversation_read_marker(
         self, profile_id: str, actor_id: str, message_id: str
     ) -> None:
-        """保存一个 MP 用户在指定画像下最后已读的 Agent 回复 ID。"""
-        target = str(profile_id or "").strip()
-        actor = self._scope(actor_id, "actor_id")
-        marker = str(message_id or "").strip()[:128]
-        key = self._learning_key("conversation_reads", target)
-        with self._feedback_lock(target):
-            raw = self._plugin.get_data(key=key)
-            values = dict(raw) if isinstance(raw, Mapping) else {}
-            values[actor] = {
-                "message_id": marker,
-                "updated_at": datetime.now(timezone.utc).isoformat(),
-            }
-            self._atomic_raw_update(
-                updates={key: values},
-                recovery_key=key,
-                action="conversation_read_marker_write_failed",
-            )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return conversation_store.save_conversation_read_marker(self, profile_id, actor_id, message_id)
 
     def save_conversation_state(
         self,
@@ -398,140 +319,25 @@ class AgentRankRepository:
         limit: int = 200,
         action: str = "conversation_write_failed",
     ) -> None:
-        """原子替换线程与有界记录，并保留失败草稿和待确认命令。"""
-        if not isinstance(thread, ConversationThread):
-            raise TypeError("thread must be ConversationThread")
-        message_values = list(messages or ())
-        command_values = list(commands or ())
-        if any(
-            not isinstance(item, ConversationMessage)
-            or item.profile_id != thread.profile_id
-            or item.thread_id != thread.thread_id
-            for item in message_values
-        ):
-            raise ValueError("conversation messages do not match thread")
-        if any(
-            not isinstance(item, ConversationCommand)
-            or item.profile_id != thread.profile_id
-            or item.thread_id != thread.thread_id
-            for item in command_values
-        ):
-            raise ValueError("conversation commands do not match thread")
-        keep_limit = max(1, min(int(limit), 100000))
-        protected_message_ids = {
-            item.message_id
-            for item in message_values
-            if item.status in {"draft", "processing", "failed"}
-            or item.message_id == thread.last_message_id
-        }
-        protected_command_ids = {
-            item.command_id
-            for item in command_values
-            if item.status == "pending_confirmation"
-            or item.command_id in thread.pending_command_ids
-        }
-        optional_records = [
-            *[
-                item
-                for item in message_values
-                if item.message_id not in protected_message_ids
-            ],
-            *[
-                item
-                for item in command_values
-                if item.command_id not in protected_command_ids
-            ],
-        ]
-        optional_slots = max(
-            0,
-            keep_limit - len(protected_message_ids) - len(protected_command_ids),
-        )
-        selected_optional = optional_records[-optional_slots:] if optional_slots else []
-        selected_ids = {
-            getattr(item, "message_id", "") or getattr(item, "command_id", "")
-            for item in selected_optional
-        }
-        retained_messages = [
-            item
-            for item in message_values
-            if item.message_id in protected_message_ids
-            or item.message_id in selected_ids
-        ]
-        retained_commands = [
-            item
-            for item in command_values
-            if item.command_id in protected_command_ids
-            or item.command_id in selected_ids
-        ]
-        records = sorted(
-            [*retained_messages, *retained_commands],
-            key=lambda item: (
-                item.created_at,
-                getattr(item, "message_id", "") or getattr(item, "command_id", ""),
-            ),
-        )
-        thread_key = self._learning_key("conversation", thread.profile_id)
-        records_key = self._learning_key("conversation_messages", thread.profile_id)
-        self._atomic_raw_update(
-            updates={
-                thread_key: thread.to_dict(),
-                records_key: [item.to_dict() for item in records],
-            },
-            recovery_key=records_key,
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return conversation_store.save_conversation_state(
+            self,
+            thread,
+            messages,
+            commands,
+            limit=limit,
             action=action,
         )
 
     def prune_conversation_records(self, profile_id: str, limit: int) -> int:
-        """裁剪已完成对话记录并永久保留待确认命令与失败草稿。"""
-        target = str(profile_id or "").strip()
-        keep_limit = max(1, min(int(limit), 100000))
-        with self._feedback_lock(target):
-            thread = self.load_conversation_thread(target)
-            messages, commands = self.load_conversation_records(target, strict=True)
-            before = len(messages) + len(commands)
-            if thread is None or before <= keep_limit:
-                return 0
-            self.save_conversation_state(
-                thread,
-                messages,
-                commands,
-                limit=keep_limit,
-                action="conversation_prune_failed",
-            )
-            retained_messages, retained_commands = self.load_conversation_records(
-                target, strict=True
-            )
-            return max(0, before - len(retained_messages) - len(retained_commands))
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return conversation_store.prune_conversation_records(self, profile_id, limit)
 
     def load_outcome_attributions(
         self, profile_id: str, *, strict: bool = False
     ) -> List[OutcomeAttribution]:
-        """读取 profile 隔离的结果归因；严格模式拒绝覆盖损坏数据。"""
-        target = str(profile_id or "").strip()
-        key = self._learning_key("attribution", target)
-        raw = self._plugin.get_data(key=key)
-        if raw is None:
-            return []
-        if not isinstance(raw, list):
-            self._record_recovery(
-                key, "ignored_corrupt_data", "outcome attribution must be a list"
-            )
-            if strict:
-                raise ValueError("outcome attribution data is corrupt")
-            return []
-        records: List[OutcomeAttribution] = []
-        for value in raw:
-            try:
-                record = OutcomeAttribution.from_dict(value)
-                if record.profile_id != target:
-                    raise ValueError("outcome attribution profile_id mismatch")
-            except (TypeError, ValueError, KeyError) as error:
-                self._record_recovery(key, "ignored_corrupt_item", str(error))
-                if strict:
-                    raise ValueError("outcome attribution item is corrupt") from error
-                continue
-            records.append(record)
-        return records
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return board_store.load_outcome_attributions(self, profile_id, strict=strict)
 
     def save_outcome_attributions(
         self,
@@ -540,126 +346,36 @@ class AgentRankRepository:
         *,
         limit: int = 500,
     ) -> None:
-        """原子保存有界归因列表并拒绝重复 ID 或跨 profile 数据。"""
-        target = str(profile_id or "").strip()
-        values = list(records or ())
-        if any(
-            not isinstance(item, OutcomeAttribution) or item.profile_id != target
-            for item in values
-        ):
-            raise ValueError("outcome attribution profile scope mismatch")
-        attribution_ids = [item.attribution_id for item in values]
-        if len(set(attribution_ids)) != len(attribution_ids):
-            raise ValueError("outcome attribution ids must be unique")
-        keep_limit = max(1, min(int(limit), 100000))
-        retained = values[-keep_limit:]
-        key = self._learning_key("attribution", target)
-        self._atomic_raw_update(
-            updates={key: [item.to_dict() for item in retained]},
-            recovery_key=key,
-            action="outcome_attribution_save_failed",
-        )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return board_store.save_outcome_attributions(self, profile_id, records, limit=limit)
 
     def save_playback_snapshot(self, snapshot: PlaybackSnapshot) -> None:
-        """保存按用户隔离的播放画像快照。"""
-        self._plugin.save_data(
-            key=self._profile_key(self.playback_snapshot_prefix, snapshot.profile_id),
-            value=snapshot.to_dict(),
-        )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return profile_store.save_playback_snapshot(self, snapshot)
 
     def load_playback_snapshot(self, profile_id: str) -> Optional[PlaybackSnapshot]:
-        """读取播放画像快照；损坏或不存在时返回空。"""
-        return self._load_scoped_model(
-            self._profile_key(self.playback_snapshot_prefix, profile_id),
-            PlaybackSnapshot,
-            profile_id,
-        )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return profile_store.load_playback_snapshot(self, profile_id)
 
     def _load_board_consumptions(self, profile_id: str) -> List[BoardConsumption]:
-        """读取当前 profile 的榜单消费记录并忽略损坏或串 profile 数据。"""
-        key = self._learning_key("board_consumption", profile_id)
-        raw = self._plugin.get_data(key=key)
-        values = list(raw.values()) if isinstance(raw, Mapping) else raw
-        if not isinstance(values, list):
-            if raw is not None:
-                self._record_recovery(
-                    key, "ignored_corrupt_data", "consumption must be a list"
-                )
-            return []
-        result: List[BoardConsumption] = []
-        for value in values:
-            try:
-                current = BoardConsumption.from_dict(value)
-                if current.profile_id != str(profile_id):
-                    raise ValueError("board consumption profile mismatch")
-            except (TypeError, ValueError, KeyError) as error:
-                self._record_recovery(key, "ignored_corrupt_item", str(error))
-                continue
-            result.append(current)
-        return result
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return board_store._load_board_consumptions(self, profile_id)
 
     def load_board_consumptions(
         self, profile_id: str, *, limit: Optional[int] = None
     ) -> List[BoardConsumption]:
-        """读取当前 profile 最近的榜单消费记录。"""
-        with self._feedback_lock(profile_id):
-            items = self._load_board_consumptions(profile_id)
-        items.sort(
-            key=lambda item: (
-                item.last_interaction_at or item.exposed_at,
-                item.run_id,
-                item.board_revision,
-            ),
-            reverse=True,
-        )
-        return items[: max(0, int(limit))] if limit is not None else items
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return board_store.load_board_consumptions(self, profile_id, limit=limit)
 
     def load_board_consumption(
         self, profile_id: str, run_id: str, board_revision: int
     ) -> Optional[BoardConsumption]:
-        """按 run_id 与 board revision 读取一条榜单消费记录。"""
-        target_run = str(run_id or "").strip()
-        target_revision = max(1, int(board_revision or 1))
-        for item in self.load_board_consumptions(profile_id):
-            if item.run_id == target_run and item.board_revision == target_revision:
-                return item
-        return None
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return board_store.load_board_consumption(self, profile_id, run_id, board_revision)
 
     def save_board_consumption(self, consumption: BoardConsumption) -> BoardConsumption:
-        """幂等保存榜单消费记录并保留有界历史。"""
-        if not isinstance(consumption, BoardConsumption):
-            raise TypeError("consumption must be BoardConsumption")
-        profile_id = consumption.profile_id
-        key = self._learning_key("board_consumption", profile_id)
-        with self._feedback_lock(profile_id):
-            items = self._load_board_consumptions(profile_id)
-            replaced = False
-            retained: List[BoardConsumption] = []
-            for item in items:
-                if (
-                    item.run_id == consumption.run_id
-                    and item.board_revision == consumption.board_revision
-                ):
-                    if not replaced:
-                        retained.append(consumption)
-                        replaced = True
-                else:
-                    retained.append(item)
-            if not replaced:
-                retained.append(consumption)
-            retained.sort(
-                key=lambda item: (
-                    item.last_interaction_at or item.exposed_at,
-                    item.run_id,
-                    item.board_revision,
-                ),
-                reverse=True,
-            )
-            self._plugin.save_data(
-                key=key,
-                value=[item.to_dict() for item in retained[: self._history_limit]],
-            )
-        return consumption
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return board_store.save_board_consumption(self, consumption)
 
     def record_board_exposure(
         self,
@@ -669,17 +385,14 @@ class AgentRankRepository:
         candidate_ids: Iterable[Any],
         observed_at: str,
     ) -> BoardConsumption:
-        """记录一次真实页面曝光；同一榜单 revision 重复上报保持幂等。"""
-        target = str(profile_id or "").strip()
-        current = self.load_board_consumption(target, run_id, board_revision)
-        if current is None:
-            current = BoardConsumption(
-                profile_id=target,
-                run_id=str(run_id or "").strip(),
-                board_revision=board_revision,
-            )
-        return self.save_board_consumption(
-            current.with_exposure(candidate_ids, observed_at)
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return board_store.record_board_exposure(
+            self,
+            profile_id,
+            run_id,
+            board_revision,
+            candidate_ids,
+            observed_at,
         )
 
     def record_board_detail_opened(
@@ -690,17 +403,14 @@ class AgentRankRepository:
         candidate_id: str,
         observed_at: str,
     ) -> BoardConsumption:
-        """幂等记录当前榜单某个候选的详情打开。"""
-        target = str(profile_id or "").strip()
-        current = self.load_board_consumption(target, run_id, board_revision)
-        if current is None:
-            current = BoardConsumption(
-                profile_id=target,
-                run_id=str(run_id or "").strip(),
-                board_revision=board_revision,
-            )
-        return self.save_board_consumption(
-            current.with_detail_opened(candidate_id, observed_at)
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return board_store.record_board_detail_opened(
+            self,
+            profile_id,
+            run_id,
+            board_revision,
+            candidate_id,
+            observed_at,
         )
 
     def record_board_interaction(
@@ -711,110 +421,44 @@ class AgentRankRepository:
         kind: str,
         observed_at: str,
     ) -> BoardConsumption:
-        """记录榜单上的结果交互状态，不改变反馈事件语义。"""
-        target = str(profile_id or "").strip()
-        current = self.load_board_consumption(target, run_id, board_revision)
-        if current is None:
-            current = BoardConsumption(
-                profile_id=target,
-                run_id=str(run_id or "").strip(),
-                board_revision=board_revision,
-            )
-        return self.save_board_consumption(
-            current.with_interaction(kind, observed_at)
-        )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return board_store.record_board_interaction(self, profile_id, run_id, board_revision, kind, observed_at)
 
     def _load_short_term_signals(self, profile_id: str) -> List[ShortTermSignal]:
-        """读取当前 profile 的短期信号并过滤损坏数据。"""
-        key = self._learning_key("short_term_signals", profile_id)
-        raw = self._plugin.get_data(key=key)
-        if not isinstance(raw, list):
-            if raw is not None:
-                self._record_recovery(
-                    key, "ignored_corrupt_data", "signals must be a list"
-                )
-            return []
-        result: List[ShortTermSignal] = []
-        for value in raw:
-            try:
-                signal = ShortTermSignal.from_dict(value)
-                if signal.profile_id != str(profile_id):
-                    raise ValueError("short-term signal profile mismatch")
-            except (TypeError, ValueError, KeyError) as error:
-                self._record_recovery(key, "ignored_corrupt_item", str(error))
-                continue
-            result.append(signal)
-        return result
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return feedback_store._load_short_term_signals(self, profile_id)
 
     def load_short_term_signals(
         self, profile_id: str, *, limit: Optional[int] = None
     ) -> List[ShortTermSignal]:
-        """读取当前 profile 的短期偏好信号。"""
-        with self._feedback_lock(profile_id):
-            items = self._load_short_term_signals(profile_id)
-        if limit is None:
-            return items
-        return items[-max(0, int(limit)) :]
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return feedback_store.load_short_term_signals(self, profile_id, limit=limit)
 
     def append_short_term_signal(
         self, signal: ShortTermSignal
     ) -> Tuple[ShortTermSignal, bool]:
-        """同意图重试复用原信号及衰减起点，不接受其他载荷变化。"""
-        if not isinstance(signal, ShortTermSignal):
-            raise TypeError("signal must be ShortTermSignal")
-        profile_id = signal.profile_id
-        key = self._learning_key("short_term_signals", profile_id)
-        with self._feedback_lock(profile_id):
-            items = self._load_short_term_signals(profile_id)
-            for item in items:
-                if item.idempotency_key == signal.idempotency_key:
-                    replay = replace(signal, observed_at=item.observed_at)
-                    if item.to_dict() != replay.to_dict():
-                        raise ValueError("short-term signal idempotency conflict")
-                    return item, False
-            items.append(signal)
-            self._plugin.save_data(
-                key=key,
-                value=[
-                    item.to_dict()
-                    for item in items[-max(1, self._history_limit * 10) :]
-                ],
-            )
-        return signal, True
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return feedback_store.append_short_term_signal(self, signal)
 
     def load_adaptive_fingerprints(
         self, profile_id: str
     ) -> Optional[AdaptiveFingerprints]:
-        """读取当前 profile 最近一次生成门控指纹。"""
-        return self._load_scoped_model(
-            self._learning_key("adaptive_fingerprints", profile_id),
-            AdaptiveFingerprints,
-            profile_id,
-        )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return profile_store.load_adaptive_fingerprints(self, profile_id)
 
     def save_adaptive_fingerprints(
         self, fingerprints: AdaptiveFingerprints
     ) -> AdaptiveFingerprints:
-        """保存来源、偏好和榜单消费三类门控指纹。"""
-        if not isinstance(fingerprints, AdaptiveFingerprints):
-            raise TypeError("fingerprints must be AdaptiveFingerprints")
-        self._plugin.save_data(
-            key=self._learning_key("adaptive_fingerprints", fingerprints.profile_id),
-            value=fingerprints.to_dict(),
-        )
-        return fingerprints
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return profile_store.save_adaptive_fingerprints(self, fingerprints)
 
     def load_learning_health(self, profile_id: str) -> Optional[LearningHealth]:
-        """读取最近一次持久化的学习健康度摘要。"""
-        return self._load_scoped_model(
-            self._learning_key("learning_health", profile_id),
-            LearningHealth,
-            profile_id,
-        )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return profile_store.load_learning_health(self, profile_id)
 
     def build_learning_health(self, profile_id: str) -> LearningHealth:
-        """重新计算并保存健康摘要，保留业务事件的持久化入口。"""
-        return self.save_learning_health(self.calculate_learning_health(profile_id))
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return profile_store.build_learning_health(self, profile_id)
 
     def calculate_learning_health(
         self,
@@ -825,177 +469,51 @@ class AgentRankRepository:
         consumptions: Optional[List[BoardConsumption]] = None,
         attributions: Optional[List[OutcomeAttribution]] = None,
     ) -> LearningHealth:
-        """只计算健康摘要，可复用同次查询已读取的数据，不持有跨请求缓存。"""
-        target = str(profile_id or "").strip()
-        signals = self.load_short_term_signals(target)
-        if consumptions is None:
-            consumptions = self.load_board_consumptions(target)
-        if memory is None:
-            memory = self.load_preference_memory(target)
-        proposals = self.load_memory_proposals(target)
-        if questions is None:
-            questions = self.load_pending_questions(target)
-        understandings = self.load_feedback_understandings(target)
-        if attributions is None:
-            attributions = self.load_outcome_attributions(target)
-        stage_counts: Dict[str, int] = {}
-        for record in attributions:
-            stage = str(record.state or "").strip()
-            if stage:
-                stage_counts[stage] = stage_counts.get(stage, 0) + 1
-        effective = [item for item in signals if item.kind != "rotation"]
-        last_effective = max(
-            (item.observed_at for item in effective if item.observed_at),
-            default="",
-        )
-        pending_count = sum(
-            str(item.status or "") in {"pending", "open", "awaiting_confirmation"}
-            for item in [*proposals, *questions]
-        )
-        attention_required = bool(effective and not understandings)
-        attention_reason = (
-            "近期有效反馈尚未形成可回读的理解记录" if attention_required else ""
-        )
-        if not stage_counts:
-            coverage = "none"
-        elif any(
-            stage_counts.get(stage, 0) == 0
-            for stage in ("subscription_observed", "playback_observed")
-        ):
-            coverage = "partial"
-        else:
-            coverage = "complete"
-        return LearningHealth(
-            profile_id=target,
-            short_term_signal_count=len(signals),
-            confirmed_memory_count=len(memory.active_items()),
-            pending_count=pending_count,
-            processed_count=len(understandings),
-            exposure_count=sum(item.exposure_count for item in consumptions),
-            effective_feedback_count=len(effective),
-            last_effective_feedback_at=last_effective,
-            attribution_stage_counts=stage_counts,
-            attribution_coverage=coverage,
-            attention_required=attention_required,
-            attention_reason=attention_reason,
-            legacy_baseline=not signals and not consumptions,
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return profile_store.calculate_learning_health(
+            self,
+            profile_id,
+            memory=memory,
+            questions=questions,
+            consumptions=consumptions,
+            attributions=attributions,
         )
 
     def save_learning_health(self, health: LearningHealth) -> LearningHealth:
-        """保存可公开投影的学习健康度摘要。"""
-        if not isinstance(health, LearningHealth):
-            raise TypeError("health must be LearningHealth")
-        self._plugin.save_data(
-            key=self._learning_key("learning_health", health.profile_id),
-            value=health.to_dict(),
-        )
-        return health
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return profile_store.save_learning_health(self, health)
 
     def save_board(self, board: RecommendationBoard) -> None:
-        """保存当前用户榜单。"""
-        board_key = self._profile_key("recommendation_board", board.profile_id)
-        history_key = self._board_history_key(board.profile_id)
-        with self._board_archive_lock, self._feedback_lock(board.profile_id):
-            self._atomic_raw_update(
-                updates={
-                    board_key: board.to_dict(),
-                    history_key: self._board_history_after_save(board),
-                },
-                recovery_key=board_key,
-                action="recommendation_board_write_failed",
-            )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return board_store.save_board(self, board)
 
     def load_board(self, profile_id: str) -> Optional[RecommendationBoard]:
-        """读取当前用户榜单；损坏或不存在时返回空。"""
-        return self._load_scoped_model(
-            self._profile_key("recommendation_board", profile_id),
-            RecommendationBoard,
-            profile_id,
-        )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return board_store.load_board(self, profile_id)
 
     def _board_history_after_save(
         self, board: RecommendationBoard
     ) -> List[Dict[str, Any]]:
-        """基于当前原始快照生成幂等的历史榜单列表。"""
-        key = self._board_history_key(board.profile_id)
-        raw_history = self._plugin.get_data(key=key)
-        if raw_history is None:
-            history: List[Any] = []
-        elif isinstance(raw_history, list):
-            history = list(raw_history)
-        else:
-            self._record_recovery(
-                key, "ignored_corrupt_data", "board history must be a list"
-            )
-            history = []
-        run_id = str(board.run_id or "").strip()
-        if run_id and board.recommendations:
-            has_snapshot = any(
-                isinstance(item, Mapping)
-                and str(item.get("profile_id") or "").strip() == board.profile_id
-                and str(item.get("run_id") or "").strip() == run_id
-                for item in history
-            )
-            if not has_snapshot:
-                # 深拷贝避免测试替身或宿主缓存继续持有可变 board 引用。
-                history.insert(0, copy.deepcopy(board.to_dict()))
-        return history[: self._history_limit]
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return board_store._board_history_after_save(self, board)
 
     def load_board_history(self, profile_id: str) -> List[RecommendationBoard]:
-        """容错读取当前用户的历史榜单快照。"""
-        target = str(profile_id or "").strip()
-        key = self._board_history_key(target)
-        value = self._plugin.get_data(key=key)
-        if value is None:
-            return []
-        if not isinstance(value, list):
-            self._record_recovery(
-                key, "ignored_corrupt_data", "board history must be a list"
-            )
-            return []
-        result: List[RecommendationBoard] = []
-        for item in value[: self._history_limit]:
-            try:
-                board = RecommendationBoard.from_dict(item)
-                if board.profile_id != target:
-                    raise ValueError("board history profile_id mismatch")
-            except (TypeError, ValueError, KeyError) as error:
-                self._record_recovery(key, "ignored_corrupt_item", str(error))
-                continue
-            result.append(board)
-        return result
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return board_store.load_board_history(self, profile_id)
 
     def save_archive(self, archive: ArchiveFeedback) -> None:
-        """保存当前用户忽略归档。"""
-        self._plugin.save_data(
-            key=self._profile_key("archive", archive.profile_id), value=archive.to_dict()
-        )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return memory_store.save_archive(self, archive)
 
     def load_archive(self, profile_id: str) -> ArchiveFeedback:
-        """读取当前用户归档；不存在或损坏时返回空归档。"""
-        archive = self._load_scoped_model(
-            self._profile_key("archive", profile_id), ArchiveFeedback, profile_id
-        )
-        return archive or ArchiveFeedback(profile_id=profile_id)
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return memory_store.load_archive(self, profile_id)
 
     def _load_feedback_index(
         self, profile_id: str, *, strict: bool = False
     ) -> FeedbackLedgerIndex:
-        """读取反馈索引；查询时容错，写入前则拒绝覆盖损坏数据。"""
-        key = self._feedback_index_key(profile_id)
-        value = self._plugin.get_data(key=key)
-        if value is None:
-            return FeedbackLedgerIndex.empty(profile_id)
-        try:
-            index = FeedbackLedgerIndex.from_dict(value)
-            if index.profile_id != str(profile_id):
-                raise ValueError("feedback ledger index profile_id mismatch")
-            return index
-        except (TypeError, ValueError, KeyError) as error:
-            self._record_recovery(key, "ignored_corrupt_data", str(error))
-            if strict:
-                raise ValueError("feedback ledger index is corrupt") from error
-            return FeedbackLedgerIndex.empty(profile_id)
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return feedback_store._load_feedback_index(self, profile_id, strict=strict)
 
     def _load_feedback_segment(
         self,
@@ -1004,23 +522,8 @@ class AgentRankRepository:
         *,
         strict: bool = False,
     ) -> Optional[FeedbackEventSegment]:
-        """读取一个反馈事件段并校验其 profile 与段号。"""
-        key = self._feedback_segment_key(profile_id, segment_id)
-        value = self._plugin.get_data(key=key)
-        if value is None:
-            return None
-        try:
-            segment = FeedbackEventSegment.from_dict(value)
-            if segment.profile_id != str(profile_id):
-                raise ValueError("feedback event segment profile_id mismatch")
-            if segment.segment_id != int(segment_id):
-                raise ValueError("feedback event segment id mismatch")
-            return segment
-        except (TypeError, ValueError, KeyError) as error:
-            self._record_recovery(key, "ignored_corrupt_data", str(error))
-            if strict:
-                raise ValueError("feedback event segment is corrupt") from error
-            return None
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return feedback_store._load_feedback_segment(self, profile_id, segment_id, strict=strict)
 
     def _find_feedback_event(
         self,
@@ -1029,150 +532,24 @@ class AgentRankRepository:
         *,
         strict: bool = False,
     ) -> Optional[FeedbackEvent]:
-        """按索引指针回读幂等键对应的原始事件。"""
-        pointer = index.idempotency.get(str(idempotency_key))
-        if pointer is None:
-            return None
-        segment = self._load_feedback_segment(
-            index.profile_id, pointer.segment_id, strict=strict
-        )
-        if segment is not None:
-            for event in segment.events:
-                if (
-                    event.sequence == pointer.sequence
-                    and event.idempotency_key == idempotency_key
-                ):
-                    return event
-        detail = f"missing idempotent event at sequence {pointer.sequence}"
-        self._record_recovery(
-            self._feedback_index_key(index.profile_id),
-            "ignored_broken_idempotency_pointer",
-            detail,
-        )
-        if strict:
-            raise ValueError(detail)
-        return None
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return feedback_store._find_feedback_event(self, index, idempotency_key, strict=strict)
 
     def _enforce_feedback_retention(
         self, profile_id: str, index: FeedbackLedgerIndex
     ) -> None:
-        """在事件提交后尽力执行保留上限，并显式标记维护失败。"""
-        event_count = sum(reference.event_count for reference in index.segments)
-        if event_count <= self._feedback_event_limit:
-            return
-        try:
-            self.prune_feedback_events(profile_id, self._feedback_event_limit)
-        except Exception:
-            self._mark_retention_failure(profile_id, "feedback_events")
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return feedback_store._enforce_feedback_retention(self, profile_id, index)
 
     def append_feedback_event(self, event: FeedbackEvent) -> FeedbackAppendResult:
-        """幂等追加反馈事件，并标记调用方是否应触发后续学习。"""
-        if not isinstance(event, FeedbackEvent):
-            raise TypeError("event must be FeedbackEvent")
-        if event.is_persisted:
-            raise ValueError("only draft feedback events can be appended")
-        profile_id = event.profile_id
-        with self._feedback_lock(profile_id):
-            index_key = self._feedback_index_key(profile_id)
-            old_index = self._plugin.get_data(key=index_key)
-            index = self._load_feedback_index(profile_id, strict=True)
-            existing = self._find_feedback_event(
-                index, event.idempotency_key, strict=True
-            )
-            if existing is not None:
-                self._enforce_feedback_retention(profile_id, index)
-                return FeedbackAppendResult(event=existing, created=False)
-
-            last_reference = index.segments[-1] if index.segments else None
-            creates_segment = not (
-                last_reference is not None
-                and last_reference.event_count < self._feedback_segment_size
-            )
-            if not creates_segment:
-                segment_id = last_reference.segment_id
-                segment = self._load_feedback_segment(
-                    profile_id, segment_id, strict=True
-                )
-                if segment is None:
-                    raise ValueError("feedback ledger references a missing segment")
-            else:
-                segment_id = last_reference.segment_id + 1 if last_reference else 1
-                segment = FeedbackEventSegment(
-                    profile_id=profile_id,
-                    segment_id=segment_id,
-                )
-
-            segment_key = self._feedback_segment_key(profile_id, segment_id)
-            old_segment = self._plugin.get_data(key=segment_key)
-            if creates_segment and old_segment is not None:
-                self._record_recovery(
-                    segment_key,
-                    "preserved_orphan_feedback_segment",
-                    "segment exists without an index reference",
-                )
-                raise ValueError("unindexed feedback event segment already exists")
-            persisted = event.assign_persistence(
-                event_id=uuid.uuid4().hex,
-                sequence=index.next_sequence,
-                created_at=datetime.now(timezone.utc).isoformat(),
-            )
-            updated_segment = segment.append(persisted)
-            updated_index = index.with_event(updated_segment, persisted)
-
-            try:
-                self._plugin.save_data(
-                    key=segment_key,
-                    value=updated_segment.to_dict(),
-                )
-                verified_segment = self._load_feedback_segment(
-                    profile_id, segment_id, strict=True
-                )
-                if (
-                    verified_segment is None
-                    or verified_segment.events[-1] != persisted
-                ):
-                    raise ValueError("feedback event segment readback mismatch")
-
-                self._plugin.save_data(key=index_key, value=updated_index.to_dict())
-                verified_index = self._load_feedback_index(profile_id, strict=True)
-                verified_event = self._find_feedback_event(
-                    verified_index, event.idempotency_key, strict=True
-                )
-                if verified_event != persisted:
-                    raise ValueError("feedback ledger index readback mismatch")
-            except Exception as error:
-                rollback_errors: List[str] = []
-                for key, value in (
-                    (index_key, old_index),
-                    (segment_key, old_segment),
-                ):
-                    try:
-                        self._restore_raw(key, value)
-                    except Exception as rollback_error:
-                        rollback_errors.append(f"{key}: {rollback_error}")
-                if rollback_errors:
-                    self._record_recovery(
-                        index_key,
-                        "feedback_ledger_rollback_failed",
-                        "; ".join(rollback_errors),
-                    )
-                    raise RuntimeError(
-                        "feedback ledger append and rollback both failed"
-                    ) from error
-                raise
-            self._enforce_feedback_retention(profile_id, updated_index)
-            return FeedbackAppendResult(event=persisted, created=True)
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return feedback_store.append_feedback_event(self, event)
 
     def load_feedback_event(
         self, profile_id: str, idempotency_key: str
     ) -> Optional[FeedbackEvent]:
-        """按幂等键读取原事件；损坏指针不会生成替代事件。"""
-        target_key = str(idempotency_key or "").strip()
-        if not target_key:
-            raise ValueError("idempotency_key is required")
-        with self._feedback_lock(profile_id):
-            index = self._load_feedback_index(profile_id)
-            return self._find_feedback_event(index, target_key)
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return feedback_store.load_feedback_event(self, profile_id, idempotency_key)
 
     def load_feedback_events(
         self,
@@ -1181,89 +558,26 @@ class AgentRankRepository:
         after_sequence: int = 0,
         limit: Optional[int] = None,
     ) -> List[FeedbackEvent]:
-        """按 sequence 顺序读取一个 profile 的反馈事件。"""
-        cursor = max(0, int(after_sequence))
-        requested_limit = None if limit is None else max(0, int(limit))
-        if requested_limit == 0:
-            return []
-        with self._feedback_lock(profile_id):
-            index = self._load_feedback_index(profile_id)
-            result: List[FeedbackEvent] = []
-            for reference in index.segments:
-                if reference.end_sequence <= cursor:
-                    continue
-                segment = self._load_feedback_segment(
-                    profile_id, reference.segment_id
-                )
-                if segment is None:
-                    continue
-                try:
-                    actual_reference = segment.to_reference()
-                    if actual_reference != reference:
-                        raise ValueError("feedback segment reference mismatch")
-                except ValueError as error:
-                    self._record_recovery(
-                        self._feedback_segment_key(profile_id, reference.segment_id),
-                        "ignored_corrupt_data",
-                        str(error),
-                    )
-                    continue
-                for stored_event in segment.events:
-                    if stored_event.sequence <= cursor:
-                        continue
-                    result.append(stored_event)
-                    if requested_limit is not None and len(result) >= requested_limit:
-                        return result
-            return result
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return feedback_store.load_feedback_events(self, profile_id, after_sequence=after_sequence, limit=limit)
 
     def load_feedback_polarities(self, profile_id: str, run_id: str) -> dict[str, str]:
-        """按账本序号增量投影赞踩；裁剪、重置或恢复后重建，有界缓存不写磁盘。"""
-        target_run = str(run_id or "").strip()
-        if not target_run:
-            return {}
-        with self._feedback_lock(profile_id):
-            index = self._load_feedback_index(profile_id)
-            return self._feedback_projection.project(
-                str(profile_id),
-                target_run,
-                index,
-                lambda cursor: self.load_feedback_events(profile_id, after_sequence=cursor),
-            )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return feedback_store.load_feedback_polarities(self, profile_id, run_id)
 
     def _load_preference_memory(
         self, profile_id: str, *, strict: bool = False
     ) -> PreferenceMemory:
-        """读取确认态偏好记忆；新键缺失时返回空 schema。"""
-        key = self._profile_key("preference_memory", profile_id)
-        value = self._plugin.get_data(key=key)
-        if value is None:
-            return PreferenceMemory.empty(profile_id)
-        try:
-            memory = PreferenceMemory.from_dict(value)
-            if memory.profile_id != str(profile_id):
-                raise ValueError("preference memory profile_id mismatch")
-            return memory
-        except (TypeError, ValueError, KeyError) as error:
-            self._record_recovery(key, "ignored_corrupt_data", str(error))
-            if strict:
-                raise ValueError("preference memory is corrupt") from error
-            return PreferenceMemory.empty(profile_id)
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return memory_store._load_preference_memory(self, profile_id, strict=strict)
 
     def load_preference_memory(self, profile_id: str) -> PreferenceMemory:
-        """读取当前 profile 的确认态偏好记忆。"""
-        with self._feedback_lock(profile_id):
-            return self._load_preference_memory(profile_id)
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return memory_store.load_preference_memory(self, profile_id)
 
     def load_policy_snapshot(self, profile_id: str) -> Optional[PolicySnapshot]:
-        """读取当前 profile 最近一次经过校验的版本化策略快照。"""
-        target = str(profile_id or "").strip()
-        self._scope(target, "profile_id")
-        with self._feedback_lock(target):
-            return self._load_scoped_model(
-                self._learning_key("policy_snapshot", target),
-                PolicySnapshot,
-                target,
-            )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return profile_store.load_policy_snapshot(self, profile_id)
 
     def save_policy_snapshot(
         self,
@@ -1271,42 +585,12 @@ class AgentRankRepository:
         *,
         expected_memory_revision: int,
     ) -> Optional[PolicySnapshot]:
-        """仅在确认记忆 revision 未变化时原子替换策略快照。"""
-        if not isinstance(snapshot, PolicySnapshot):
-            raise TypeError("snapshot must be PolicySnapshot")
-        target = snapshot.profile_id
-        with self._feedback_lock(target):
-            memory = self._load_preference_memory(target, strict=True)
-            if memory.memory_revision != int(expected_memory_revision):
-                return None
-            if snapshot.memory_revision != memory.memory_revision:
-                raise ValueError("policy snapshot memory_revision mismatch")
-            key = self._learning_key("policy_snapshot", target)
-            existing_raw = self._plugin.get_data(key=key)
-            if existing_raw is not None:
-                try:
-                    existing = PolicySnapshot.from_dict(existing_raw)
-                    if existing.profile_id != target:
-                        raise ValueError("policy snapshot profile_id mismatch")
-                except (TypeError, ValueError, KeyError) as error:
-                    self._record_recovery(
-                        key, "replaced_corrupt_policy_snapshot", str(error)
-                    )
-                    existing = None
-                if (
-                    existing is not None
-                    and existing.policy_version == snapshot.policy_version
-                ):
-                    return existing
-            self._atomic_raw_update(
-                updates={key: snapshot.to_dict()},
-                recovery_key=key,
-                action="policy_snapshot_write_failed",
-            )
-            stored = self._load_scoped_model(key, PolicySnapshot, target)
-            if stored != snapshot:
-                raise ValueError("policy snapshot readback mismatch")
-            return stored
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return profile_store.save_policy_snapshot(
+            self,
+            snapshot,
+            expected_memory_revision=expected_memory_revision,
+        )
 
     def project_preference_memory(
         self,
@@ -1316,28 +600,14 @@ class AgentRankRepository:
         expected_revision: int,
         source_event_sequence: int,
     ) -> MemoryProjectionResult:
-        """以 profile 锁和 CAS 投影确认记忆，拒绝乱序覆盖。"""
-        proposed = list(items or [])
-        with self._feedback_lock(profile_id):
-            key = self._profile_key("preference_memory", profile_id)
-            old_memory = self._plugin.get_data(key=key)
-            memory = self._load_preference_memory(profile_id, strict=True)
-            result = memory.project(
-                proposed,
-                expected_revision=expected_revision,
-                source_event_sequence=source_event_sequence,
-            )
-            if not result.applied:
-                return result
-            try:
-                self._plugin.save_data(key=key, value=result.memory.to_dict())
-                stored = self._load_preference_memory(profile_id, strict=True)
-                if stored != result.memory:
-                    raise ValueError("preference memory readback mismatch")
-            except Exception:
-                self._restore_raw(key, old_memory)
-                raise
-            return result
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return memory_store.project_preference_memory(
+            self,
+            profile_id,
+            items,
+            expected_revision=expected_revision,
+            source_event_sequence=source_event_sequence,
+        )
 
     def initialize_additive_storage(self, profile_id: str) -> List[str]:
         """原子创建缺失的新账本与记忆空 schema，不改写旧业务数据。"""
@@ -1512,338 +782,58 @@ class AgentRankRepository:
     def _load_candidate_index(
         self, profile_id: str, *, strict: bool = False
     ) -> Dict[str, Any]:
-        """读取候选快照索引；损坏索引不会被静默重建。"""
-        key = self._candidate_index_key(profile_id)
-        value = self._plugin.get_data(key=key)
-        if value is None:
-            return {"profile_id": str(profile_id), "snapshots": [], "schema_version": 1}
-        try:
-            if not isinstance(value, Mapping):
-                raise ValueError("candidate snapshot index must be a mapping")
-            if str(value.get("profile_id") or "") != str(profile_id):
-                raise ValueError("candidate snapshot index profile_id mismatch")
-            snapshots = value.get("snapshots") or []
-            if not isinstance(snapshots, list):
-                raise ValueError("candidate snapshot index snapshots must be a list")
-            normalized = []
-            seen = set()
-            for item in snapshots:
-                if not isinstance(item, Mapping):
-                    raise ValueError("candidate snapshot index entry is invalid")
-                run_id = str(item.get("run_id") or "").strip()
-                if not run_id or run_id in seen:
-                    raise ValueError("candidate snapshot index run_id is invalid")
-                seen.add(run_id)
-                normalized.append(
-                    {
-                        "run_id": run_id,
-                        "generated_at": str(item.get("generated_at") or ""),
-                    }
-                )
-            return {
-                "profile_id": str(profile_id),
-                "snapshots": normalized,
-                "schema_version": int(value.get("schema_version") or 1),
-            }
-        except (TypeError, ValueError, KeyError) as error:
-            self._record_recovery(key, "ignored_corrupt_data", str(error))
-            if strict:
-                raise ValueError("candidate snapshot index is corrupt") from error
-            return {"profile_id": str(profile_id), "snapshots": [], "schema_version": 1}
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return candidate_store._load_candidate_index(self, profile_id, strict=strict)
 
     def _candidate_index_entries(
         self, profile_id: str, *, reconcile: bool = False
     ) -> List[Dict[str, str]]:
-        """返回索引条目，并可用仍在运行历史中的 run_id 补齐旧快照。"""
-        with self._feedback_lock(profile_id):
-            index = self._load_candidate_index(profile_id, strict=True)
-            entries = list(index["snapshots"])
-            known = {item["run_id"] for item in entries}
-            history = self.load_run_history(profile_id)
-            board = self.load_board(profile_id)
-            run_ids = [run.run_id for run in reversed(history)]
-            if board is not None:
-                run_ids.extend(
-                    item
-                    for item in (board.previous_run_id, board.run_id)
-                    if item
-                )
-            changed = False
-            for run_id in run_ids:
-                run_id = str(run_id or "").strip()
-                if not run_id or run_id in known:
-                    continue
-                snapshot = self.load_candidate_snapshot_record(run_id, profile_id)
-                if snapshot is None:
-                    continue
-                entries.append(
-                    {"run_id": run_id, "generated_at": snapshot.generated_at}
-                )
-                known.add(run_id)
-                changed = True
-            if changed and reconcile:
-                updated = {
-                    "profile_id": str(profile_id),
-                    "snapshots": entries,
-                    "schema_version": 1,
-                }
-                self._atomic_raw_update(
-                    updates={self._candidate_index_key(profile_id): updated},
-                    recovery_key=self._candidate_index_key(profile_id),
-                    action="candidate_snapshot_index_reconcile_failed",
-                )
-            return entries
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return candidate_store._candidate_index_entries(self, profile_id, reconcile=reconcile)
 
     def candidate_snapshot_references(
         self, profile_id: str, *, reconcile: bool = False
     ) -> List[Dict[str, str]]:
-        """返回候选快照引用；仅生命周期裁剪会显式补写旧索引。"""
-        return self._candidate_index_entries(profile_id, reconcile=reconcile)
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return candidate_store.candidate_snapshot_references(self, profile_id, reconcile=reconcile)
 
     def save_candidate_snapshot(self, snapshot: CandidateSnapshot) -> None:
-        """首次保存候选快照并原子登记 profile 级索引。"""
-        if not isinstance(snapshot, CandidateSnapshot):
-            raise TypeError("snapshot must be CandidateSnapshot")
-        profile_id = snapshot.profile_id
-        key = self._candidate_key(snapshot.run_id, profile_id)
-        index_key = self._candidate_index_key(profile_id)
-        with self._feedback_lock(profile_id):
-            if self._plugin.get_data(key=key) is not None:
-                raise ValueError("candidate snapshot already exists")
-            payload = snapshot.to_dict()
-            CandidateSnapshot.from_dict(payload)
-            indexed_entries = self._candidate_index_entries(profile_id, reconcile=False)
-            if any(item["run_id"] == snapshot.run_id for item in indexed_entries):
-                raise ValueError("candidate snapshot index already contains run_id")
-            all_entries = [
-                *indexed_entries,
-                {"run_id": snapshot.run_id, "generated_at": snapshot.generated_at},
-            ]
-            retained_entries = all_entries[-self._candidate_snapshot_limit :]
-            retained_ids = {item["run_id"] for item in retained_entries}
-            delete_keys = [
-                self._candidate_key(item["run_id"], profile_id)
-                for item in all_entries[: -self._candidate_snapshot_limit]
-                if item["run_id"] not in retained_ids
-            ]
-            updated_index = {
-                "profile_id": profile_id,
-                "snapshots": retained_entries,
-                "schema_version": 1,
-            }
-            self._atomic_raw_update(
-                updates={key: payload, index_key: updated_index},
-                delete_keys=delete_keys,
-                recovery_key=key,
-                action="candidate_snapshot_write_failed",
-            )
-            verified = self.load_candidate_snapshot_record(snapshot.run_id, profile_id)
-            if verified is None or verified.content_hash != snapshot.content_hash:
-                raise ValueError("candidate snapshot readback mismatch")
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return candidate_store.save_candidate_snapshot(self, snapshot)
 
     def load_candidate_snapshot_record(
         self, run_id: str, profile_id: str
     ) -> Optional[CandidateSnapshot]:
-        """读取并校验完整候选快照记录；损坏时返回空。"""
-        key = self._candidate_key(run_id, profile_id)
-        value = self._plugin.get_data(key=key)
-        if value is None:
-            return None
-        try:
-            snapshot = CandidateSnapshot.from_dict(value)
-            if snapshot.run_id != str(run_id):
-                raise ValueError("candidate snapshot run_id mismatch")
-            if snapshot.profile_id != str(profile_id):
-                raise ValueError("candidate snapshot profile_id mismatch")
-            return snapshot
-        except (TypeError, ValueError, KeyError) as error:
-            self._record_recovery(key, "ignored_corrupt_data", str(error))
-            return None
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return candidate_store.load_candidate_snapshot_record(self, run_id, profile_id)
 
     def load_candidate_snapshot(self, run_id: str, profile_id: str) -> List[Candidate]:
-        """读取本轮候选快照；损坏时返回空列表并记录证据。"""
-        snapshot = self.load_candidate_snapshot_record(run_id, profile_id)
-        return list(snapshot.candidates) if snapshot is not None else []
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return candidate_store.load_candidate_snapshot(self, run_id, profile_id)
 
     def prune_candidate_snapshots(self, profile_id: str, limit: int) -> int:
-        """保留最新的有限候选快照，并原子删除过期快照。"""
-        keep_limit = max(1, min(int(limit), 500))
-        with self._feedback_lock(profile_id):
-            entries = self._candidate_index_entries(profile_id, reconcile=True)
-            if len(entries) <= keep_limit:
-                return 0
-            retained = entries[-keep_limit:]
-            removed = entries[:-keep_limit]
-            retained_ids = {item["run_id"] for item in retained}
-            delete_keys = [
-                self._candidate_key(item["run_id"], profile_id)
-                for item in removed
-                if item["run_id"] not in retained_ids
-            ]
-            updated_index = {
-                "profile_id": str(profile_id),
-                "snapshots": retained,
-                "schema_version": 1,
-            }
-            self._atomic_raw_update(
-                updates={self._candidate_index_key(profile_id): updated_index},
-                delete_keys=delete_keys,
-                recovery_key=self._candidate_index_key(profile_id),
-                action="candidate_snapshot_prune_failed",
-            )
-            return len(delete_keys)
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return candidate_store.prune_candidate_snapshots(self, profile_id, limit)
 
     def prune_feedback_events(self, profile_id: str, limit: int) -> int:
-        """裁剪反馈事件旧段，保留单调序号与可重放尾部。"""
-        keep_limit = max(1, min(int(limit), 100000))
-        with self._feedback_lock(profile_id):
-            index = self._load_feedback_index(profile_id, strict=True)
-            events: List[FeedbackEvent] = []
-            old_segment_keys: List[str] = []
-            for reference in index.segments:
-                old_segment_keys.append(
-                    self._feedback_segment_key(profile_id, reference.segment_id)
-                )
-                segment = self._load_feedback_segment(
-                    profile_id, reference.segment_id, strict=True
-                )
-                if segment is None:
-                    raise ValueError("feedback ledger references a missing segment")
-                events.extend(segment.events)
-            if len(events) <= keep_limit:
-                return 0
-            retention_start = max(0, len(events) - keep_limit)
-            pending_sequences = [
-                job.event_sequence
-                for job in self._load_feedback_queue_locked(
-                    profile_id, strict=True
-                )
-                if not job.terminal
-            ]
-            if pending_sequences:
-                earliest_pending = min(pending_sequences)
-                pending_index = next(
-                    (
-                        index
-                        for index, event in enumerate(events)
-                        if event.sequence >= earliest_pending
-                    ),
-                    0,
-                )
-                retention_start = min(retention_start, pending_index)
-            retained_events = events[retention_start:]
-            segments: List[FeedbackEventSegment] = []
-            for offset in range(0, len(retained_events), self._feedback_segment_size):
-                segment_id = len(segments) + 1
-                segments.append(
-                    FeedbackEventSegment(
-                        profile_id=profile_id,
-                        segment_id=segment_id,
-                        events=tuple(
-                            retained_events[offset : offset + self._feedback_segment_size]
-                        ),
-                    )
-                )
-            references = tuple(segment.to_reference() for segment in segments)
-            idempotency = {
-                event.idempotency_key: FeedbackEventPointer(
-                    segment_id=segment.segment_id,
-                    sequence=event.sequence,
-                )
-                for segment in segments
-                for event in segment.events
-            }
-            updated_index = FeedbackLedgerIndex(
-                profile_id=profile_id,
-                next_sequence=index.next_sequence,
-                retained_from_sequence=retained_events[0].sequence,
-                segments=references,
-                idempotency=idempotency,
-            ).to_dict()
-            updates = {
-                self._feedback_segment_key(profile_id, segment.segment_id): segment.to_dict()
-                for segment in segments
-            }
-            updates[self._feedback_index_key(profile_id)] = updated_index
-            delete_keys = [
-                key
-                for key in old_segment_keys
-                if key not in updates
-            ]
-            self._atomic_raw_update(
-                updates=updates,
-                delete_keys=delete_keys,
-                recovery_key=self._feedback_index_key(profile_id),
-                action="feedback_event_prune_failed",
-            )
-            return len(events) - len(retained_events)
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return feedback_store.prune_feedback_events(self, profile_id, limit)
 
     def _load_feedback_queue_locked(
         self, profile_id: str, *, strict: bool = False
     ) -> List[FeedbackQueueJob]:
-        """在 profile 反馈锁内恢复队列，并拒绝静默丢失未完成任务。"""
-        key = self._learning_key("feedback_queue", profile_id)
-        value = self._plugin.get_data(key=key)
-        if value is None:
-            return []
-        if not isinstance(value, list):
-            self._record_recovery(
-                key, "ignored_corrupt_data", "feedback queue must be a list"
-            )
-            if strict:
-                raise ValueError("feedback queue data is corrupt")
-            return []
-        result: List[FeedbackQueueJob] = []
-        seen_job_ids = set()
-        seen_sequences = set()
-        for raw in value:
-            try:
-                job = FeedbackQueueJob.from_dict(raw)
-            except (TypeError, ValueError, KeyError) as error:
-                self._record_recovery(key, "ignored_corrupt_item", str(error))
-                if strict:
-                    raise ValueError("feedback queue contains a corrupt job") from error
-                continue
-            if (
-                job.profile_id != profile_id
-                or job.job_id in seen_job_ids
-                or job.event_sequence in seen_sequences
-            ):
-                self._record_recovery(
-                    key,
-                    "ignored_cross_profile_or_duplicate_item",
-                    job.job_id,
-                )
-                if strict:
-                    raise ValueError("feedback queue scope or identity is invalid")
-                continue
-            seen_job_ids.add(job.job_id)
-            seen_sequences.add(job.event_sequence)
-            result.append(job)
-        return sorted(result, key=lambda item: (item.event_sequence, item.job_id))
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return feedback_store._load_feedback_queue_locked(self, profile_id, strict=strict)
 
     def load_feedback_queue(self, profile_id: str) -> List[FeedbackQueueJob]:
-        """按 profile 返回经过校验的持久反馈任务。"""
-        target = str(profile_id or "").strip()
-        self._scope(target, "profile_id")
-        with self._feedback_lock(target):
-            return self._load_feedback_queue_locked(target)
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return feedback_store.load_feedback_queue(self, profile_id)
 
     def _save_feedback_queue_locked(
         self, profile_id: str, jobs: Iterable[FeedbackQueueJob]
     ) -> None:
-        """在反馈锁内原子保存同一 profile 的完整队列。"""
-        target = str(profile_id or "").strip()
-        self._scope(target, "profile_id")
-        values = list(jobs or ())
-        if any(job.profile_id != target for job in values):
-            raise ValueError("feedback queue contains a cross-profile job")
-        key = self._learning_key("feedback_queue", target)
-        self._atomic_raw_update(
-            updates={key: [job.to_dict() for job in values]},
-            recovery_key=key,
-            action="feedback_queue_save_failed",
-        )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return feedback_store._save_feedback_queue_locked(self, profile_id, jobs)
 
     def enqueue_feedback_job(
         self,
@@ -1852,55 +842,14 @@ class AgentRankRepository:
         limit: int = 200,
         debounce_until: datetime = None,
     ) -> FeedbackQueueJob:
-        """幂等追加任务，并可把同 profile 未认领任务推迟到统一截止时间。"""
-        if not isinstance(job, FeedbackQueueJob):
-            raise TypeError("job must be FeedbackQueueJob")
-        keep_limit = max(1, min(int(limit), 100000))
-        with self._feedback_lock(job.profile_id):
-            jobs = self._load_feedback_queue_locked(job.profile_id, strict=True)
-            if debounce_until is not None:
-                jobs = [
-                    item.defer(debounce_until)
-                    if not item.terminal and item.status != "running"
-                    else item
-                    for item in jobs
-                ]
-            existing = next(
-                (item for item in jobs if item.job_id == job.job_id), None
-            )
-            if existing is not None:
-                self._save_feedback_queue_locked(job.profile_id, jobs)
-                return existing
-            while len(jobs) >= keep_limit:
-                terminal_index = next(
-                    (index for index, item in enumerate(jobs) if item.terminal), None
-                )
-                if terminal_index is None:
-                    raise ValueError("feedback queue is full of unfinished jobs")
-                jobs.pop(terminal_index)
-            jobs.append(job)
-            jobs.sort(key=lambda item: (item.event_sequence, item.job_id))
-            self._save_feedback_queue_locked(job.profile_id, jobs)
-            return job
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return feedback_store.enqueue_feedback_job(self, job, limit=limit, debounce_until=debounce_until)
 
     def claim_next_feedback_job(
         self, profile_id: str, *, lease_id: str, now: datetime = None
     ) -> Optional[FeedbackQueueJob]:
-        """按事件序号认领一个就绪任务，并持久化唯一租约。"""
-        target = str(profile_id or "").strip()
-        self._scope(target, "profile_id")
-        with self._feedback_lock(target):
-            jobs = self._load_feedback_queue_locked(target, strict=True)
-            for index, job in enumerate(jobs):
-                if job.terminal:
-                    continue
-                if not job.ready(now):
-                    return None
-                claimed = job.claim(lease_id, now)
-                jobs[index] = claimed
-                self._save_feedback_queue_locked(target, jobs)
-                return claimed
-            return None
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return feedback_store.claim_next_feedback_job(self, profile_id, lease_id=lease_id, now=now)
 
     def replace_feedback_job(
         self,
@@ -1908,62 +857,18 @@ class AgentRankRepository:
         *,
         expected_lease_id: str = "",
     ) -> bool:
-        """仅在租约仍匹配时替换任务，拒绝迟到旧进程覆盖恢复结果。"""
-        if not isinstance(job, FeedbackQueueJob):
-            raise TypeError("job must be FeedbackQueueJob")
-        expected = str(expected_lease_id or "").strip()
-        with self._feedback_lock(job.profile_id):
-            jobs = self._load_feedback_queue_locked(job.profile_id, strict=True)
-            for index, current in enumerate(jobs):
-                if current.job_id != job.job_id:
-                    continue
-                if expected and (
-                    current.status != "running" or current.lease_id != expected
-                ):
-                    return False
-                jobs[index] = job
-                self._save_feedback_queue_locked(job.profile_id, jobs)
-                return True
-            return False
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return feedback_store.replace_feedback_job(self, job, expected_lease_id=expected_lease_id)
 
     def recover_feedback_queue(
         self, profile_id: str, *, now: datetime = None
     ) -> int:
-        """重启时把遗留 running 任务恢复为 queued，并清除旧租约。"""
-        target = str(profile_id or "").strip()
-        self._scope(target, "profile_id")
-        with self._feedback_lock(target):
-            jobs = self._load_feedback_queue_locked(target, strict=True)
-            recovered = [job.recover(now) for job in jobs]
-            count = sum(before != after for before, after in zip(jobs, recovered))
-            if count:
-                self._save_feedback_queue_locked(target, recovered)
-            return count
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return feedback_store.recover_feedback_queue(self, profile_id, now=now)
 
     def prune_feedback_queue(self, profile_id: str, limit: int) -> int:
-        """裁剪最旧终态任务，未完成任务即使超上限也全部保留。"""
-        target = str(profile_id or "").strip()
-        self._scope(target, "profile_id")
-        keep_limit = max(1, min(int(limit), 100000))
-        with self._feedback_lock(target):
-            jobs = self._load_feedback_queue_locked(target, strict=True)
-            if len(jobs) <= keep_limit:
-                return 0
-            active = [job for job in jobs if not job.terminal]
-            terminal_slots = max(0, keep_limit - len(active))
-            terminal = [job for job in jobs if job.terminal]
-            selected_terminal_ids = {
-                job.job_id for job in terminal[-terminal_slots:]
-            } if terminal_slots else set()
-            retained = [
-                job
-                for job in jobs
-                if not job.terminal or job.job_id in selected_terminal_ids
-            ]
-            removed = len(jobs) - len(retained)
-            if removed:
-                self._save_feedback_queue_locked(target, retained)
-            return removed
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return feedback_store.prune_feedback_queue(self, profile_id, limit)
 
     def prune_learning_list(self, profile_id: str, prefix: str, limit: int) -> int:
         """裁剪未来队列、对话、分析或归因单键列表。"""
@@ -2013,84 +918,15 @@ class AgentRankRepository:
         mandatory_analysis_ids: Iterable[str] = (),
         mandatory_event_ids: Iterable[str] = (),
     ) -> List[Any]:
-        """裁剪混合分析列表，同时保留当前榜单与未处理评论引用。"""
-        values = list(items or ())
-        limit = max(1, min(int(keep_limit), 100000))
-        by_analysis_id: Dict[str, Tuple[int, Mapping[str, Any]]] = {}
-        for index, item in enumerate(values):
-            if not isinstance(item, Mapping) or str(
-                item.get("record_type") or ""
-            ) != "recommendation_analysis":
-                continue
-            analysis_id = str(item.get("analysis_id") or "").strip()
-            if analysis_id:
-                by_analysis_id[analysis_id] = (index, item)
-
-        pinned_ids = {
-            str(value or "").strip()
-            for value in mandatory_analysis_ids or ()
-            if str(value or "").strip()
-        }
-        board = self.load_board(profile_id)
-        if board is not None:
-            pinned_ids.update(
-                item.analysis_id
-                for item in board.recommendations
-                if item.analysis_id
-            )
-        try:
-            pending_jobs = [
-                job
-                for job in self._load_feedback_queue_locked(
-                    profile_id, strict=True
-                )
-                if not job.terminal
-            ]
-        except Exception:
-            return values
-        for job in pending_jobs:
-            events = self.load_feedback_events(
-                profile_id,
-                after_sequence=job.event_sequence - 1,
-                limit=1,
-            )
-            if not events:
-                return values
-            event = events[0]
-            if event.event_id != job.event_id:
-                return values
-            if event.kind == "analysis_comment" and event.analysis_id:
-                pinned_ids.add(event.analysis_id)
-        mandatory_indexes = set()
-        for analysis_id in pinned_ids:
-            located = by_analysis_id.get(analysis_id)
-            if located is not None:
-                mandatory_indexes.add(located[0])
-
-        event_ids = {
-            str(value or "").strip()
-            for value in mandatory_event_ids or ()
-            if str(value or "").strip()
-        }
-        if event_ids:
-            mandatory_indexes.update(
-                index
-                for index, item in enumerate(values)
-                if isinstance(item, Mapping)
-                and str(item.get("record_type") or "")
-                == "feedback_understanding"
-                and str(item.get("event_id") or "") in event_ids
-            )
-        budget = max(0, limit - len(mandatory_indexes))
-        optional_indexes = [
-            index for index in range(len(values)) if index not in mandatory_indexes
-        ]
-        retained_indexes = mandatory_indexes | set(
-            optional_indexes[-budget:] if budget else []
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return analysis_store._retain_agent_analysis_items(
+            self,
+            profile_id,
+            items,
+            keep_limit,
+            mandatory_analysis_ids=mandatory_analysis_ids,
+            mandatory_event_ids=mandatory_event_ids,
         )
-        return [
-            item for index, item in enumerate(values) if index in retained_indexes
-        ]
 
     @staticmethod
     def _retain_pending_records(
@@ -2159,73 +995,14 @@ class AgentRankRepository:
     def load_feedback_understandings(
         self, profile_id: str
     ) -> List[FeedbackUnderstandingRecord]:
-        """读取有界反馈理解记录，并忽略同键中的其他分析类型。"""
-        target = str(profile_id or "").strip()
-        self._scope(target, "profile_id")
-        key = self._learning_key("agent_analysis", target)
-        with self._feedback_lock(target):
-            value = self._plugin.get_data(key=key)
-            if value is None:
-                return []
-            if not isinstance(value, list):
-                self._record_recovery(
-                    key, "ignored_corrupt_data", "agent analysis must be a list"
-                )
-                return []
-            result: List[FeedbackUnderstandingRecord] = []
-            for item in value:
-                if not isinstance(item, Mapping) or str(
-                    item.get("record_type") or ""
-                ) != "feedback_understanding":
-                    continue
-                try:
-                    record = FeedbackUnderstandingRecord.from_dict(item)
-                    if record.profile_id != target:
-                        raise ValueError("feedback understanding profile mismatch")
-                except (TypeError, ValueError, KeyError) as error:
-                    self._record_recovery(
-                        key, "ignored_corrupt_item", str(error)
-                    )
-                    continue
-                result.append(record)
-            return sorted(
-                result, key=lambda item: (item.event_sequence, item.record_id)
-            )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return analysis_store.load_feedback_understandings(self, profile_id)
 
     def load_recommendation_analyses(
         self, profile_id: str, run_id: str = ""
     ) -> List[RecommendationAnalysis]:
-        """读取结构化推荐分析，并与反馈理解记录安全共用存储键。"""
-        target = str(profile_id or "").strip()
-        target_run = str(run_id or "").strip()
-        self._scope(target, "profile_id")
-        key = self._learning_key("agent_analysis", target)
-        with self._feedback_lock(target):
-            value = self._plugin.get_data(key=key)
-            if value is None:
-                return []
-            if not isinstance(value, list):
-                self._record_recovery(
-                    key, "ignored_corrupt_data", "agent analysis must be a list"
-                )
-                return []
-            result: List[RecommendationAnalysis] = []
-            for item in value:
-                if not isinstance(item, Mapping) or str(
-                    item.get("record_type") or ""
-                ) != "recommendation_analysis":
-                    continue
-                try:
-                    record = RecommendationAnalysis.from_dict(item)
-                    if record.profile_id != target:
-                        raise ValueError("recommendation analysis profile mismatch")
-                    if target_run and record.run_id != target_run:
-                        continue
-                except (TypeError, ValueError, KeyError) as error:
-                    self._record_recovery(key, "ignored_corrupt_item", str(error))
-                    continue
-                result.append(record)
-            return result
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return analysis_store.load_recommendation_analyses(self, profile_id, run_id)
 
     def save_board_with_recommendation_analyses(
         self,
@@ -2313,204 +1090,27 @@ class AgentRankRepository:
         created_at: str,
         limit: int = 500,
     ) -> RecommendationAnalysis:
-        """原子追加分析修订并在仍可见时切换榜单分析指针。"""
-        target = str(profile_id or "").strip()
-        candidate = str(candidate_id or "").strip()
-        target_run = str(run_id or "").strip()
-        source_id = str(source_analysis_id or "").strip()
-        revision_id = str(revision_analysis_id or "").strip()
-        event_id = str(revision_event_id or "").strip()
-        reason = " ".join(str(revised_reason or "").split()).strip()
-        note = " ".join(str(correction_note or "").split()).strip()
-        fingerprint = str(prompt_fingerprint or "").strip()
-        timestamp = str(created_at or "").strip()
-        if not all(
-            (
-                target,
-                candidate,
-                target_run,
-                source_id,
-                revision_id,
-                event_id,
-                reason,
-                note,
-                fingerprint,
-                timestamp,
-            )
-        ):
-            raise ValueError("recommendation analysis revision is incomplete")
-        if source_id == revision_id or len(reason) > 30 or len(note) > 240:
-            raise ValueError("recommendation analysis revision is invalid")
-        board_key = self._profile_key("recommendation_board", target)
-        analysis_key = self._learning_key("agent_analysis", target)
-        keep_limit = max(1, min(int(limit), 100000))
-
-        with self.feedback_action_guard(target):
-            board = self.load_board(target)
-            raw = self._plugin.get_data(key=analysis_key)
-            if raw is None:
-                items: List[Any] = []
-            elif isinstance(raw, list):
-                items = list(raw)
-            else:
-                self._record_recovery(
-                    analysis_key,
-                    "ignored_corrupt_data",
-                    "agent analysis must be a list",
-                )
-                raise ValueError("agent analysis data is corrupt")
-
-            analyses: List[RecommendationAnalysis] = []
-            by_id: Dict[str, RecommendationAnalysis] = {}
-            for item in items:
-                if not isinstance(item, Mapping) or str(
-                    item.get("record_type") or ""
-                ) != "recommendation_analysis":
-                    continue
-                try:
-                    analysis = RecommendationAnalysis.from_dict(item)
-                except (TypeError, ValueError, KeyError) as error:
-                    self._record_recovery(
-                        analysis_key, "ignored_corrupt_item", str(error)
-                    )
-                    continue
-                if analysis.profile_id != target:
-                    raise ValueError("recommendation analysis profile mismatch")
-                analyses.append(analysis)
-                by_id[analysis.analysis_id] = analysis
-
-            existing = by_id.get(revision_id)
-            if existing is not None:
-                if (
-                    existing.candidate_id != candidate
-                    or existing.run_id != target_run
-                    or existing.reason != reason
-                    or existing.prompt_fingerprint != fingerprint
-                    or note not in existing.uncertainties
-                ):
-                    raise ValueError("analysis revision identity conflict")
-                return existing
-
-            source = by_id.get(source_id)
-            if (
-                source is None
-                or source.candidate_id != candidate
-                or source.run_id != target_run
-            ):
-                raise ValueError("analysis revision source is unavailable")
-
-            def descends_from(analysis_id: str, ancestor_id: str) -> bool:
-                """判断分析版本是否位于指定祖先的 supersedes 链上。"""
-                current_id = str(analysis_id or "")
-                seen = set()
-                while current_id and current_id not in seen:
-                    if current_id == ancestor_id:
-                        return True
-                    seen.add(current_id)
-                    current = by_id.get(current_id)
-                    current_id = current.supersedes if current is not None else ""
-                return False
-
-            board_item = None
-            if board is not None and board.run_id == target_run:
-                board_item = next(
-                    (
-                        item
-                        for item in board.recommendations
-                        if item.candidate_id == candidate
-                        and descends_from(item.analysis_id, source_id)
-                    ),
-                    None,
-                )
-            current = by_id.get(board_item.analysis_id) if board_item is not None else None
-            if current is None:
-                current = next(
-                    (
-                        item
-                        for item in reversed(analyses)
-                        if item.candidate_id == candidate
-                        and item.run_id == target_run
-                        and item.status == "active"
-                        and descends_from(item.analysis_id, source_id)
-                    ),
-                    None,
-                )
-            current = current or source
-            if not descends_from(current.analysis_id, source_id):
-                raise ValueError("analysis revision source is outside current lineage")
-
-            uncertainties = list(current.uncertainties)
-            if note not in uncertainties:
-                uncertainties.append(note)
-            replacement = replace(
-                current,
-                analysis_id=revision_id,
-                reason=reason,
-                uncertainties=uncertainties,
-                prompt_fingerprint=fingerprint,
-                supersedes=current.analysis_id,
-                status="active",
-                created_at=timestamp,
-            )
-            superseded = replace(current, status="superseded")
-            transformed: List[Any] = []
-            for item in items:
-                if (
-                    isinstance(item, Mapping)
-                    and str(item.get("record_type") or "")
-                    == "recommendation_analysis"
-                    and str(item.get("analysis_id") or "") == current.analysis_id
-                ):
-                    transformed.append(superseded.to_dict())
-                else:
-                    transformed.append(item)
-            transformed.append(replacement.to_dict())
-
-            board_changed = (
-                board_item is not None
-                and board_item.analysis_id == current.analysis_id
-            )
-            if board_changed:
-                board_item.analysis_id = replacement.analysis_id
-                board_item.reason = replacement.reason
-                board.revision += 1
-
-            retained = self._retain_agent_analysis_items(
-                target,
-                transformed,
-                keep_limit,
-                mandatory_analysis_ids=(
-                    source_id,
-                    current.analysis_id,
-                    replacement.analysis_id,
-                ),
-                mandatory_event_ids=(event_id,),
-            )
-            updates = {analysis_key: retained}
-            if board_changed:
-                updates[board_key] = board.to_dict()
-            self._atomic_raw_update(
-                updates=updates,
-                recovery_key=analysis_key,
-                action="recommendation_analysis_revision_failed",
-            )
-            return replacement
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return analysis_store.revise_recommendation_analysis(
+            self,
+            profile_id=profile_id,
+            candidate_id=candidate_id,
+            run_id=run_id,
+            source_analysis_id=source_analysis_id,
+            revision_analysis_id=revision_analysis_id,
+            revision_event_id=revision_event_id,
+            revised_reason=revised_reason,
+            correction_note=correction_note,
+            prompt_fingerprint=prompt_fingerprint,
+            created_at=created_at,
+            limit=limit,
+        )
 
     def load_feedback_understanding(
         self, profile_id: str, event_id: str
     ) -> Optional[FeedbackUnderstandingRecord]:
-        """按事件身份读取已有反馈理解，供重复消费幂等复用。"""
-        target_event = str(event_id or "").strip()
-        if not target_event:
-            raise ValueError("event_id is required")
-        return next(
-            (
-                item
-                for item in self.load_feedback_understandings(profile_id)
-                if item.event_id == target_event
-            ),
-            None,
-        )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return analysis_store.load_feedback_understanding(self, profile_id, event_id)
 
     def append_feedback_understanding(
         self,
@@ -2519,190 +1119,41 @@ class AgentRankRepository:
         limit: int = 500,
         mandatory_analysis_ids: Iterable[str] = (),
     ) -> FeedbackUnderstandingRecord:
-        """按 event_id 幂等追加结构化理解并执行有界保留。"""
-        if not isinstance(record, FeedbackUnderstandingRecord):
-            raise TypeError("record must be FeedbackUnderstandingRecord")
-        keep_limit = max(1, min(int(limit), 100000))
-        key = self._learning_key("agent_analysis", record.profile_id)
-        with self._feedback_lock(record.profile_id):
-            value = self._plugin.get_data(key=key)
-            if value is None:
-                items: List[Any] = []
-            elif isinstance(value, list):
-                items = list(value)
-            else:
-                self._record_recovery(
-                    key, "ignored_corrupt_data", "agent analysis must be a list"
-                )
-                raise ValueError("agent analysis data is corrupt")
-            for item in items:
-                if not isinstance(item, Mapping):
-                    continue
-                if str(item.get("record_type") or "") != "feedback_understanding":
-                    continue
-                if str(item.get("event_id") or "") != record.event_id:
-                    continue
-                existing = FeedbackUnderstandingRecord.from_dict(item)
-                if existing.profile_id != record.profile_id:
-                    raise ValueError("feedback understanding profile mismatch")
-                return existing
-            items.append(record.to_dict())
-            retained = self._retain_agent_analysis_items(
-                record.profile_id,
-                items,
-                keep_limit,
-                mandatory_analysis_ids=mandatory_analysis_ids,
-                mandatory_event_ids=(record.event_id,),
-            )
-            self._atomic_raw_update(
-                updates={key: retained},
-                recovery_key=key,
-                action="feedback_understanding_write_failed",
-            )
-            return record
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return analysis_store.append_feedback_understanding(
+            self,
+            record,
+            limit=limit,
+            mandatory_analysis_ids=mandatory_analysis_ids,
+        )
 
     def load_memory_proposals(self, profile_id: str) -> List[MemoryProposal]:
-        """读取按 profile 隔离的有界待确认记忆提案。"""
-        target = str(profile_id or "").strip()
-        self._scope(target, "profile_id")
-        key = self._learning_key("memory_proposals", target)
-        with self._feedback_lock(target):
-            value = self._plugin.get_data(key=key)
-            if value is None:
-                return []
-            if not isinstance(value, list):
-                self._record_recovery(
-                    key, "ignored_corrupt_data", "memory proposals must be a list"
-                )
-                return []
-            result: List[MemoryProposal] = []
-            for item in value:
-                if not isinstance(item, Mapping) or str(
-                    item.get("record_type") or ""
-                ) != "memory_proposal":
-                    continue
-                try:
-                    proposal = MemoryProposal.from_dict(item)
-                    if proposal.profile_id != target:
-                        raise ValueError("memory proposal profile mismatch")
-                except (TypeError, ValueError, KeyError) as error:
-                    self._record_recovery(
-                        key, "ignored_corrupt_item", str(error)
-                    )
-                    continue
-                result.append(proposal)
-            return sorted(
-                result, key=lambda item: (item.event_sequence, item.proposal_id)
-            )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return memory_store.load_memory_proposals(self, profile_id)
 
     def load_memory_proposal(
         self, profile_id: str, event_id: str
     ) -> Optional[MemoryProposal]:
-        """按来源事件读取已有记忆提案。"""
-        target_event = str(event_id or "").strip()
-        if not target_event:
-            raise ValueError("event_id is required")
-        return next(
-            (
-                item
-                for item in self.load_memory_proposals(profile_id)
-                if item.event_id == target_event
-            ),
-            None,
-        )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return memory_store.load_memory_proposal(self, profile_id, event_id)
 
     def get_memory_proposal(
         self, profile_id: str, proposal_id: str
     ) -> Optional[MemoryProposal]:
-        """按提案身份读取指定 profile 的记忆提案。"""
-        target_id = str(proposal_id or "").strip()
-        if not target_id:
-            raise ValueError("proposal_id is required")
-        return next(
-            (
-                item
-                for item in self.load_memory_proposals(profile_id)
-                if item.proposal_id == target_id
-            ),
-            None,
-        )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return memory_store.get_memory_proposal(self, profile_id, proposal_id)
 
     def append_memory_proposal(
         self, proposal: MemoryProposal, *, limit: int = 500
     ) -> MemoryProposal:
-        """按 event_id 幂等追加待确认记忆提案并执行有界保留。"""
-        if not isinstance(proposal, MemoryProposal):
-            raise TypeError("proposal must be MemoryProposal")
-        keep_limit = max(1, min(int(limit), 100000))
-        key = self._learning_key("memory_proposals", proposal.profile_id)
-        with self._feedback_lock(proposal.profile_id):
-            value = self._plugin.get_data(key=key)
-            if value is None:
-                items: List[Any] = []
-            elif isinstance(value, list):
-                items = list(value)
-            else:
-                self._record_recovery(
-                    key, "ignored_corrupt_data", "memory proposals must be a list"
-                )
-                raise ValueError("memory proposal data is corrupt")
-            for item in items:
-                if not isinstance(item, Mapping) or str(
-                    item.get("record_type") or ""
-                ) != "memory_proposal":
-                    continue
-                if str(item.get("event_id") or "") != proposal.event_id:
-                    continue
-                existing = MemoryProposal.from_dict(item)
-                if existing.profile_id != proposal.profile_id:
-                    raise ValueError("memory proposal profile mismatch")
-                return existing
-            items.append(proposal.to_dict())
-            retained = self._retain_pending_records(
-                items, keep_limit, {"pending_confirmation"}
-            )
-            self._atomic_raw_update(
-                updates={key: retained},
-                recovery_key=key,
-                action="memory_proposal_write_failed",
-            )
-            return proposal
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return memory_store.append_memory_proposal(self, proposal, limit=limit)
 
     def replace_memory_proposal(
         self, proposal: MemoryProposal, *, expected_status: str
     ) -> bool:
-        """仅在当前状态匹配时原位替换记忆提案。"""
-        if not isinstance(proposal, MemoryProposal):
-            raise TypeError("proposal must be MemoryProposal")
-        expected = str(expected_status or "").strip()
-        if not expected:
-            raise ValueError("expected_status is required")
-        key = self._learning_key("memory_proposals", proposal.profile_id)
-        with self._feedback_lock(proposal.profile_id):
-            value = self._plugin.get_data(key=key)
-            if not isinstance(value, list):
-                return False
-            updated = list(value)
-            for index, item in enumerate(updated):
-                if not isinstance(item, Mapping) or str(
-                    item.get("record_type") or ""
-                ) != "memory_proposal":
-                    continue
-                if str(item.get("proposal_id") or "") != proposal.proposal_id:
-                    continue
-                current = MemoryProposal.from_dict(item)
-                if current.profile_id != proposal.profile_id:
-                    raise ValueError("memory proposal profile mismatch")
-                if current.status != expected:
-                    return False
-                updated[index] = proposal.to_dict()
-                self._atomic_raw_update(
-                    updates={key: updated},
-                    recovery_key=key,
-                    action="memory_proposal_replace_failed",
-                )
-                return True
-            return False
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return memory_store.replace_memory_proposal(self, proposal, expected_status=expected_status)
 
     def project_memory_proposal(
         self,
@@ -2712,276 +1163,50 @@ class AgentRankRepository:
         confirmed_by_mp_user_id: str,
         resolved_at: str,
     ) -> Tuple[MemoryProjectionResult, MemoryProposal]:
-        """原子投影确认记忆并把提案更新为确认或被替代状态。"""
-        if not isinstance(proposal, MemoryProposal):
-            raise TypeError("proposal must be MemoryProposal")
-        proposed = list(items or [])
-        if not proposed or any(
-            not isinstance(item, PreferenceMemoryItem) for item in proposed
-        ):
-            raise TypeError("items must contain preference memory items")
-        actor = str(confirmed_by_mp_user_id or "").strip()
-        if not actor or len(actor) > 128:
-            raise ValueError("confirmed_by_mp_user_id is invalid")
-        proposal_key = self._learning_key(
-            "memory_proposals", proposal.profile_id
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return memory_store.project_memory_proposal(
+            self,
+            proposal,
+            items,
+            confirmed_by_mp_user_id=confirmed_by_mp_user_id,
+            resolved_at=resolved_at,
         )
-        memory_key = self._profile_key(
-            "preference_memory", proposal.profile_id
-        )
-        with self._feedback_lock(proposal.profile_id):
-            raw_proposals = self._plugin.get_data(key=proposal_key)
-            if not isinstance(raw_proposals, list):
-                raise ValueError("memory proposal data is corrupt")
-            stored_index = None
-            current = None
-            for index, raw in enumerate(raw_proposals):
-                if not isinstance(raw, Mapping) or str(
-                    raw.get("record_type") or ""
-                ) != "memory_proposal":
-                    continue
-                if str(raw.get("proposal_id") or "") != proposal.proposal_id:
-                    continue
-                stored_index = index
-                current = MemoryProposal.from_dict(raw)
-                break
-            if stored_index is None or current is None:
-                raise ValueError("memory proposal is unavailable")
-            if current.profile_id != proposal.profile_id:
-                raise ValueError("memory proposal profile mismatch")
-            if current != proposal:
-                raise ValueError("memory proposal changed before projection")
-            if current.status != "pending_confirmation":
-                raise ValueError("memory proposal is already resolved")
-
-            memory = self._load_preference_memory(
-                proposal.profile_id, strict=True
-            )
-            result = memory.project(
-                proposed,
-                expected_revision=current.expected_memory_revision,
-                source_event_sequence=current.event_sequence,
-            )
-            if result.applied:
-                updated_proposal = replace(
-                    current,
-                    status="confirmed",
-                    reminder_policy="unselected",
-                    next_remind_at="",
-                    resolved_at=resolved_at,
-                    resolved_by_mp_user_id=actor,
-                    resolved_memory_revision=result.actual_revision,
-                    projected_memory_item_ids=tuple(
-                        item.item_id for item in proposed
-                    ),
-                    resolution_reason="",
-                )
-            else:
-                updated_proposal = replace(
-                    current,
-                    status="superseded",
-                    reminder_policy="unselected",
-                    next_remind_at="",
-                    resolved_at=resolved_at,
-                    resolved_by_mp_user_id=actor,
-                    resolved_memory_revision=result.actual_revision,
-                    projected_memory_item_ids=(),
-                    resolution_reason=result.reason,
-                )
-            updated_proposals = list(raw_proposals)
-            updated_proposals[stored_index] = updated_proposal.to_dict()
-            updates = {proposal_key: updated_proposals}
-            if result.applied:
-                updates = {
-                    memory_key: result.memory.to_dict(),
-                    proposal_key: updated_proposals,
-                }
-            self._atomic_raw_update(
-                updates=updates,
-                recovery_key=proposal_key,
-                action="memory_proposal_projection_failed",
-            )
-            stored_proposal = self.get_memory_proposal(
-                proposal.profile_id, proposal.proposal_id
-            )
-            if stored_proposal != updated_proposal:
-                raise ValueError("memory proposal projection readback mismatch")
-            if result.applied and self._load_preference_memory(
-                proposal.profile_id, strict=True
-            ) != result.memory:
-                raise ValueError("preference memory projection readback mismatch")
-            return result, updated_proposal
 
     def load_pending_questions(self, profile_id: str) -> List[PendingQuestion]:
-        """读取按 profile 隔离的有界待回答问题。"""
-        target = str(profile_id or "").strip()
-        self._scope(target, "profile_id")
-        key = self._learning_key("pending_questions", target)
-        with self._feedback_lock(target):
-            value = self._plugin.get_data(key=key)
-            if value is None:
-                return []
-            if not isinstance(value, list):
-                self._record_recovery(
-                    key, "ignored_corrupt_data", "pending questions must be a list"
-                )
-                return []
-            result: List[PendingQuestion] = []
-            for item in value:
-                if not isinstance(item, Mapping) or str(
-                    item.get("record_type") or ""
-                ) != "pending_question":
-                    continue
-                try:
-                    question = PendingQuestion.from_dict(item)
-                    if question.profile_id != target:
-                        raise ValueError("pending question profile mismatch")
-                except (TypeError, ValueError, KeyError) as error:
-                    self._record_recovery(
-                        key, "ignored_corrupt_item", str(error)
-                    )
-                    continue
-                result.append(question)
-            return sorted(
-                result, key=lambda item: (item.event_sequence, item.question_id)
-            )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return conversation_store.load_pending_questions(self, profile_id)
 
     def load_pending_question(
         self, profile_id: str, event_id: str
     ) -> Optional[PendingQuestion]:
-        """按来源事件读取已有待回答问题。"""
-        target_event = str(event_id or "").strip()
-        if not target_event:
-            raise ValueError("event_id is required")
-        return next(
-            (
-                item
-                for item in self.load_pending_questions(profile_id)
-                if item.event_id == target_event
-            ),
-            None,
-        )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return conversation_store.load_pending_question(self, profile_id, event_id)
 
     def get_pending_question(
         self, profile_id: str, question_id: str
     ) -> Optional[PendingQuestion]:
-        """按问题身份读取指定 profile 的待回答问询。"""
-        target_id = str(question_id or "").strip()
-        if not target_id:
-            raise ValueError("question_id is required")
-        return next(
-            (
-                item
-                for item in self.load_pending_questions(profile_id)
-                if item.question_id == target_id
-            ),
-            None,
-        )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return conversation_store.get_pending_question(self, profile_id, question_id)
 
     def append_pending_question(
         self, question: PendingQuestion, *, limit: int = 500
     ) -> PendingQuestion:
-        """按 event_id 幂等追加待回答问题并执行有界保留。"""
-        if not isinstance(question, PendingQuestion):
-            raise TypeError("question must be PendingQuestion")
-        keep_limit = max(1, min(int(limit), 100000))
-        key = self._learning_key("pending_questions", question.profile_id)
-        with self._feedback_lock(question.profile_id):
-            value = self._plugin.get_data(key=key)
-            if value is None:
-                items: List[Any] = []
-            elif isinstance(value, list):
-                items = list(value)
-            else:
-                self._record_recovery(
-                    key, "ignored_corrupt_data", "pending questions must be a list"
-                )
-                raise ValueError("pending question data is corrupt")
-            for item in items:
-                if not isinstance(item, Mapping) or str(
-                    item.get("record_type") or ""
-                ) != "pending_question":
-                    continue
-                if str(item.get("event_id") or "") != question.event_id:
-                    continue
-                existing = PendingQuestion.from_dict(item)
-                if existing.profile_id != question.profile_id:
-                    raise ValueError("pending question profile mismatch")
-                return existing
-            items.append(question.to_dict())
-            retained = self._retain_pending_records(items, keep_limit, {"pending"})
-            self._atomic_raw_update(
-                updates={key: retained},
-                recovery_key=key,
-                action="pending_question_write_failed",
-            )
-            return question
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return conversation_store.append_pending_question(self, question, limit=limit)
 
     def replace_pending_question(
         self, question: PendingQuestion, *, expected_status: str
     ) -> bool:
-        """仅在当前状态匹配时原位替换待回答问题。"""
-        if not isinstance(question, PendingQuestion):
-            raise TypeError("question must be PendingQuestion")
-        expected = str(expected_status or "").strip()
-        if not expected:
-            raise ValueError("expected_status is required")
-        key = self._learning_key("pending_questions", question.profile_id)
-        with self._feedback_lock(question.profile_id):
-            value = self._plugin.get_data(key=key)
-            if not isinstance(value, list):
-                return False
-            updated = list(value)
-            for index, item in enumerate(updated):
-                if not isinstance(item, Mapping) or str(
-                    item.get("record_type") or ""
-                ) != "pending_question":
-                    continue
-                if str(item.get("question_id") or "") != question.question_id:
-                    continue
-                current = PendingQuestion.from_dict(item)
-                if current.profile_id != question.profile_id:
-                    raise ValueError("pending question profile mismatch")
-                if current.status != expected:
-                    return False
-                updated[index] = question.to_dict()
-                self._atomic_raw_update(
-                    updates={key: updated},
-                    recovery_key=key,
-                    action="pending_question_replace_failed",
-                )
-                return True
-            return False
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return conversation_store.replace_pending_question(self, question, expected_status=expected_status)
 
     def append_run(self, run: RecommendationRun) -> None:
-        """把运行记录写入对应用户历史头部并执行上限裁剪。"""
-        key = self._profile_key("run_history", run.profile_id)
-        raw_history = self._plugin.get_data(key=key)
-        history = list(raw_history) if isinstance(raw_history, list) else []
-        history.insert(0, run.to_dict())
-        self._plugin.save_data(key=key, value=history[: self._history_limit])
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return board_store.append_run(self, run)
 
     def load_run_history(self, profile_id: str) -> List[RecommendationRun]:
-        """容错读取当前用户的有界运行历史。"""
-        key = self._profile_key("run_history", profile_id)
-        value = self._plugin.get_data(key=key)
-        if value is None:
-            return []
-        if not isinstance(value, list):
-            self._record_recovery(key, "ignored_corrupt_data", "history must be a list")
-            return []
-        result: List[RecommendationRun] = []
-        for item in value[: self._history_limit]:
-            try:
-                run = RecommendationRun.from_dict(item)
-            except (TypeError, ValueError, KeyError) as error:
-                self._record_recovery(key, "ignored_corrupt_item", str(error))
-                continue
-            if run.profile_id == profile_id:
-                result.append(run)
-            else:
-                self._record_recovery(key, "ignored_cross_profile_item", run.profile_id)
-        return result
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return board_store.load_run_history(self, profile_id)
 
     def load_telegram_retry_session(self, token: str) -> TelegramRetrySession | None:
         """Delegate to the Telegram session store with the existing contract."""
@@ -3058,35 +1283,8 @@ class AgentRankRepository:
         metrics: Dict[str, Any] = None,
         errors: List[str] = None,
     ) -> bool:
-        """更新指定运行记录的状态与后处理证据。"""
-        key = self._profile_key("run_history", profile_id)
-        value = self._plugin.get_data(key=key)
-        if not isinstance(value, list):
-            return False
-        changed = False
-        updated: List[Any] = []
-        for item in value:
-            if (
-                not changed
-                and isinstance(item, Mapping)
-                and str(item.get("profile_id") or "") == profile_id
-                and str(item.get("run_id") or "") == run_id
-            ):
-                current = dict(item)
-                current["status"] = status
-                current_metrics = dict(current.get("metrics") or {})
-                current_metrics.update(metrics or {})
-                current["metrics"] = current_metrics
-                current_errors = [str(error) for error in current.get("errors") or []]
-                current_errors.extend(str(error) for error in errors or [])
-                current["errors"] = current_errors
-                updated.append(current)
-                changed = True
-            else:
-                updated.append(item)
-        if changed:
-            self._plugin.save_data(key=key, value=updated[: self._history_limit])
-        return changed
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return board_store.annotate_run(self, profile_id, run_id, status, metrics, errors)
 
     @staticmethod
     def _raw_run_ids(value: Any) -> List[str]:
@@ -3247,42 +1445,24 @@ class AgentRankRepository:
     def save_reset_confirmation(
         self, profile_id: str, value: Mapping[str, Any]
     ) -> None:
-        """保存不含明文令牌的彻底重置确认记录。"""
-        record = dict(value or {})
-        required = {"token_hash", "requester_id", "issued_at", "expires_at"}
-        if not required.issubset(record) or any(not str(record[key]) for key in required):
-            raise ValueError("reset confirmation record is incomplete")
-        if "token" in record or "authorization" in record or "cookie" in record:
-            raise ValueError("reset confirmation record contains plaintext secrets")
-        key = self._confirmation_key(profile_id)
-        with self._feedback_lock(profile_id):
-            self._atomic_raw_update(
-                updates={key: record},
-                recovery_key=key,
-                action="reset_confirmation_write_failed",
-            )
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return profile_store.save_reset_confirmation(self, profile_id, value)
 
     def load_reset_confirmation(self, profile_id: str) -> Optional[Dict[str, Any]]:
-        """读取彻底重置确认记录；无效载荷按不存在处理。"""
-        value = self._plugin.get_data(key=self._confirmation_key(profile_id))
-        if not isinstance(value, Mapping):
-            return None
-        required = {"token_hash", "requester_id", "issued_at", "expires_at"}
-        if not required.issubset(value):
-            return None
-        return {str(key): item for key, item in value.items()}
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return profile_store.load_reset_confirmation(self, profile_id)
 
     def delete_reset_confirmation(self, profile_id: str) -> None:
-        """删除一次性确认记录。"""
-        self._plugin.del_data(key=self._confirmation_key(profile_id))
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return profile_store.delete_reset_confirmation(self, profile_id)
 
     def delete_profile(self, profile_id: str) -> None:
-        """删除当前用户画像，不触碰其他用户或 MoviePilot 订阅。"""
-        self._plugin.del_data(key=self._profile_key("profile_snapshot", profile_id))
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return profile_store.delete_profile(self, profile_id)
 
     def delete_board(self, profile_id: str) -> None:
-        """删除当前用户榜单，不触碰归档和运行历史。"""
-        self._plugin.del_data(key=self._profile_key("recommendation_board", profile_id))
+        """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
+        return profile_store.delete_board(self, profile_id)
 
     def _restore_raw(self, key: str, value: Any) -> None:
         """Delegate to the shared plugin data facility."""
