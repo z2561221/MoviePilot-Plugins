@@ -24,10 +24,12 @@ def history(plugin, offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, l
 
 
 def results(plugin, task_id: str, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=100),
-            state: str = Query("all", pattern="^(all|important|added|failed|pending|skipped)$")):
+            state: str = Query("all", pattern="^(all|important|added|failed|pending|skipped)$"),
+            cause: str = Query("all", pattern="^(all|actionable|configuration|transient|compatibility|not_applicable|already_present|deferred|unknown|success)$")):
     """读取脱敏候选回执。"""
     try:
-        return ResultPage(**reseed.results(plugin, task_id, offset, limit, state))
+        return ResultPage(**reseed.results(plugin, task_id, offset, limit, state,
+                                           cause if isinstance(cause, str) else "all"))
     except (ValueError, TypeError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
 

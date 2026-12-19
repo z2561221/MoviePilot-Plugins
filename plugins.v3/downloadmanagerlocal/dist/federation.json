@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
-  "revision": "db328d92f65382a0534cf345bd03d521c6b4339b83dd88944ce0168c5051cf9f",
-  "path": "dist/assets/rdb328d92f65382a0534cf345bd03d521c6b4339b83dd88944ce0168c5051cf9f",
+  "revision": "8e1150aa35aefb3d822721ba2c861a06961e6235c724da39fbd16350c62d4293",
+  "path": "dist/assets/r8e1150aa35aefb3d822721ba2c861a06961e6235c724da39fbd16350c62d4293",
   "files": {
     "__federation_expose_Config-CpBSP-JE.js": "500f56a50131dce5199de4a9c28d77d6b9fecab4875d4fcdc6747f23bf153c5c",
-    "__federation_expose_Page-8IYtzh7r.css": "db3ba3653e93dbd7ba16c6436665ba577c32416a3861710ccabbdaca6d347b1f",
-    "__federation_expose_Page-ALp7SYYS.js": "fcf9470dd782f8addb20d487614a671c322e953931ea3b9c6d708fbe61fa21a5",
+    "__federation_expose_Page-DLFA0nBI.css": "00b09a444ca833f0a8c5fc51d18888fa173593c73f75976c24b2c56fa0a3d49a",
+    "__federation_expose_Page-VW-LEYo-.js": "06e3805ba6712530d615c9c503216dff29f3c5445f7b4a466944b0c63736634a",
     "__federation_fn_import-JrT3xvdd.js": "4776b5a84c2055e4a6907ebf7377f6abd86f26b7d520d685a13b40d5aa8538aa",
     "hostEntry-DfMo3fA4.css": "c2b28d4cc571343d295fe7aceb92970e558e2fd4383bb482c8bf7d76dd82cdff",
     "hostEntry-rGNBe-vs.js": "bd36ffd32607d402ca9b54ca863c5d97a44e2f2c65e28e4f613a629af0d54b60",
-    "remoteEntry.js": "20d395597c6bc6d3ab3bb08c3dffd6642db29be41de77e732fda5528c1609845"
+    "remoteEntry.js": "b91916a430b8669ce1dba0392b8c1c8f98e488f4a0c0cf3b84c5bf7730287fc8"
   }
 }

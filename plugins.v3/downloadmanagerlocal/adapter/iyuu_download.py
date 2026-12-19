@@ -7,7 +7,7 @@ from app.sdk.config import settings
 from app.sdk.network import RequestUtils
 from lxml import etree
 
-from .moviepilot import SiteDownloadError
+from .moviepilot import SiteDownloadError, response_error
 
 _FIELDS = re.compile(r"\{(\w*)\}")
 _PAGE_FIELDS = {"hash", "downHash", "downhash", "sign", "cuhash", "authkey", "torrent_pass", "torrent_key"}
@@ -87,7 +87,9 @@ def direct_url(site: dict, template: str, identity: str) -> tuple[str, bool]:
     def replace(match):
         field = match[1]
         if not values.get(field):
-            raise SiteDownloadError(f"IYUU 下载模板缺少 {field}", 0)
+            known = field in values
+            raise SiteDownloadError("IYUU 下载模板缺少所需站点配置" if known else "IYUU 下载模板含有未知占位符", 0,
+                                    reason_code="site_credentials" if known else "adapter_incompatible")
         return values[field]
 
     path = _FIELDS.sub(lambda match: quote(replace(match), safe=""), parts.path)
@@ -132,7 +134,10 @@ def detail_urls(site: dict, detail_template: str, identity: str, may_request) ->
             if response is None:
                 raise SiteDownloadError("IYUU 详情页请求无响应", 0)
             if response.status_code != 200:
-                raise SiteDownloadError(f"IYUU 详情页返回 HTTP {response.status_code}", 0)
+                raise response_error(response.content, response.status_code)
+            error = response_error(response.content, 200)
+            if error.response_kind in {"html_login", "html_waf", "html_deleted", "json_error", "empty"}:
+                raise error
             document = etree.HTML(response.content)
     finally:
         client.close()

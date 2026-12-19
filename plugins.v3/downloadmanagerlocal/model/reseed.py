@@ -13,6 +13,8 @@ class TaskResult(BaseModel):
     """轻量任务状态与计数。"""
 
     task_id: str = ""
+    cause_counts: dict[str, int] = Field(default_factory=dict)
+    filter_summary: dict = Field(default_factory=dict)
     status: str = "idle"
     mode: str = "iyuu"
     preview: bool = False
@@ -50,6 +52,14 @@ class ResultItem(BaseModel):
     stage: str = ""
     reason_code: str = ""
     recorded_at: float = 0
+    result_id: str = ""
+    cause_category: str = ""
+    action_hint: str = ""
+    http_status: int | None = None
+    response_kind: str = ""
+    business_code: str = Field(default="", max_length=64)
+    retry_at: float | None = None
+    related_result_id: str = ""
 
 
 class HistoryPage(BaseModel):
@@ -74,6 +84,8 @@ class ResultPage(BaseModel):
     """当前任务结果的分页视图。"""
 
     task_id: str
+    cause_counts: dict[str, int] = Field(default_factory=dict)
+    filter_summary: dict = Field(default_factory=dict)
     items: list[ResultItem] = Field(default_factory=list)
     total: int = 0
     task: TaskResult = Field(default_factory=TaskResult)

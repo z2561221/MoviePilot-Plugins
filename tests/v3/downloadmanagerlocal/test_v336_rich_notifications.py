@@ -113,7 +113,8 @@ def assert_rich(payload, notice_type):
     assert payload['notice_type'] == notice_type
     assert isinstance(payload['rich_content'], NotificationContent)
     assert payload['text'] == payload['rich_content'].plain_text()
-    assert payload['rich_content'].footer == '来源：下载中心'
+    assert payload['rich_content'].footer is None
+    assert '来源：下载中心' not in payload['text']
     assert not any(tag in payload['text'] for tag in ('<b>', '<h3>', '<table', '<blockquote', '<footer>'))
     assert payload['template_vars'] == fmt.sanitize_template_vars(payload['template_vars'])
     json.dumps(payload['template_vars'], allow_nan=False)

@@ -27,8 +27,10 @@ from ..adapter.reseed import verify_data_files
 from ..model.reseed_outcome import capture
 from ..storage import reseed_history
 from ..utils.config import is_iyuu_active
+from ..utils.reseed_diagnostics import CAUSES, fields
 from ..utils.torrent_adapter import normalize_torrent
 from . import iyuu, pieces
+from .iyuu_cache import failure_entry, remember_failure
 from .notification_format import field
 from .reseed_notification import notify_reseed_result
 from .reseed_results import page_results, project_row
@@ -118,6 +120,10 @@ def status(plugin):
     """读取持久化进度，状态轮询不请求站点或下载器。"""
     with _lock(plugin):
         task = deepcopy(_load(plugin, TASK_KEY))
+        if task.get("result_count"):
+            _, _, counts, causes = page_results(plugin, task, False, 0, 1, "all",
+                                                _load(plugin, "reseed_verification"))
+            task.update(counts, cause_counts=causes)
     return task or {"status": "idle", "phase": "尚未运行"}
 
 
@@ -129,6 +135,13 @@ def history(plugin, offset=0, limit=20):
         if current.get("task_id"):
             items = [current, *[item for item in items if item["task_id"] != current["task_id"]]]
         for item in items:
+            if item.get("result_count"):
+                archived = item["task_id"] != current.get("task_id")
+                _, _, counts, causes = page_results(plugin, item, archived, 0, 1, "all",
+                                                    {} if archived else _load(plugin, "reseed_verification"))
+                item.update(counts, cause_counts=causes)
+            item.setdefault("cause_counts", {})
+            item.setdefault("filter_summary", {})
             for key in ("phase", "message"):
                 item[key] = reseed_history.safe_text(item.get(key, ""))
         return {"items": items[offset:offset + limit], "total": len(items),
@@ -140,13 +153,15 @@ def _result_rows(plugin, task, archived=False):
     rows = reseed_history.rows(plugin, task, archived)
     receipts = reseed_history.receipts(plugin, task["task_id"])
     verifications = {} if archived else _load(plugin, "reseed_verification")
-    return [project_row(row, task, receipts, verifications) for row in rows]
+    return [project_row(row, task, receipts, verifications, position) for position, row in enumerate(rows)]
 
 
-def results(plugin, task_id, offset=0, limit=100, state="all"):
+def results(plugin, task_id, offset=0, limit=100, state="all", cause="all"):
     """先按整个轮次筛选，再分页；不请求站点或下载器。"""
     if state not in {"all", "important", "added", "failed", "pending", "skipped"}:
         raise ValueError("辅种结果筛选无效")
+    if cause not in {*CAUSES, "all", "actionable"}:
+        raise ValueError("辅种归因筛选无效")
     with _lock(plugin):
         current = deepcopy(_load(plugin, TASK_KEY))
         archived = current.get("task_id") != task_id
@@ -155,12 +170,13 @@ def results(plugin, task_id, offset=0, limit=100, state="all"):
             raise ValueError("辅种轮次不存在或已超出保留范围，请刷新")
         offset, limit = max(0, int(offset)), min(PAGE_SIZE, max(1, int(limit)))
         verifications = {} if archived else _load(plugin, "reseed_verification")
-        selected, total, counts = page_results(plugin, task, archived, offset, limit, state, verifications)
+        selected, total, counts, causes = page_results(plugin, task, archived, offset, limit, state, verifications, cause)
         for key in ("phase", "message"):
             task[key] = reseed_history.safe_text(task.get(key, ""))
-        task.update(counts)
+        task.update(counts, cause_counts=causes)
         return {"task_id": task_id, "items": selected, "total": total,
-                "task": task, "counts": counts}
+                "task": task, "counts": counts, "cause_counts": causes,
+                "filter_summary": task.get("filter_summary", {})}
 
 
 def stop(plugin, task_id=None):
@@ -209,7 +225,10 @@ class ReseedRun:
         self.failure_reasons = {}
         self.added_sites = {}
         self.providers = set()
-        self.seen = set()
+        self.seen = {}
+        self.filtered_sites = {}
+        self.task.setdefault("cause_counts", {})
+        self.task.setdefault("filter_summary", {})
         self.existing_targets = {}
         self.iyuu_site_directory = None
         self.metadata = _load(plugin, "reseed_metadata_cache")
@@ -236,27 +255,43 @@ class ReseedRun:
             self.plugin.save_data(TASK_KEY, self.task)
 
     def record(self, state, message, source=None, site=None, target_hash="", downloader="", *,
-               stage="", reason_code="", provider="iyuu"):
+               stage="", reason_code="", provider="iyuu", **diagnostics):
         """缓冲脱敏结果，完整页落盘并更新进度。"""
         self.task[state] = self.task.get(state, 0) + 1
         message = reseed_history.safe_text(message)
         site_name = reseed_history.safe_text((site or {}).get("name", ""))
         self.providers.add(provider)
         if state == "failed":
-            reason = field(message, 160) or "原因未知"
-            if reason in self.failure_reasons or len(self.failure_reasons) < 5:
-                self.failure_reasons[reason] = self.failure_reasons.get(reason, 0) + 1
+            reason = field(message, 140) or "原因未知"
+            label = f"{field(site_name, 30)}：{reason}" if site_name else reason
+            if label in self.failure_reasons or len(self.failure_reasons) < 5:
+                self.failure_reasons[label] = self.failure_reasons.get(label, 0) + 1
         if state == "added" and site_name:
             self.added_sites[site_name] = self.added_sites.get(site_name, 0) + 1
-        self.buffer.append({"state": state, "message": message,
+        row = {"state": state, "message": message,
                             "source_hash": (source or {}).get("hash", ""),
                             "site": site_name, "target_hash": target_hash,
                             "downloader": reseed_history.safe_text(downloader), "source_name": reseed_history.safe_text((source or {}).get("source_name", "")),
                             "source_downloader": reseed_history.safe_text((source or {}).get("source_downloader", "")),
                             "recorded_at": time.time(), "stage": stage or self.task.get("phase", ""),
-                            "reason_code": reason_code, "provider": provider})
+                            "reason_code": reason_code, "provider": provider,
+                            "result_id": uuid4().hex, **diagnostics}
+        row.update(fields(row))
+        row["action_hint"] = reseed_history.safe_text(row["action_hint"])
+        self.buffer.append(row)
+        category = row["cause_category"]
+        self.task["cause_counts"][category] = self.task["cause_counts"].get(category, 0) + 1
         if len(self.buffer) == PAGE_SIZE:
             self.flush()
+        return row
+
+    def filtered(self, kind, site_key=None):
+        """前置过滤只累计安全计数，不记录未配置站点 URL。"""
+        summary = self.task["filter_summary"]
+        summary[kind + "_items"] = summary.get(kind + "_items", 0) + 1
+        if site_key is not None:
+            self.filtered_sites.setdefault(kind, set()).add(str(site_key))
+            summary[kind + "_sites"] = len(self.filtered_sites[kind])
 
     def flush(self):
         """把当前页持久化，状态读取只返回已落盘的记录数。"""
@@ -272,11 +307,13 @@ class ReseedRun:
                     self.buffer = []
             self.save()
 
-    def pieces_failure(self, message, source=None, site=None):
+    def pieces_failure(self, message, source=None, site=None, **diagnostics):
         """仅将正式 Pieces 查询或候选处理的明确失败计入独立统计。"""
-        if not self.task["preview"] and not self.stopped():
+        cause = fields({"message": message, **diagnostics})["cause_category"]
+        if cause != "not_applicable" and not self.task["preview"] and not self.stopped():
             pieces.count_result(self.plugin, success=False)
-        self.record("failed", message, source, site, provider="pieces")
+        return self.record("skipped" if cause == "not_applicable" else "failed", message,
+                           source, site, provider="pieces", **diagnostics)
 
     def wait_budget(self, key, interval):
         """在请求前保存下次允许时间，重载与手动运行共享限额。"""
@@ -309,7 +346,8 @@ def _notify_task(plugin, task, execution=None):
     if not details and task["status"] == "failed":
         details = (reseed_history.safe_text(task.get("message", "")),)
     notify_reseed_result(plugin, status=task["status"], added=task["added"], failed=task["failed"],
-                         skipped=task["skipped"], source=source, details=details, scanned=task.get('scanned'))
+                         skipped=task["skipped"], source=source, details=details, scanned=task.get('scanned'),
+                         pending=task.get("pending", 0), cause_counts=task.get("cause_counts", {}))
 
 
 def run(plugin, task_id):
@@ -526,7 +564,10 @@ def _query_iyuu(execution, service, sources, matched_sites):
         try:
             target_name = getattr(plugin, "_iyuu_auto_downloader", "") or source_service.name
             if seed["info_hash"] in execution.existing_targets.get(target_name, set()):
-                execution.record("skipped", "目标任务已存在", source, site, seed["info_hash"])
+                row = execution.record("skipped", "目标任务已存在", source, site, seed["info_hash"],
+                                       reason_code="already_exists")
+                execution.filtered("already_present")
+                _remember_candidate(execution, site, seed.get("torrent_id"), source, row)
                 return
             target, target_path = _target_service(plugin, source_service, source)
             if target_path != source["save_path"]:
@@ -545,14 +586,16 @@ def _query_iyuu(execution, service, sources, matched_sites):
                     execution.generation, source_service, source["source_added_at"], source["source_binding"],
                     **download_options,
                 )
-            _record_submission(execution, accepted, outcome, source, site, seed["info_hash"], target.name)
+            row = _record_submission(execution, accepted, outcome, source, site, seed["info_hash"], target.name)
+            _remember_candidate(execution, site, seed.get("torrent_id"), source, row)
             if accepted:
                 execution.counts[str(site["id"])] = execution.counts.get(str(site["id"]), 0) + 1
         except Exception as error:
             message = str(error) if isinstance(error, ValueError) else "IYUU 候选添加失败"
             execution.record("failed", message, source, site, seed["info_hash"],
                              getattr(plugin, "_iyuu_auto_downloader", "") or source_service.name,
-                             stage="prepare", reason_code="candidate_failed")
+                             stage="prepare", reason_code="candidate_failed", cause_category="configuration",
+                             action_hint="核对目标下载器任务与路径映射")
 
     for attempt in range(QUERY_ATTEMPTS):
         error = iyuu.iyuu_seed_torrents(plugin, sources, service, execution.generation,
@@ -596,7 +639,9 @@ def _source_metadata(execution, service, source, row):
                 roots[name.strip()] = directory.strip()
         directory = roots.get(service.name)
         if not directory or not Path(directory).is_absolute():
-            raise ValueError("Transmission 尚未配置可读的种子绝对目录")
+            raise SiteDownloadError("Transmission 尚未配置可读的种子绝对目录", 0,
+                                    reason_code="source_directory_unconfigured", cause_category="configuration",
+                                    action_hint="配置 Transmission 可读种子绝对目录")
         root = Path(directory).resolve(strict=True)
         remote = str(getattr(row, "torrent_file", "") or getattr(row, "torrentFile", ""))
         filename = remote.replace("\\", "/").rsplit("/", 1)[-1]
@@ -625,17 +670,31 @@ def _query_pieces(execution, service, sources, source_rows, sites, matched_sites
             return
         if all(str(site["id"]) in matched_sites.get(source["hash"], set()) for site in sites):
             continue
+        source_site = {"url": source["source_binding"],
+                       "token": getattr(execution.plugin, "_pieces_torrent_paths", "")}
+        source_key = "pieces::source::" + source["hash"] + "::" + hashlib.sha256(
+            source["source_binding"].encode()).hexdigest()[:16]
+        if _pieces_cached(execution, source_key, source, source_site):
+            continue
         try:
             metadata = _source_metadata(execution, service, source, source_rows[source["hash"]])
             fingerprints.setdefault(metadata["pieces_hash"], []).append((source, metadata))
         except Exception as error:
             message = str(error) if isinstance(error, ValueError) else "来源元数据读取失败"
-            execution.record("skipped", message, source)
+            diagnostics = {"reason_code": error.reason_code, **error.diagnostics} if isinstance(error, SiteDownloadError) else {}
+            row = execution.record("skipped", message, source, provider="pieces", **diagnostics)
+            _cache_pieces_failure(execution, source_key, source_site, row)
     for site in sites:
         if execution.stopped():
             return
-        requested = [fingerprint for fingerprint, entries in fingerprints.items()
-                     if any(str(site["id"]) not in matched_sites.get(source["hash"], set()) for source, _ in entries)]
+        eligible = {}
+        for fingerprint, entries in fingerprints.items():
+            eligible[fingerprint] = [
+                (source, meta) for source, meta in entries
+                if str(site["id"]) not in matched_sites.get(source["hash"], set())
+                and not _pieces_cached(execution, _pieces_key(site, source), source, site)
+            ]
+        requested = [fingerprint for fingerprint, entries in eligible.items() if entries]
         cache_prefix = hashlib.sha256(f"{site['id']}:{pieces_hash_url(site)}:{site['passkey']}".encode()).hexdigest()
         requested = [fingerprint for fingerprint in requested
                      if execution.empty_matches.get(cache_prefix + fingerprint, 0) <= time.time()]
@@ -647,15 +706,20 @@ def _query_pieces(execution, service, sources, source_rows, sites, matched_sites
             continue
         key = f"pieces_{site['id']}_{hashlib.sha256(site['url'].encode()).hexdigest()}"
         if not execution.wait_budget(key, site["interval"]):
-            execution.record("skipped", "站点正在冷却", site=site)
+            execution.record("skipped", "站点正在冷却", site=site, provider="pieces", reason_code="site_wait")
             continue
         execution.save(f"查询 {site['name']}")
-        matches, cooldown, error = pieces.query_site(site, requested)
+        with capture() as query_outcome:
+            matches, cooldown, error = pieces.query_site(site, requested)
         if execution.stopped():
             return
         if error:
             execution.cooldown(key, cooldown)
-            execution.pieces_failure(error, site=site)
+            diagnostics = {key: value for key, value in query_outcome.items() if key not in {"state", "message", "stage"}}
+            row = execution.pieces_failure(error, site=site, **diagnostics)
+            for fingerprint in requested:
+                for source, _ in eligible[fingerprint]:
+                    _cache_pieces_failure(execution, _pieces_key(site, source), site, row)
             continue
         for fingerprint in requested:
             if fingerprint not in matches:
@@ -663,16 +727,16 @@ def _query_pieces(execution, service, sources, source_rows, sites, matched_sites
         for fingerprint, torrent_ids in matches.items():
             if execution.stopped() or execution.limit_reached():
                 return
-            entries = [(source, meta) for source, meta in fingerprints[fingerprint]
-                       if str(site["id"]) not in matched_sites.get(source["hash"], set())]
+            entries = eligible[fingerprint]
             candidates = torrent_ids if isinstance(torrent_ids, list) else [torrent_ids]
             for torrent_id in candidates:
                 if execution.stopped() or execution.limit_reached():
                     return
                 execution.task["matched"] += 1
-                if not _allow_candidate(execution, site, torrent_id):
-                    continue
                 for source, metadata in entries:
+                    source = {**source, "source_downloader": service.name}
+                    if not _allow_candidate(execution, site, torrent_id, source, provider="pieces"):
+                        continue
                     if _pieces_candidate(execution, service, source, metadata, site, torrent_id, key):
                         break
 
@@ -685,21 +749,33 @@ def _record_submission(execution, accepted, outcome, source, site, target_hash, 
     elif not outcome:
         outcome = {"state": "pending", "message": "未取得明确处理回执，请核对目标任务",
                    "stage": "submission", "reason_code": "unknown"}
-    execution.record(outcome["state"], outcome["message"], source, site, target_hash, downloader,
-                     stage=outcome["stage"], reason_code=outcome["reason_code"], provider=provider)
+    diagnostics = {key: value for key, value in outcome.items() if key not in {"state", "message", "stage", "reason_code"}}
+    return execution.record(outcome["state"], outcome["message"], source, site, target_hash, downloader,
+                            stage=outcome["stage"], reason_code=outcome["reason_code"], provider=provider, **diagnostics)
 
 
-def _allow_candidate(execution, site, torrent_id, source=None):
+def _allow_candidate(execution, site, torrent_id, source=None, *, provider="iyuu"):
     """按站点种子去重并限制本轮实际新增总数。"""
-    identity = (str(site["id"]), str(torrent_id))
+    target = getattr(execution.plugin, "_iyuu_auto_downloader", "") or (source or {}).get("source_downloader", "")
+    identity = (str(site["id"]), str(torrent_id), target)
     if identity in execution.seen:
-        execution.record("skipped", "候选已处理", source, site, reason_code="duplicate")
+        original = execution.seen[identity]
+        category = "already_present" if original["cause_category"] in {"success", "already_present"} else original["cause_category"]
+        execution.record("skipped", "同轮候选重复，关联原处理结果", source, site, provider=provider,
+                         reason_code="duplicate", cause_category=category, related_result_id=original["result_id"])
         return False
     if execution.limit_reached():
-        execution.record("skipped", "达到本轮新增上限", source, site, reason_code="limit")
+        execution.record("skipped", "达到本轮新增上限", source, site, reason_code="limit", provider=provider)
         return False
-    execution.seen.add(identity)
     return True
+
+
+def _remember_candidate(execution, site, torrent_id, source, row):
+    """来源校验失败允许换合格来源；只记目标级失败或已提交的候选。"""
+    if row["cause_category"] not in {"success", "already_present"} and row.get("stage") not in {"fetch", "submission"}:
+        return
+    target = getattr(execution.plugin, "_iyuu_auto_downloader", "") or (source or {}).get("source_downloader", "")
+    execution.seen[(str(site["id"]), str(torrent_id), target)] = row
 
 
 def _target_service(plugin, source_service, source):
@@ -724,17 +800,23 @@ def _target_service(plugin, source_service, source):
 def _pieces_candidate(execution, service, source, metadata, site, torrent_id, budget_key):
     """取回目标元数据复核后调用公共添加流程，预览只记录验证结果。"""
     plugin = execution.plugin
+    cache_key = _pieces_key(site, source, torrent_id)
+    if _pieces_cached(execution, cache_key, source, site):
+        return False
+    stage = "fetch"
     try:
         blocked, _ = check_site(site["url"])
         if blocked:
             raise ValueError("站点暂时不可访问")
         if not execution.wait_budget(budget_key, site["interval"]):
+            execution.record("skipped", "站点正在冷却", source, site, provider="pieces", reason_code="site_wait")
             return False
         execution.save(f"核验 {site['name']} 候选")
         content = request_pieces_torrent(site, torrent_id)
         if execution.stopped():
             return False
         target_meta = pieces.torrent_metadata(content)
+        stage = "layout"
         pieces.verify_target(metadata, target_meta)
         verify_data_files(service, source["hash"], metadata)
         target, target_path = _target_service(plugin, service, source)
@@ -744,10 +826,14 @@ def _pieces_candidate(execution, service, source, metadata, site, torrent_id, bu
         if error or rows is None:
             raise ValueError("无法核对目标下载器是否已有该种子")
         if rows:
-            execution.record("skipped", "目标任务已存在", source, site, target_meta["hash"])
+            row = execution.record("skipped", "目标任务已存在", source, site, target_meta["hash"],
+                                   provider="pieces", reason_code="already_exists")
+            execution.filtered("already_present")
+            _remember_candidate(execution, site, torrent_id, source, row)
             return True
         if execution.task["preview"]:
-            execution.record("skipped", "匹配与文件布局核验通过，可添加", source, site, target_meta["hash"])
+            execution.record("skipped", "匹配与文件布局核验通过，可添加", source, site, target_meta["hash"],
+                             provider="pieces", reason_code="preview")
             return True
         if execution.stopped():
             return False
@@ -759,14 +845,45 @@ def _pieces_candidate(execution, service, source, metadata, site, torrent_id, bu
                 execution.generation, provider="pieces", source_path=source["save_path"],
                 verified_metadata=metadata,
             )
-        _record_submission(execution, accepted, outcome, {**source, "source_downloader": service.name},
-                           site, target_meta["hash"], target.name, "pieces")
+        row = _record_submission(execution, accepted, outcome, {**source, "source_downloader": service.name},
+                                 site, target_meta["hash"], target.name, "pieces")
+        _remember_candidate(execution, site, torrent_id, source, row)
         if accepted:
             execution.counts[str(site["id"])] = execution.counts.get(str(site["id"]), 0) + 1
-        return True
+        return accepted or row["cause_category"] == "already_present" or row.get("stage") == "submission"
     except Exception as error:
         if isinstance(error, SiteDownloadError):
             execution.cooldown(budget_key, error.cooldown)
         message = str(error) if isinstance(error, ValueError) else f"候选处理失败（{type(error).__name__}）"
-        execution.pieces_failure(message, source, site)
+        diagnostics = {"reason_code": error.reason_code, **error.diagnostics} if isinstance(error, SiteDownloadError) else {}
+        row = execution.pieces_failure(message, source, site, stage=stage, **diagnostics)
+        _cache_pieces_failure(execution, cache_key, site, row)
+        _remember_candidate(execution, site, torrent_id, source, row)
         return False
+
+
+def _pieces_key(site, source, torrent_id="query"):
+    """站点与来源隔离，布局不符不会封禁另一合格来源。"""
+    target = hashlib.sha256((str(torrent_id) + "::" + str(source.get("source_binding", ""))).encode()).hexdigest()[:16]
+    return f"pieces::{site['id']}::{source['hash']}::{target}"
+
+
+def _pieces_cached(execution, key, source, site):
+    if execution.task["preview"]:
+        return False
+    with _lock(execution.plugin):
+        cached = failure_entry(execution.plugin, key, site)
+    if cached:
+        execution.filtered("failure_cache")
+        execution.record("skipped", "命中失败冷却，保留原归因", source, site, provider="pieces",
+                         reason_code="failure_cache", **cached)
+    return bool(cached)
+
+
+def _cache_pieces_failure(execution, key, site, row):
+    if execution.task["preview"] or execution.stopped():
+        return
+    with _lock(execution.plugin):
+        cached = remember_failure(execution.plugin, key, site=site, diagnostics=row)
+    if cached:
+        row["retry_at"] = cached["retry_at"]

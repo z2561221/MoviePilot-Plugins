@@ -1,6 +1,7 @@
 """通用 Pieces-hash 指纹工具。"""
 
 import hashlib
+import json
 import re
 from contextlib import suppress
 from pathlib import PurePosixPath
@@ -8,7 +9,8 @@ from pathlib import PurePosixPath
 from app.sdk.logging import logger
 from bencode import bdecode
 
-from ..adapter.moviepilot import is_flux_site, pieces_hash_url, request_pieces_res
+from ..adapter.moviepilot import SiteDownloadError, is_flux_site, pieces_hash_url, request_pieces_res, response_error
+from ..model.reseed_outcome import rejected
 from ..model.state import record_pieces_result
 from ..utils.http import retry_after_seconds
 
@@ -176,22 +178,22 @@ def query_site(site: dict, fingerprints: list[str]) -> tuple[dict, int, str]:
     try:
         response = request_pieces_res(site, fingerprints)
     except Exception:
-        return {}, 60, "接口请求失败"
+        return _query_failure(SiteDownloadError("接口请求失败", 60, reason_code="query_unavailable"))
     if response is None:
-        return {}, 60, "接口未响应"
-    if response.status_code == 429:
-        return {}, retry_after_seconds(response.headers), "站点限流，等待冷却"
-    if response.status_code in (401, 403):
-        return {}, 1800, "站点拒绝认证，请检查凭据与接口权限"
+        return _query_failure(SiteDownloadError("接口未响应", 60, reason_code="query_unavailable"))
     if response.status_code != 200:
-        return {}, 300, f"接口返回 HTTP {response.status_code}"
+        delay = retry_after_seconds(response.headers) if response.status_code == 429 else 300
+        return _query_failure(response_error(getattr(response, "content", b""), response.status_code, delay, site_scope=True))
     try:
         payload = response.json()
-        if not isinstance(payload, dict) or payload.get("success") is False or payload.get("code", 0) not in (0, 200, "0", "200"):
-            raise ValueError("站点返回业务错误")
+        if not isinstance(payload, dict):
+            raise ValueError("站点响应格式不符合约定")
         return_code = payload.get("ret", 0)
-        if isinstance(return_code, bool) or return_code not in (0, "0"):
-            return {}, 300, "站点接口返回业务错误"
+        code = payload.get("code", 0)
+        if (payload.get("success") is False or isinstance(code, bool) or code not in (0, 200, "0", "200")
+                or isinstance(return_code, bool) or return_code not in (0, "0")):
+            error = response_error(json.dumps(payload).encode(), 200, site_scope=True)
+            return _query_failure(error)
         matches = payload.get("data")
         if not isinstance(matches, dict):
             raise ValueError("站点响应格式不符合约定")
@@ -218,7 +220,18 @@ def query_site(site: dict, fingerprints: list[str]) -> tuple[dict, int, str]:
             result[fingerprint] = identity
         return result, 0, ""
     except Exception:
-        return {}, 300, "接口响应格式不符合约定"
+        error = response_error(getattr(response, "content", b""), 200)
+        if error.response_kind in {"html_login", "html_waf", "html_deleted"}:
+            return _query_failure(error)
+        return _query_failure(SiteDownloadError("接口响应格式不符合约定", 300,
+                                               reason_code="query_format_invalid", cause_category="compatibility",
+                                               http_status=200, response_kind=error.response_kind))
+
+
+def _query_failure(error):
+    """保持旧三元组，同时由候选上下文携带结构化查询诊断。"""
+    rejected("failed", str(error), "query", error.reason_code, **error.diagnostics)
+    return {}, error.cooldown, str(error)
 
 
 def pieces_hash_from_torrent(content: bytes) -> str:

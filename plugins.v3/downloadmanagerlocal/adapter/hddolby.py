@@ -7,7 +7,7 @@ from app.chain.torrents import TorrentsChain
 from app.sdk.config import settings
 from app.sdk.network import RequestUtils
 
-from .moviepilot import SiteDownloadError
+from .moviepilot import SiteDownloadError, response_error
 
 _HOSTS = {"uhddolby.com", "www.uhddolby.com"}
 _MAX_TORRENT_BYTES = 16 * 1024 * 1024
@@ -80,7 +80,8 @@ def request_hddolby_iyuu_torrent(
     """用本站最新票据按编号取种，保留调用签名以兼容现有调用方。"""
     source = _https_site_url(str(site.get("url") or ""))
     if not source or source.query or not str(site.get("apikey") or "").strip():
-        raise SiteDownloadError("杜比取种需要已配置 API Key 的 HTTPS 站点", 300)
+        raise SiteDownloadError("杜比取种需要已配置 API Key 的 HTTPS 站点", 300,
+                                reason_code="site_credentials", cause_category="configuration")
     identity = str(torrent_id)
     if not re.fullmatch(r"[1-9][0-9]{0,17}", identity):
         raise SiteDownloadError("杜比站内种子编号无效", 0)
@@ -89,11 +90,12 @@ def request_hddolby_iyuu_torrent(
         return None
     try:
         latest = chain.browse(domain="uhddolby.com", page=0)
-    except (RuntimeError, OSError, ValueError):
-        raise SiteDownloadError("杜比 API 首页列表获取失败", 300) from None
+    except (RuntimeError, OSError, ValueError, TimeoutError):
+        raise SiteDownloadError("杜比 API 首页列表获取失败", 300, reason_code="site_unavailable") from None
     parameters = _download_parameters(latest, identity)
     if not parameters:
-        raise SiteDownloadError("杜比 API 首页列表未返回有效下载票据", 0)
+        raise SiteDownloadError("杜比 API 首页列表未返回有效下载票据", 0,
+                                reason_code="download_ticket_missing", cause_category="unknown")
     if not may_request():
         return None
     client = RequestUtils(
@@ -108,7 +110,7 @@ def request_hddolby_iyuu_torrent(
             parameters[0], params=parameters[1], allow_redirects=False
         ) as response:
             if response is None:
-                raise SiteDownloadError("杜比种子下载无响应", 300)
+                raise SiteDownloadError("杜比种子下载无响应", 300, reason_code="site_unavailable")
             if response.status_code != 200:
                 delay = (
                     300
@@ -121,16 +123,22 @@ def request_hddolby_iyuu_torrent(
                     r"[0-9]{1,7}", retry_after
                 ):
                     delay = max(delay, int(retry_after))
-                raise SiteDownloadError(
-                    f"杜比种子下载返回 HTTP {response.status_code}", delay
-                )
+                prefix = bytearray()
+                for chunk in response.iter_content(chunk_size=4096):
+                    prefix.extend(chunk[:65536 - len(prefix)])
+                    if len(prefix) >= 65536:
+                        break
+                raise response_error(bytes(prefix), response.status_code, delay)
             content = bytearray()
             for chunk in response.iter_content(chunk_size=65536):
                 content.extend(chunk)
                 if len(content) > _MAX_TORRENT_BYTES:
                     raise SiteDownloadError("杜比返回的种子文件超过大小限制", 0)
+            error = response_error(bytes(content), response.status_code)
+            if error.response_kind != "torrent":
+                raise error
             return bytes(content)
-    except OSError:
-        raise SiteDownloadError("杜比种子下载连接中断", 300) from None
+    except (OSError, TimeoutError):
+        raise SiteDownloadError("杜比种子下载连接中断", 300, reason_code="site_unavailable") from None
     finally:
         client.close()

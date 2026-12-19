@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from bencode import bencode
 from app.plugins.downloadmanagerlocal.adapter import moviepilot as adapter
 from app.plugins.downloadmanagerlocal.service import pieces
 
@@ -102,7 +103,8 @@ def test_flux_empty_results_are_normal_empty_matches(monkeypatch):
 def test_flux_download_follows_same_origin_temporary_redirect_without_passkey_query(monkeypatch):
     """跟随原站点临时下载跳转，不把开放令牌放进 URL 或 Cookie。"""
     redirected = SimpleNamespace(status_code=302, headers={"Location": "/download/11?ticket=temporary"}, close=Mock())
-    downloaded = SimpleNamespace(status_code=200, headers={}, content=b"torrent-test", close=Mock())
+    binary = bencode({b"info": {b"name": b"fixture", b"length": 1, b"pieces": b"x" * 20}})
+    downloaded = SimpleNamespace(status_code=200, headers={}, content=binary, close=Mock())
     client = Mock()
     client.get_res.side_effect = [redirected, downloaded]
     factory = Mock(return_value=client)
@@ -111,7 +113,7 @@ def test_flux_download_follows_same_origin_temporary_redirect_without_passkey_qu
 
     content = adapter.request_pieces_torrent(site, "11")
 
-    assert content == b"torrent-test"
+    assert content == binary
     options = factory.call_args.kwargs
     assert options["headers"]["Authorization"] == "Token fxo_test"
     assert options["verify"] is True

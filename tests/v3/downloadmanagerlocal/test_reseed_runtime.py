@@ -278,8 +278,13 @@ def test_unverifiable_data_never_adds(environment, monkeypatch, change):
         monkeypatch.setattr(reseed, "request_pieces_torrent", lambda *_: torrent(b"target", name=b"other.mkv"))
     else:
         environment.plugin._iyuu_auto_downloader = "missing-target"
-    task, _ = execute(environment)
-    assert task["failed"] > 0
+    task, result = execute(environment)
+    if change in {"pieces", "layout"}:
+        assert task["failed"] == 0
+        assert result["cause_counts"]["not_applicable"] > 0
+        assert all(row["action_hint"] == "无需处理" for row in result["items"])
+    else:
+        assert task["failed"] > 0
     assert environment.additions == []
 
 

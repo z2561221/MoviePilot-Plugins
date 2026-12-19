@@ -111,7 +111,7 @@ class Card:
         return NotificationContent(
             title=self.title, fields=[NotificationField(label, str(value), full_width=wide)
                                       for label, value, wide in self.fields],
-            blocks=blocks, footer='来源：下载中心',
+            blocks=blocks,
         )
 
     def rich_payload(self):

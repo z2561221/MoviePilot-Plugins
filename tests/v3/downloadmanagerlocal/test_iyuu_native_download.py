@@ -13,7 +13,7 @@ import pytest
 from app.plugins.downloadmanagerlocal.adapter import hddolby
 from app.plugins.downloadmanagerlocal.adapter import iyuu_download as routes
 from app.plugins.downloadmanagerlocal.adapter import moviepilot as adapter
-from app.plugins.downloadmanagerlocal.service import iyuu
+from app.plugins.downloadmanagerlocal.service import iyuu, pieces
 from app.plugins.downloadmanagerlocal.utils.sensitive import mask_sensitive_url
 from bencode import bencode
 
@@ -270,6 +270,8 @@ def test_late_response_rechecks_identity_and_protection(monkeypatch, change):
 @pytest.fixture
 def hddolby_case(monkeypatch):
     plugin, service, config, legacy_downloads, additions = runtime_case(monkeypatch, "hxpt")
+    # 普通 API 替身固定返回 TARGET_HASH；杜比测试使用真实 bencode，必须核验真实原始 info 字节。
+    monkeypatch.setattr(iyuu, "torrent_info_hash", pieces.torrent_info_hash)
     config.update(id=19, name="杜比", url="https://www.uhddolby.com/")
     plugin.iyuu_helper.get_torrent_url = lambda _: (config["url"], None)
     info = {b"name": b"Movie.mkv", b"length": 1024, b"piece length": 16384, b"pieces": b"a" * 20}
@@ -325,7 +327,8 @@ def test_hddolby_selects_exact_id_and_checks_actual_info_hash(monkeypatch, hddol
     assert result is (outcome == "matching")
     assert len(additions) == int(outcome == "matching")
     assert browse_calls == [{"domain": "uhddolby.com", "page": 0}]
-    assert not legacy_downloads and not plugin._iyuu_error_caches and not plugin._iyuu_permanent_error_caches
+    assert not legacy_downloads and not plugin._iyuu_permanent_error_caches
+    assert bool(plugin._iyuu_error_caches) == (outcome in {"invalid_torrent", "no_ticket", "rate_limited"})
     if outcome in ("no_ticket", "stop_before_get"):
         assert not download_calls and not closed
     else:
@@ -458,8 +461,10 @@ def test_fetch_error_exposes_typed_receipt_without_changing_boolean_contract(mon
         accepted = iyuu.iyuu_download_torrent(plugin, {"sid": 1, "torrent_id": 29664, "info_hash": TARGET_HASH},
                                              service, "/seed", "", source_hash="mother", site_info=config)
     assert accepted is False and not additions
-    assert outcome == {"state": "failed", "message": "站点拒绝取种或缺少对应凭据（HTTP 403）",
-                       "stage": "fetch", "reason_code": "site_credentials"}
+    assert outcome["state"] == "failed" and outcome["stage"] == "fetch"
+    assert outcome["reason_code"] == "site_forbidden"
+    assert outcome["cause_category"] == "unknown" and outcome["http_status"] == 403
+    assert "HTTP 403" in outcome["message"] and outcome["retry_at"] is not None
 
 
 def test_wrong_torrent_cannot_reach_submission(monkeypatch):
