@@ -1,19 +1,19 @@
 {
   "schema_version": 1,
-  "revision": "ac2b06a481b67397421c4feb2b44695dd4047a18970a48bb535ed2b9d775e1f0",
-  "path": "dist/assets/rac2b06a481b67397421c4feb2b44695dd4047a18970a48bb535ed2b9d775e1f0",
+  "revision": "65ef258757a11491e3907445c5b086a33532b5d930419d308e3078128bd0516b",
+  "path": "dist/assets/r65ef258757a11491e3907445c5b086a33532b5d930419d308e3078128bd0516b",
   "files": {
-    "__federation_expose_AppPage-CGMl9VKp.js": "f46a28f35d9c7282d145c4264e99ee90ab3e8ecb20f3eda1263880cfc98dfa17",
+    "__federation_expose_AppPage-Cf-T00vq.js": "1774f70e46db286391fdcbaa2734c0e6df301b8c03d24731e1fc31b146c551e9",
     "__federation_expose_AppPage-rPHIZRHW.css": "49325ac08fb5f651b867ab56dfd85397b823b703f1ad03569a4dfb913caaeeb4",
     "__federation_expose_Config--0yitGcM.css": "b66293f7d5de2070b207dc68a46f069fff524e621539f77bd88ab83887f87e82",
     "__federation_expose_Config-CSZu4GUL.js": "cc669af4e02a6c65ec6c0537155046c5bd3318c42b39dcb998510e1c421f7c87",
-    "__federation_expose_Dashboard-2137iSia.css": "c3eb5e8dfb88762dc624e268f995e06344ae466fa3e71103221da0c24e374502",
-    "__federation_expose_Dashboard-Dl1PQXaQ.js": "b50806adfa7a339ca63bc2d94e8274589bff8b6660719986c3f467f489a62530",
-    "__federation_expose_Page-BKdn2azG.js": "3c5c6f1f505599232994272768a51bc33244f9b0f970251f4f51c9e7eb7010ca",
-    "__federation_expose_Page-D6S4bCzP.css": "de4aa78f168dd90e56e18445a5df35292f6d70e760dd24a186abf8fa5a2c7445",
+    "__federation_expose_Dashboard-CtNQp2Fn.js": "2b0a2f0f1f36922bb91c761b4a5dd734ffe282c5621fa8ab1f0f46149539e0cd",
+    "__federation_expose_Dashboard-W4r9eg6F.css": "db87ff1ee757c45768860c928ca26eb7058a00e98936da650f9a238d301315f5",
+    "__federation_expose_Page-Be4AfgWd.css": "599179aeb76f29da506666936aeba01a2d501d8e998ecb1cbd8c25f04168097d",
+    "__federation_expose_Page-_oC61LhL.js": "4be916c2cf1a8fd0c70e023c24acb5dc23de882263818968865e5d9c7262d28e",
     "__federation_fn_import-JrT3xvdd.js": "4776b5a84c2055e4a6907ebf7377f6abd86f26b7d520d685a13b40d5aa8538aa",
     "host-O692z1Ux.js": "4b785c1f4d2df0b424b7157c73a6f0264cdaad53cf5640065bf08813ba575872",
-    "remoteEntry.js": "39ab40751503ac6f9d919dd5d300d3f31d9fc1e5f5fb1a7345ad9625790128c6",
+    "remoteEntry.js": "97490caefbfca9e1c61352906733f5060273e5e440d6e91a69d069e7c5c245b9",
     "useRankDialog-J0kkgeYx.js": "a3e1f7e11dd7bb43c28b6f9a2aa08d2ae66e031488499276d9edff2b665328e3"
   }
 }

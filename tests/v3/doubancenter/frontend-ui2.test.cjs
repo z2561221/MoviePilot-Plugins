@@ -285,6 +285,137 @@ test('six detail actions have names; production CSS retains high specificity aft
   assert.doesNotMatch(source('Config.vue').split('<style scoped>')[1], /\.v-|\.mdi-/)
 })
 
+test('Dashboard keeps a compact header and stable progress slot; close clears each alert state', async () => {
+  const f = await fixture('Dashboard.vue')
+  try {
+    const header = f.byClass('dc-dash-header')[0]
+    assert.equal(header.children.find(node => node.type === 'VIcon').props.size, '18')
+    assert.equal(f.byClass('dc-dash-title')[0].text, '豆瓣中心')
+    assert.equal(header.children.some(node => ['VAvatar', 'VCardSubtitle'].includes(node.type)), false)
+    const slot = f.byClass('dc-progress-slot')[0], body = f.byClass('dc-dash-body')[0]
+    assert.equal(body.props.tabindex, '0')
+    for (const state of ['subscribeResult', 'refreshResult']) {
+      for (const message of ['首次反馈', '再次反馈']) {
+        f.state[state] = message; await tick()
+        const alert = f.all(node => node.type === 'VAlert' && node.props.text === message)[0]
+        assert.equal(alert.props.closable, '')
+        alert.props['onClick:close'](); await tick()
+        assert.equal(f.state[state], '')
+        assert.equal(f.all(node => node === alert).length, 0)
+      }
+    }
+    for (const state of ['loading', 'folioLoading']) {
+      f.state[state] = true; await tick()
+      assert.equal(f.byClass('dc-progress-slot')[0], slot)
+      assert.equal(f.byClass('dc-dash-body')[0], body)
+      f.state[state] = false; await tick()
+      assert.equal(f.byClass('dc-progress-slot')[0], slot)
+    }
+  } finally { f.close() }
+})
+
+test('Dashboard responds to its container and scrolls the body without changing timeline/rank structure', () => {
+  const text = source('Dashboard.vue'), css = text.split('<style scoped>')[1]
+  assert.match(css, /container: dc-dash \/ inline-size/)
+  assert.match(css, /grid-template-columns: repeat\(6, minmax\(0, 1fr\)\)/)
+  for (const [width, columns] of [[960, 'repeat(3, minmax(0, 1fr))'], [600, 'repeat(2, minmax(0, 1fr))'], [360, 'minmax(0, 1fr)']]) {
+    for (const type of ['container dc-dash', 'media']) {
+      const block = css.slice(css.indexOf('@' + type + ' (max-width: ' + width + 'px)'))
+      assert.ok(block.startsWith('@' + type), type + width)
+      assert.ok(block.split('}')[0].includes('grid-template-columns: ' + columns))
+    }
+  }
+  assert.match(css, /\.dc-dash \.dc-dash-body\.dc-dash-body \{[^}]*min-height: 0;[^}]*overflow-y: auto;[^}]*scrollbar-width: none/)
+  for (const name of ['dc-dash-body', 'dc-timeline-scroll', 'dc-action-dialog']) {
+    assert.ok(css.includes('.' + name + '::-webkit-scrollbar { display: none; }'))
+  }
+  assert.doesNotMatch(css, /\.v-|\.mdi-/)
+  assert.match(text, /dashboard_rank_keys\.slice\(0, 6\)/)
+  assert.match(text, /@click="showActionDialog\(rk, item\)"/)
+  assert.ok(text.indexOf('追影时间线</div>') < text.indexOf('dashboard_rank_keys.slice'))
+})
+
+test('detail keeps six ordered sections, neutral headings and stats, with plugin-owned chip limits', () => {
+  const text = source('page/PageContent.vue'), css = text.split('<style scoped>')[1]
+  for (const [index, name] of ['rank', 'blacklist', 'observe', 'history', 'logs', 'stats'].entries()) {
+    assert.match(css, new RegExp('\\.dc-section--' + name + ' \\{ order: ' + (index + 1)))
+  }
+  for (const name of ['dc-section-title', 'dc-stat-value']) {
+    const rule = css.split('.' + name + ' {')[1].split('}')[0]
+    assert.ok(rule.includes('color: rgba(var(--v-theme-on-surface), 0.88)'))
+    assert.ok(rule.includes('font-weight: 600'))
+  }
+  assert.equal((text.match(/size="16" class="dc-section-icon"/g) || []).length, 7)
+  assert.doesNotMatch(css, /dc-section-title::before|\.v-|\.mdi-/)
+  for (const name of ['dc-section', 'dc-stat-card', 'dc-rank-card']) {
+    const rule = css.split('.' + name + ' {')[1].split('}')[0]
+    assert.ok(rule.includes('rgba(var(--v-theme-on-surface), 0.02)'))
+    assert.ok(rule.includes('1px solid rgba(var(--v-theme-on-surface), 0.07)'))
+    assert.ok(rule.includes('border-radius: ' + (name === 'dc-section' ? 10 : 8) + 'px'))
+  }
+  assert.match(css, /\.dc-stat-value \{[^}]*font-variant-numeric: tabular-nums/)
+  assert.ok(text.includes(':style="{ color: page.rankColorOf(item.key) }"'))
+  assert.match(css, /\.dc-history-meta \.dc-rank-chip\.dc-rank-chip, \.dc-history-meta \.dc-meta-chip\.dc-meta-chip \{ max-width: min\(120px, 100%\)/)
+  assert.match(text, /class="dc-meta-chip mr-1"/)
+  assert.equal((text.match(/class="dc-pagination"/g) || []).length, 2)
+  assert.doesNotMatch(source('Page.vue'), /dc-nav|VList/)
+  assert.ok(source('Page.vue').includes('@click="emit(\'switch\')"'))
+})
+
+test('history and archive icon pagination retain page boundaries and invoke their original actions', async () => {
+  const f = await fixture('Page.vue')
+  try {
+    const page = f.state.page, calls = []
+    page.goPage = value => calls.push(['history', value])
+    page.goArchivePage = value => calls.push(['archive', value])
+    for (const [archive, key, label] of [[false, 'historyData', 'history'], [true, 'archiveData', 'archive']]) {
+      page.archivePage = archive
+      for (const current of [1, 2, 3]) {
+        page[key] = { items: [], total: 25, page: current, total_pages: 3 }; await tick()
+        const bar = f.byClass('dc-pagination')[0]
+        const buttons = bar.children.filter(node => node.type === 'VBtn')
+        assert.equal(f.byClass('dc-pagination-label')[0].text, current + ' / 3')
+        assert.deepEqual(buttons.map(node => node.props.icon), ['mdi-chevron-left', 'mdi-chevron-right'])
+        assert.deepEqual(buttons.map(node => node.props.disabled), [current === 1, current === 3])
+        for (const [index, button] of buttons.entries()) {
+          assert.equal(button.props.title, index ? '下一页' : '上一页')
+          assert.equal(button.props['aria-label'], button.props.title)
+          if (!button.props.disabled) {
+            button.props.onClick()
+            assert.deepEqual(calls.at(-1), [label, current + (index ? 1 : -1)])
+          }
+        }
+      }
+      page[key].total_pages = 1; await tick()
+      assert.equal(f.byClass('dc-pagination').length, 0)
+    }
+  } finally { f.close() }
+})
+
+test('both item dialogs keep primary flat subscription, tonal links and identical safe spacing', () => {
+  let dashboardDialogCss
+  for (const file of ['Dashboard.vue', 'page/PageActionDialog.vue']) {
+    const text = source(file), css = text.split('<style scoped>')[1]
+    const buttons = [...text.matchAll(/<VBtn\b[^>]*>[\s\S]*?<\/VBtn>/g)].map(match => match[0])
+    const subscribe = buttons.find(tag => tag.includes('>订阅</VBtn>'))
+    assert.match(subscribe, /variant="flat"/); assert.match(subscribe, /color="primary"/)
+    for (const action of ['doOpenTmdb', 'openSource']) assert.match(buttons.find(tag => tag.includes('@click="' + (file.startsWith('page/') ? 'page.' : '') + action + '"')), /variant="tonal"/)
+    assert.doesNotMatch(css, /\.v-|\.mdi-/)
+    const dialogCss = css.slice(css.indexOf('.dc-action-dialog.dc-action-dialog'), css.indexOf('@media (max-width: 960px)') < 0 ? css.indexOf('@media (max-width: 400px)') : css.indexOf('@media (max-width: 960px)'))
+    if (dashboardDialogCss) assert.equal(dialogCss, dashboardDialogCss)
+    else dashboardDialogCss = dialogCss
+    assert.ok(css.includes('max-width: min(420px, calc(100vw - 48px))'))
+    assert.ok(css.includes('max-height: calc(100dvh - 48px)'))
+    assert.ok(css.includes('.dc-action-dialog .dc-dialog-actions.dc-dialog-actions'))
+  }
+})
+
+test('rebuilt federation CSS retains Dashboard container queries, dialog spacing and detail chip limits', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'dist/federation.json')))
+  const builtCss = Object.keys(manifest.files).filter(name => name.endsWith('.css')).map(name => fs.readFileSync(path.join(root, manifest.path, name), 'utf8')).join('\n')
+  for (const token of ['@container dc-dash', '.dc-dash-body.dc-dash-body', '.dc-dialog-title.dc-dialog-title', '.dc-meta-chip.dc-meta-chip', '.dc-pagination-label']) assert.ok(builtCss.includes(token), token)
+})
+
 // Execute the installed Vuetify component; only CSS imports are inert in Node SSR.
 test('installed Vuetify comfortable toolbar renders a 56px content row', async () => {
   const context = vm.createContext({ console, setTimeout, clearTimeout, process })
