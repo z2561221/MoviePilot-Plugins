@@ -89,15 +89,12 @@ function diagnosticFacts(item) {
   ].filter(fact => hasValue(fact.value))
 }
 
-const retryFormatter = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit',
-  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
 function retryTime(value) {
   const timestamp = Number(value)
   if (!Number.isFinite(timestamp) || timestamp <= 0) return ''
   const date = new Date(timestamp * 1000)
   if (Number.isNaN(date.getTime())) return ''
-  const parts = Object.fromEntries(retryFormatter.formatToParts(date).map(part => [part.type, part.value]))
-  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`
+  return formatHistoryTime(timestamp)
 }
 
 const causeCounts = computed(() => history.state.data?.cause_counts ?? task.value.cause_counts ?? {})
@@ -247,7 +244,7 @@ defineExpose({ refresh, refreshing: computed(() => history.state.loading), handl
             </dl>
           </template>
           <dl class="dm-history-facts">
-            <template v-if="retryTime(item.retry_at)"><dt>下次可重试</dt><dd>{{ retryTime(item.retry_at) }}（本地时间）</dd></template>
+            <template v-if="retryTime(item.retry_at)"><dt>下次可重试</dt><dd>{{ retryTime(item.retry_at) }}（上海时间）</dd></template>
             <dt>站点</dt><dd>{{ item.site || '未记录站点' }}</dd>
             <dt>辅种来源</dt><dd>{{ item.provider === 'pieces' ? 'Pieces' : 'IYUU' }}</dd>
             <dt>来源下载器</dt><dd>{{ item.source_downloader || '未记录源下载器' }}</dd>

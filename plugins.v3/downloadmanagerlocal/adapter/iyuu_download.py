@@ -132,7 +132,7 @@ def detail_urls(site: dict, detail_template: str, identity: str, may_request) ->
     try:
         with client.response_manager(method="GET", url=page, allow_redirects=False) as response:
             if response is None:
-                raise SiteDownloadError("IYUU 详情页请求无响应", 0)
+                raise SiteDownloadError("IYUU 详情页请求无响应", 300, reason_code="site_unavailable")
             if response.status_code != 200:
                 raise response_error(response.content, response.status_code)
             error = response_error(response.content, 200)

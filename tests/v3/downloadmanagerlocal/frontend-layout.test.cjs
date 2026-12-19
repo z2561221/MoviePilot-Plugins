@@ -2429,6 +2429,37 @@ test('reseed polling preserves the expanded record when rows reorder and receipt
   } finally { view.close() }
 })
 
+test('reseed retry details always use Shanghai time and reject invalid timestamps', async () => {
+  const previousZone = process.env.TZ
+  process.env.TZ = 'America/New_York'
+  try {
+    for (const [retryAt, expected] of [[1700000000, '2023-11-15 06:13:20'],
+      ['1700000000', '2023-11-15 06:13:20'], [null, ''], [0, ''], [-1, ''], ['invalid', ''], [1e20, '']]) {
+      const task = { task_id: 'retry-time', status: 'completed' }
+      const view = fixture('ReseedTask', {}, { get: {
+        'reseed/history': () => ({ items: [task], total: 1 }),
+        'reseed/results': () => ({ task_id: task.task_id, task, total: 1, items: [
+          { source_name: '重试任务', state: 'failed', retry_at: retryAt },
+        ] }),
+      } })
+      try {
+        await settle()
+        view.all(node => node.type === 'VBtn' && view.text(node) === '明细')[0].props.onClick({ stopPropagation() {} })
+        await settle()
+        const expanded = view.all(node => String(node.props.class || '') === 'dm-history-expanded')[0]
+        const text = view.text(expanded)
+        assert.equal(text.includes('下次可重试'), Boolean(expected), String(retryAt))
+        if (expected) assert(text.includes(`${expected}（上海时间）`), text)
+        assert(!text.includes('本地时间'))
+        assert.deepEqual(view.errors, [])
+      } finally { view.close() }
+    }
+  } finally {
+    if (previousZone === undefined) delete process.env.TZ
+    else process.env.TZ = previousZone
+  }
+})
+
 function hasClass(node, name) {
   return String(node.props.class || '').split(' ').includes(name)
 }

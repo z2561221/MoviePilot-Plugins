@@ -151,6 +151,12 @@ def test_declarations_are_pure_static_complete_and_independent(rich, monkeypatch
         json.dumps(item.sample.variables, allow_nan=False)
     items[0].sample.variables['success'] = -1
     assert notification_types.build_notification_types()[0].sample.variables['success'] == 3
+    reseed_sample = next(item.sample for item in items if item.type == 'reseed')
+    assert reseed_sample.variables['pending'] == 0
+    assert reseed_sample.variables['cause_counts'] == {'success': 2, 'already_present': 5}
+    reseed_sample.variables['cause_counts']['success'] = -1
+    fresh = next(item.sample for item in notification_types.build_notification_types() if item.type == 'reseed')
+    assert fresh.variables['cause_counts'] == {'success': 2, 'already_present': 5}
 
 
 def test_sanitizer_rejects_invalid_types_reserved_keys_cycles_and_depth():

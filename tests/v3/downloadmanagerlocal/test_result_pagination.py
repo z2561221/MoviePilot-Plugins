@@ -3,10 +3,11 @@
 from collections import Counter
 from copy import deepcopy
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
-
-from app.plugins.downloadmanagerlocal.service import reseed
+from app.plugins.downloadmanagerlocal.service import reseed, reseed_results
+from app.plugins.downloadmanagerlocal.storage import reseed_history
 
 
 def fixture_store():
@@ -47,3 +48,114 @@ def test_missing_selected_page_is_not_hidden_by_cached_index():
     del stored["reseed_result_5"]
     with pytest.raises(ValueError, match="缺失"):
         reseed.results(plugin, task_id, 500, 15)
+
+
+def history_store():
+    """六轮各有一页结果，只有当前请求的轮次允许读取详情。"""
+    tasks = [{"task_id": f"{number:032x}", "status": "completed", "result_count": 1,
+              "created_at": number, "updated_at": number + 1} for number in range(1, 7)]
+    stored = {reseed.TASK_KEY: tasks[0], reseed_history.INDEX_KEY: {"items": tasks}}
+    for position, task in enumerate(tasks):
+        key = reseed_history.page_key(task["task_id"], 0) if position else "reseed_result_0"
+        stored[key] = {"task_id": task["task_id"], "items": [
+            {"state": "pending", "downloader": "QB", "target_hash": "target"}]}
+    reads = Counter()
+
+    def load(key):
+        reads[key] += 1
+        return deepcopy(stored.get(key))
+
+    return SimpleNamespace(get_data=load), stored, reads, tasks
+
+
+@pytest.mark.parametrize("offset,limit", [(0, 2), (2, 2), (6, 2), (0, 0)])
+def test_history_only_settles_requested_rounds(offset, limit):
+    plugin, _, reads, tasks = history_store()
+    page = reseed.history(plugin, offset, limit)
+    expected = tasks[offset:offset + limit]
+    assert page["total"] == len(tasks)
+    assert [item["task_id"] for item in page["items"]] == [item["task_id"] for item in expected]
+    assert page["retention_days"] == reseed_history.RETENTION_DAYS
+    assert page["max_runs"] == reseed_history.MAX_RUNS
+    allowed = {task["task_id"] for task in expected}
+    for position, task in enumerate(tasks):
+        key = reseed_history.page_key(task["task_id"], 0) if position else "reseed_result_0"
+        assert bool(reads[key]) == (task["task_id"] in allowed)
+        receipt_key = reseed_history.page_key(task["task_id"], 0) + "_receipts"
+        assert bool(reads[receipt_key]) == (task["task_id"] in allowed)
+
+
+def test_history_reuses_summaries_but_receipt_changes_recount_only_affected_round():
+    plugin, stored, reads, tasks = history_store()
+    first = reseed.history(plugin, limit=2)
+    assert [item["pending"] for item in first["items"]] == [1, 1]
+    reads.clear()
+    assert reseed.history(plugin, limit=2) == first
+    assert reads["reseed_result_0"] == 0
+    assert all(reads[reseed_history.page_key(task["task_id"], 0)] == 0 for task in tasks[1:])
+    task = tasks[1]
+    stored[reseed_history.page_key(task["task_id"], 0) + "_receipts"] = {
+        "QB::target": {"state": "verified", "message": "校验完成", "stage": "verification"}}
+    reads.clear()
+    changed = reseed.history(plugin, limit=2)
+    assert changed["total"] == len(tasks)
+    assert changed["items"][0] == first["items"][0]
+    assert changed["items"][1]["pending"] == 0 and changed["items"][1]["added"] == 1
+    assert changed["items"][1]["cause_counts"]["success"] == 1
+    assert reads["reseed_result_0"] == 0
+    assert reads[reseed_history.page_key(task["task_id"], 0)] == 1
+    reads.clear()
+    assert reseed.history(plugin, limit=2) == changed
+    assert reads[reseed_history.page_key(task["task_id"], 0)] == 0
+
+
+def test_history_reuses_complete_saved_summary_without_reading_result_pages():
+    plugin, stored, reads, tasks = history_store()
+    stored[reseed.TASK_KEY].update(added=0, failed=0, pending=1, skipped=0, cause_counts={"unknown": 1})
+    result = reseed.history(plugin, limit=1)
+    assert result["items"][0]["pending"] == 1
+    assert result["items"][0]["cause_counts"]["unknown"] == 1
+    assert reads["reseed_result_0"] == 0
+    assert result["total"] == len(tasks)
+
+
+def test_history_projects_rows_outside_task_lock(monkeypatch):
+    plugin, _, _, _ = history_store()
+    project = reseed_results.project_row
+    held = False
+
+    class TrackingLock:
+        def __enter__(self):
+            nonlocal held
+            assert not held
+            held = True
+
+        def __exit__(self, *_):
+            nonlocal held
+            held = False
+
+    def project_unlocked(*args, **kwargs):
+        assert not held, "历史结果投影不能持有任务锁"
+        return project(*args, **kwargs)
+
+    plugin._reseed_lock = TrackingLock()
+    projected = Mock(side_effect=project_unlocked)
+    monkeypatch.setattr(reseed_results, "project_row", projected)
+    assert len(reseed.history(plugin, limit=2)["items"]) == 2
+    assert projected.call_count == 2
+
+
+def test_history_follows_current_round_when_it_is_archived_during_query(monkeypatch):
+    plugin, stored, _, tasks = history_store()
+    receipts = reseed_history.receipts
+
+    def archive_during_read(owner, task_id):
+        if task_id == tasks[0]["task_id"]:
+            stored[reseed_history.page_key(task_id, 0)] = stored.pop("reseed_result_0")
+            stored[reseed.TASK_KEY] = {"task_id": "f" * 32, "result_count": 0}
+        return receipts(owner, task_id)
+
+    monkeypatch.setattr(reseed_history, "receipts", archive_during_read)
+    result = reseed.history(plugin, limit=1)
+    assert result["items"][0]["task_id"] == tasks[0]["task_id"]
+    assert result["items"][0]["pending"] == 1

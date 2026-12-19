@@ -53,7 +53,7 @@ def finish_target(plugin, service, download_id, source_hash, generation, force_v
                     if not reused and not stopped(plugin, generation):
                         plugin._rename_torrent(dl, dl_type, download_id, torrent_name, save_path_t)
         except Exception as e:
-            logger.error(f"IYUU辅种后重命名失败: {e}")
+            logger.error(f"IYUU辅种后重命名失败（{type(e).__name__}）")
 
     if stopped(plugin, generation):
         return False
@@ -68,6 +68,6 @@ def finish_target(plugin, service, download_id, source_hash, generation, force_v
                 trackers = get_tracker_urls(t, dl_type)
                 plugin._tag_torrent(dl, dl_type, download_id, tags, trackers)
         except Exception as e:
-            logger.error(f"IYUU辅种后打标签失败: {e}")
+            logger.error(f"IYUU辅种后打标签失败（{type(e).__name__}）")
 
     return True

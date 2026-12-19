@@ -33,7 +33,7 @@ from . import iyuu, pieces
 from .iyuu_cache import failure_entry, remember_failure
 from .notification_format import field
 from .reseed_notification import notify_reseed_result
-from .reseed_results import page_results, project_row
+from .reseed_results import history_counts, page_results, project_row
 from .reseed_state import task_lock as _lock
 
 TASK_KEY = "reseed_task"
@@ -128,24 +128,27 @@ def status(plugin):
 
 
 def history(plugin, offset=0, limit=20):
-    """仅读取实例内当前轮次与已归档摘要。"""
+    """先截取摘要页，结果结算不占用任务锁。"""
     with _lock(plugin):
         current = deepcopy(_load(plugin, TASK_KEY))
         items = reseed_history.index(plugin)
         if current.get("task_id"):
             items = [current, *[item for item in items if item["task_id"] != current["task_id"]]]
-        for item in items:
-            if item.get("result_count"):
-                archived = item["task_id"] != current.get("task_id")
-                _, _, counts, causes = page_results(plugin, item, archived, 0, 1, "all",
-                                                    {} if archived else _load(plugin, "reseed_verification"))
-                item.update(counts, cause_counts=causes)
-            item.setdefault("cause_counts", {})
-            item.setdefault("filter_summary", {})
-            for key in ("phase", "message"):
-                item[key] = reseed_history.safe_text(item.get(key, ""))
-        return {"items": items[offset:offset + limit], "total": len(items),
-                "retention_days": reseed_history.RETENTION_DAYS, "max_runs": reseed_history.MAX_RUNS}
+        total = len(items)
+        items = items[offset:offset + limit]
+        verifications = (deepcopy(_load(plugin, "reseed_verification"))
+                         if any(item["task_id"] == current.get("task_id") for item in items) else {})
+    for item in items:
+        if item.get("result_count"):
+            archived = item["task_id"] != current.get("task_id")
+            counts, causes = history_counts(plugin, item, archived, {} if archived else verifications)
+            item.update(counts, cause_counts=causes)
+        item.setdefault("cause_counts", {})
+        item.setdefault("filter_summary", {})
+        for key in ("phase", "message"):
+            item[key] = reseed_history.safe_text(item.get(key, ""))
+    return {"items": items, "total": total,
+            "retention_days": reseed_history.RETENTION_DAYS, "max_runs": reseed_history.MAX_RUNS}
 
 
 def _result_rows(plugin, task, archived=False):

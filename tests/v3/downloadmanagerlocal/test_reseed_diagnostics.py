@@ -2,6 +2,7 @@
 
 import json
 import threading
+from contextlib import contextmanager
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -18,6 +19,7 @@ from app.plugins.downloadmanagerlocal.model.reseed_outcome import capture
 from app.plugins.downloadmanagerlocal.service import (
     iyuu,
     iyuu_cache,
+    iyuu_postprocess,
     pieces,
     reseed,
     reseed_notification,
@@ -324,3 +326,237 @@ def test_hddolby_config_and_browse_failures_are_distinct(monkeypatch):
         hddolby.request_hddolby_iyuu_torrent({"url": "https://uhddolby.com/", "apikey": uuid4().hex},
                                             1, "", lambda: True)
     assert transient.value.cause_category == "transient"
+
+
+@pytest.fixture
+def download_loop(monkeypatch):
+    """保留真实取种循环、HTTP 分类、详情页解析与提交登记，只替换外部端口。"""
+    plugin, stored, _ = owner()
+    content = binary_torrent()
+    target_hash = pieces.torrent_info_hash(content)
+    site = {"id": 1, "url": "https://tracker.invalid/", "cookie": "fixture-cookie", "name": "fixture"}
+    seed = {"sid": 1, "torrent_id": 7, "info_hash": target_hash}
+    template = ["download.php?id={id}"]
+    plugin.iyuu_helper = SimpleNamespace(get_torrent_url=lambda _: (site["url"], template[0]),
+                                         get_site_info=lambda _: {})
+    plugin._iyuu_sites = []
+    for key in ("_iyuu_total", "_iyuu_realtotal", "_iyuu_fail", "_iyuu_cached", "_iyuu_exist"):
+        setattr(plugin, key, 0)
+    service = SimpleNamespace(name="TR", type="transmission", instance=SimpleNamespace(
+        get_torrents=lambda **_: ([], None),
+        get_completed_torrents=lambda **_: [{"hash": "mother", "addedDate": 12, "downloadDir": "/seed"}],
+    ))
+    plugin.service_info = lambda _: service
+    responses, requests, additions = {}, [], []
+
+    def fetch(url, **_):
+        requests.append(url)
+        status, body = responses[url]
+        return SimpleNamespace(status_code=status, content=body, close=Mock())
+
+    @contextmanager
+    def page_response(method, url, **kwargs):
+        assert method == "GET"
+        yield fetch(url, **kwargs)
+
+    def client(**_):
+        return SimpleNamespace(get_res=fetch, response_manager=page_response, close=Mock())
+
+    def submit(*_, **kwargs):
+        return kwargs["submit"](lambda _dl: additions.append(kwargs["content"]) or target_hash)
+
+    monkeypatch.setattr(moviepilot, "RequestUtils", client)
+    monkeypatch.setattr(iyuu_download, "RequestUtils", client)
+    monkeypatch.setattr(iyuu, "get_url_domain", lambda _: "tracker.invalid")
+    monkeypatch.setattr(iyuu, "check_site", lambda _: (False, ""))
+    monkeypatch.setattr(iyuu, "iyuu_download", submit)
+    monkeypatch.setattr(iyuu, "_finish_iyuu_pending", lambda *_: True)
+
+    def run():
+        return iyuu.iyuu_download_torrent(plugin, seed, service, "/seed", "",
+                                          source_hash="mother", site_info=site)
+
+    return SimpleNamespace(plugin=plugin, stored=stored, seed=seed, content=content, site=site,
+                           template=template, responses=responses, requests=requests, additions=additions, run=run)
+
+
+@pytest.mark.parametrize("status,body", [
+    (200, b"<html>Site error</html>"), (200, b""),
+    (200, b"not a torrent"), (404, b"<html>404 Not Found</html>"),
+])
+@pytest.mark.parametrize("cookie", ["fixture-cookie", ""])
+def test_direct_candidate_failure_reaches_details_and_adds_torrent(download_loop, status, body, cookie):
+    case = download_loop
+    case.site["cookie"] = cookie
+    base = case.site["url"]
+    case.responses.update({
+        base + "download.php?id=7": (status, body),
+        base + "details.php?id=7&hit=1": (200, b'<a href="download.php?id=7&amp;ticket=second">download</a>'),
+        base + "download.php?id=7&ticket=second": (200, case.content),
+    })
+    assert case.run() is True
+    assert case.requests == list(case.responses)
+    assert case.additions == [case.content]
+    assert case.plugin._iyuu_fail == 0 and not case.plugin._iyuu_error_caches
+
+
+@pytest.mark.parametrize("status,body", [
+    (200, b"<html>Site error</html>"), (200, b""),
+    (200, b"invalid torrent"), (404, b"not found"),
+])
+def test_details_candidate_failure_tries_second_download(download_loop, status, body):
+    case = download_loop
+    base = case.site["url"]
+    case.template[0] = "download.php?id={id}&hash={hash}"
+    case.responses.update({
+        base + "details.php?id=7&hit=1": (200, (b'<a href="download.php?id=7&amp;n=1">one</a>'
+                                                b'<a href="download.php?id=7&amp;n=2">two</a>')),
+        base + "download.php?id=7&n=1": (status, body),
+        base + "download.php?id=7&n=2": (200, case.content),
+    })
+    assert case.run() is True
+    assert case.requests == list(case.responses)
+    assert case.additions == [case.content]
+
+
+@pytest.mark.parametrize("second_succeeds", [False, True])
+def test_all_direct_candidates_precede_details_fallback(download_loop, monkeypatch, second_succeeds):
+    case = download_loop
+    base = case.site["url"]
+    candidates = iyuu._iyuu_download_candidates
+
+    def multiple_direct(*args, **kwargs):
+        if kwargs.get("force_page"):
+            return candidates(*args, **kwargs)
+        return "direct", [(base + "download.php?id=7", True),
+                          (base + "download.php?id=7&n=2", True)]
+
+    monkeypatch.setattr(iyuu, "_iyuu_download_candidates", multiple_direct)
+    case.responses.update({
+        base + "download.php?id=7": (200, b"<html>error</html>"),
+        base + "download.php?id=7&n=2": (200, case.content if second_succeeds else b"invalid"),
+    })
+    if not second_succeeds:
+        case.responses.update({
+            base + "details.php?id=7&hit=1": (200, b'<a href="download.php?id=7&amp;n=3">download</a>'),
+            base + "download.php?id=7&n=3": (200, case.content),
+        })
+    assert case.run() is True
+    assert case.requests == list(case.responses) and case.additions == [case.content]
+
+
+@pytest.mark.parametrize("hold", ["cancelled", "cooldown"])
+def test_candidate_failure_does_not_bypass_stop_or_cooldown(download_loop, monkeypatch, hold):
+    case = download_loop
+    base = case.site["url"]
+    case.responses[base + "download.php?id=7"] = (200, b"<html>error</html>")
+    if hold == "cancelled":
+        download = iyuu.download_torrent_content
+
+        def stop_after_response(**kwargs):
+            try:
+                return download(**kwargs)
+            finally:
+                case.plugin._event.set()
+
+        monkeypatch.setattr(iyuu, "download_torrent_content", stop_after_response)
+    else:
+        case.plugin._reseed_execution = SimpleNamespace(
+            wait_budget=Mock(side_effect=[True, False]), cooldown=Mock())
+    assert case.run() is False
+    assert case.requests == list(case.responses) and not case.additions
+    assert case.plugin._iyuu_fail == 0 and not case.plugin._iyuu_error_caches
+
+
+@pytest.mark.parametrize("route", ["direct", "details"])
+@pytest.mark.parametrize("status,body,reason", [
+    (401, b"", "site_credentials"), (200, b"<html>login</html>", "site_credentials"),
+    (429, b"", "site_rate_limited"),
+    (403, b"<html>Cloudflare challenge</html>", "site_rate_limited"),
+    (503, b"<html>maintenance</html>", "site_unavailable"),
+])
+def test_site_failure_stops_candidates_and_applies_cooldown(download_loop, route, status, body, reason):
+    case = download_loop
+    base = case.site["url"]
+    execution = SimpleNamespace(cooldown=Mock(), wait_budget=Mock(return_value=True))
+    case.plugin._reseed_execution = execution
+    if route == "details":
+        case.template[0] = "download.php?id={id}&hash={hash}"
+        case.responses[base + "details.php?id=7&hit=1"] = (
+            200, b'<a href="download.php?id=7">one</a><a href="download.php?id=7&amp;n=2">two</a>')
+    case.responses[base + "download.php?id=7"] = (status, body)
+    with capture() as outcome:
+        assert case.run() is False
+    assert case.requests == list(case.responses)
+    assert not case.additions and case.plugin._iyuu_fail == 1
+    assert outcome["reason_code"] == reason and outcome["http_status"] == status
+    execution.cooldown.assert_called_once_with("iyuu_site:1", 300)
+
+
+def test_exhausted_details_keep_last_structured_diagnostics_and_four_link_bound(download_loop):
+    case = download_loop
+    base = case.site["url"]
+    case.responses[base + "download.php?id=7"] = (200, b"<html>error</html>")
+    case.responses[base + "details.php?id=7&hit=1"] = (200, b"".join(
+        f'<a href="download.php?id=7&amp;n={n}">download</a>'.encode() for n in range(6)))
+    for n in range(4):
+        case.responses[base + f"download.php?id=7&n={n}"] = (200, b'{"code":-1}')
+    with capture() as outcome:
+        assert case.run() is False
+    assert case.requests == list(case.responses)
+    assert not case.additions and case.plugin._iyuu_fail == 1
+    assert outcome["response_kind"] == "json_error" and outcome["business_code"] == "-1"
+    assert outcome["http_status"] == 200 and outcome["reason_code"] == "site_business_error"
+    assert outcome["retry_at"] is not None
+
+
+def test_generic_details_error_preserves_structured_direct_diagnosis(download_loop, monkeypatch):
+    case = download_loop
+    base = case.site["url"]
+    case.responses[base + "download.php?id=7"] = (404, b"<html>404 Not Found</html>")
+    candidates = iyuu._iyuu_download_candidates
+
+    def broken_fallback(*args, **kwargs):
+        if kwargs.get("force_page"):
+            raise moviepilot.SiteDownloadError("IYUU 详情页模板无效", 0)
+        return candidates(*args, **kwargs)
+
+    monkeypatch.setattr(iyuu, "_iyuu_download_candidates", broken_fallback)
+    with capture() as outcome:
+        assert case.run() is False
+    assert outcome["http_status"] == 404 and outcome["response_kind"] == "html_other"
+    assert outcome["reason_code"] == "torrent_unavailable"
+
+
+@pytest.mark.parametrize("stage", ["rename", "tag"])
+def test_postprocess_exception_logs_only_type(monkeypatch, stage):
+    private = uuid4().hex
+    error_log = Mock()
+    monkeypatch.setattr(iyuu_postprocess.logger, "error", error_log)
+    plugin = SimpleNamespace(
+        _seed_skipverify=True, _seed_autostart=False,
+        _rename_enabled=stage == "rename", _tag_enabled=stage == "tag",
+        _register_seed_recheck=Mock(),
+        _rename_iyuu_torrent_by_source_record=Mock(return_value=False),
+        _rename_torrent=Mock(side_effect=RuntimeError(f"https://tracker.invalid/download?token={private}")),
+        _tag_torrent=Mock(side_effect=RuntimeError(f"Cookie: session={private}")),
+    )
+    service = SimpleNamespace(name="QB", type="qbittorrent", instance=SimpleNamespace(
+        get_torrents=lambda **_: ([{"name": "fixture", "save_path": "/seed"}], None)))
+    assert iyuu_postprocess.finish_target(plugin, service, "target", "source", 0,
+                                           stopped=lambda *_: False, is_downloader=lambda *_args, **_kw: True)
+    getattr(plugin, "_rename_torrent" if stage == "rename" else "_tag_torrent").assert_called_once()
+    error_log.assert_called_once()
+    assert private not in str(error_log.call_args_list)
+    assert "RuntimeError" in error_log.call_args.args[0]
+
+
+def test_pending_postprocess_exception_does_not_log_private_message(monkeypatch):
+    plugin, _, _ = owner()
+    private = uuid4().hex
+    error_log = Mock()
+    monkeypatch.setattr(iyuu.logger, "error", error_log)
+    service = SimpleNamespace(instance=SimpleNamespace(get_torrents=Mock(side_effect=RuntimeError(private))))
+    assert iyuu._finish_iyuu_pending(plugin, "target", {"expected_hash": "a" * 40}, service, 0) is False
+    error_log.assert_called_once()
+    assert private not in str(error_log.call_args_list) and "RuntimeError" in error_log.call_args.args[0]

@@ -605,9 +605,24 @@ def _fetch_iyuu_content(plugin, seed, site_info, download_page, expected_hash, g
         return False
 
     error_msg = "本站未返回可用的种子下载链接"
-    reason_code = "torrent_fetch_failed"
     tried = set()
-    while candidates:
+    while candidates or route_kind == "direct":
+        if _transfer_stopped(plugin, generation):
+            return False
+        if not candidates:
+            route_kind = "details"
+            try:
+                _, candidates = _iyuu_download_candidates(
+                    plugin, seed, site_info, download_page, may_request, force_page=True,
+                )
+            except SiteDownloadError as error:
+                if str(error) == "站点正在冷却":
+                    return rejected("skipped", str(error), "fetch", "site_wait")
+                if (_site_fetch_failure(error) or error.reason_code or error.response_kind
+                        or not isinstance(error_msg, SiteDownloadError)):
+                    error_msg = error
+                break
+            continue
         torrent_url, use_cookie = candidates.pop(0)
         if torrent_url in tried:
             continue
@@ -624,43 +639,33 @@ def _fetch_iyuu_content(plugin, seed, site_info, download_page, expected_hash, g
                 site_name=site_info.get("name") or "",
                 inspect_response=True,
             )
-            _, content, _, _, error_msg = downloaded
+            _, content, _, _, message = downloaded
         except SiteDownloadError as error:
-            return _record_iyuu_fetch_error(plugin, seed, generation, error, execution, budget_key, site=site_info)
+            content, message = None, error
         if _transfer_stopped(plugin, generation):
             return False
+        if str(message) == "站点正在冷却":
+            return rejected("skipped", str(message), "fetch", "site_wait")
         if content and is_torrent_content(content):
             try:
                 actual_hash = torrent_info_hash(content)
             except ValueError:
-                error_msg = "站点未返回有效种子文件"
+                message = SiteDownloadError("站点未返回有效种子文件", 0,
+                                            reason_code="torrent_fetch_failed", response_kind="invalid_torrent")
             else:
                 if actual_hash == expected_hash:
                     return content
-                error_msg = "种子 info_hash 与 IYUU 候选不一致"
-                reason_code = "torrent_hash_mismatch"
-        elif content:
-            return _record_iyuu_fetch_error(plugin, seed, generation, response_error(content),
-                                           execution, budget_key, site=site_info)
-        reason = _fetch_error_reason(error_msg)
-        if reason in {"site_credentials", "site_rate_limited", "site_unavailable"}:
-            reason_code = reason
+                message = SiteDownloadError("种子 info_hash 与 IYUU 候选不一致", 0,
+                                            reason_code="torrent_hash_mismatch")
+        elif not isinstance(message, SiteDownloadError):
+            message = response_error(content) if content or not message else message
+        if _site_fetch_failure(message):
+            error_msg = message
             break
-        if route_kind == "direct" and site_info.get("cookie"):
-            route_kind = "details"
-            try:
-                _, candidates = _iyuu_download_candidates(
-                    plugin, seed, site_info, download_page, may_request, force_page=True,
-                )
-            except SiteDownloadError as error:
-                if str(error) == "站点正在冷却":
-                    return rejected("skipped", str(error), "fetch", "site_wait")
-                fallback_reason = _fetch_error_reason(error)
-                if fallback_reason != "torrent_fetch_failed":
-                    reason_code = fallback_reason
-                    error_msg = error
+        if isinstance(message, SiteDownloadError) or not isinstance(error_msg, SiteDownloadError):
+            error_msg = message
 
-    return _record_iyuu_fetch_error(plugin, seed, generation, error_msg, execution, budget_key, reason_code, site=site_info)
+    return _record_iyuu_fetch_error(plugin, seed, generation, error_msg, execution, budget_key, site=site_info)
 
 
 def submit_verified_torrent(plugin, content, expected_hash, service, save_path, save_category,
@@ -853,7 +858,7 @@ def _finish_iyuu_pending(plugin, key, item, service, generation) -> bool:
         record_receipt(plugin, item, "added", "已确认添加，已提交后处理", "postprocess", "postprocess_completed")
         return True
     except Exception as error:
-        logger.error(f"IYUU辅种：目标 {download_id} 后处理未完成，保留续办记录：{error}")
+        logger.error(f"IYUU辅种：目标 {download_id} 后处理未完成，保留续办记录（{type(error).__name__}）")
         return False
 
 
@@ -886,7 +891,7 @@ def _resume_iyuu_postprocess(plugin, generation) -> None:
                 continue
             _finish_iyuu_pending(plugin, key, item, service, generation)
         except Exception as error:
-            logger.error(f"IYUU辅种：恢复目标 {key} 失败，保留记录：{error}")
+            logger.error(f"IYUU辅种：恢复目标 {key} 失败，保留记录（{type(error).__name__}）")
 
 
 def _postprocess_iyuu_target(plugin, service, download_id, source_hash, generation, force_verify=False) -> bool:
@@ -926,13 +931,13 @@ def iyuu_download(plugin, service: ServiceInfo, content: bytes,
                     if torrents:
                         return expected_hash
                 except Exception as err:
-                    logger.warning(f"IYUU辅种：按 expected_hash 查询任务失败：{expected_hash}，{err}")
+                    logger.warning(f"IYUU辅种：按 expected_hash 查询任务失败：{expected_hash}（{type(err).__name__}）")
             try:
                 torrent_hash = service.instance.get_torrent_id_by_tag(tags=tag)
                 if torrent_hash:
                     return torrent_hash
             except Exception as err:
-                logger.warning(f"IYUU辅种：按临时标签查询任务失败：tag={tag}，{err}")
+                logger.warning(f"IYUU辅种：按临时标签查询任务失败：tag={tag}（{type(err).__name__}）")
             return None
 
         try:
@@ -1033,6 +1038,14 @@ def _fetch_error_reason(message) -> str:
     return "torrent_fetch_failed"
 
 
+def _site_fetch_failure(message) -> bool:
+    """只有明确站点故障才终止本站候选，普通响应错误继续回退。"""
+    return (_fetch_error_reason(message) in {"site_credentials", "site_rate_limited", "site_unavailable"}
+            or (isinstance(message, SiteDownloadError)
+                and (message.cause_category == "configuration"
+                     or message.response_kind in {"html_login", "html_waf"})))
+
+
 def _record_iyuu_fetch_error(plugin, seed, generation, message, execution, budget_key, reason_code="torrent_fetch_failed", *, site=None):
     """Separate retryable resource failures from a site-wide hold."""
     if _transfer_stopped(plugin, generation):
@@ -1055,9 +1068,9 @@ def _record_iyuu_fetch_error(plugin, seed, generation, message, execution, budge
         "site_business_error": "站点返回业务错误",
         "download_ticket_missing": "站点未返回有效下载票据",
     }
-    if reason_code in {"site_credentials", "site_rate_limited", "site_unavailable"}:
-        if execution:
-            execution.cooldown(budget_key, 300)
+    if execution and (_site_fetch_failure(error or message)
+                      or reason_code in {"site_credentials", "site_rate_limited", "site_unavailable"}):
+        execution.cooldown(budget_key, (error.cooldown or 300) if error is not None else 300)
     plugin._iyuu_fail += 1
     status = re.search(r"(?:HTTP|状态码[:：]?)\s*(\d{3})\b", message or "", re.IGNORECASE)
     detail = safe_messages.get(reason_code, safe_messages["torrent_fetch_failed"])
@@ -1066,7 +1079,8 @@ def _record_iyuu_fetch_error(plugin, seed, generation, message, execution, budge
     if status:
         detail += f"（HTTP {status[1]}）"
     diagnostics = fields({"reason_code": reason_code, "http_status": int(status[1]) if status else None})
-    if error is not None and error.reason_code:
+    if error is not None and (error.reason_code or error.response_kind or error.http_status is not None
+                              or error.business_code or error.cause_category != "unknown"):
         diagnostics.update(error.diagnostics)
         detail = str(error)
     cached = _remember_iyuu_failure(plugin, seed.get("info_hash"), generation, site=site,
@@ -1105,7 +1119,7 @@ def iyuu_save_history(plugin, current_hash: str, downloader: str, success_torren
                 plugin.save_data(key=iyuu_source_key(seed_hash), value=current_hash)
         return True
     except Exception as e:
-        logger.error(f"IYUU辅种：保存历史失败：{e}")
+        logger.error(f"IYUU辅种：保存历史失败（{type(e).__name__}）")
         return False
 
 
