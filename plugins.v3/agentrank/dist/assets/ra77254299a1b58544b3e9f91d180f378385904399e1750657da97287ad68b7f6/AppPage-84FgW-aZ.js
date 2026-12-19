@@ -1,7 +1,7 @@
 import { importShared } from './__federation_fn_import-JrT3xvdd.js';
 import { _ as _export_sfc, s as savePluginConfig, i as isApiRequestCancellation } from './hostEntry-B4H9nPDC.js';
 import _sfc_main$2 from './__federation_expose_Config-CHaYb2BM.js';
-import _sfc_main$1 from './__federation_expose_Page-CEI2xAVz.js';
+import _sfc_main$1 from './__federation_expose_Page-C1yT2vLA.js';
 
 const {openBlock:_openBlock,createBlock:_createBlock,createVNode:_createVNode,resolveComponent:_resolveComponent,withCtx:_withCtx,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,createElementBlock:_createElementBlock} = await importShared('vue');
 

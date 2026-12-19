@@ -183,19 +183,6 @@ onBeforeUnmount(() => {
             <template #error><div class="ar-dashboard__image-fallback" /></template>
           </VImg>
           <div class="ar-dashboard__scrim" aria-hidden="true" />
-          <div class="ar-dashboard__hero-top">
-            <div class="ar-dashboard__badges">
-              <span>第 {{ String(selectedItem.rank || selectedIndex + 1).padStart(2, '0') }} 名</span>
-              <VChip size="x-small" variant="tonal" class="ar-dashboard__fit-score">{{ fitScoreText(selectedItem) }}</VChip>
-            </div>
-            <div class="ar-dashboard__badges">
-              <VChip class="ar-dashboard__glass-chip" v-if="selectedItem.in_library" size="x-small" variant="tonal">已入库</VChip>
-              <VChip class="ar-dashboard__glass-chip" v-if="selectedItem.in_library == null" size="x-small" variant="tonal">库状态未知</VChip>
-              <VChip class="ar-dashboard__glass-chip" v-if="selectedItem.subscribed" size="x-small" variant="tonal">已订阅</VChip>
-              <VChip class="ar-dashboard__glass-chip" v-if="selectedItem.watch_status === 'partial'" size="x-small" variant="tonal">部分观看</VChip>
-              <VChip class="ar-dashboard__glass-chip" v-if="selectedItem.watch_status === 'unwatched'" size="x-small" variant="tonal">未观看</VChip>
-            </div>
-          </div>
           <div class="ar-dashboard__feature">
             <div class="ar-dashboard__poster">
               <VImg v-if="selectedItem.poster_path" :key="selectedItem.poster_path" :src="selectedItem.poster_path" :alt="selectedItem.title + ' 海报'" class="ar-dashboard__poster-image" width="100%" height="100%" cover position="50% 22%"><template #error><div class="ar-dashboard__image-fallback ar-dashboard__poster-error"><VIcon icon="mdi-image-off-outline" size="32" /></div></template></VImg>
@@ -203,30 +190,38 @@ onBeforeUnmount(() => {
               <span class="ar-dashboard__poster-rank">#{{ String(selectedItem.rank || selectedIndex + 1).padStart(2, '0') }}</span>
             </div>
             <div class="ar-dashboard__hero-body">
-              <h2>{{ selectedItem.title }}</h2>
-              <div class="ar-dashboard__meta">{{ selectedItem.year || '年份未知' }} · {{ ({ movie: '电影', tv: '剧集', anime: '动漫' })[selectedItem.media_type] || '其他类型' }}</div>
+              <div class="ar-dashboard__hero-top">
+                <h2>{{ selectedItem.title }}</h2>
+                <VChip size="x-small" variant="tonal" class="ar-dashboard__fit-score">{{ fitScoreText(selectedItem) }}</VChip>
+                <div class="ar-dashboard__badges">
+                  <VChip class="ar-dashboard__glass-chip" v-if="selectedItem.in_library" size="x-small" variant="tonal">已入库</VChip>
+                  <VChip class="ar-dashboard__glass-chip" v-if="selectedItem.in_library == null" size="x-small" variant="tonal">库状态未知</VChip>
+                  <VChip class="ar-dashboard__glass-chip" v-if="selectedItem.subscribed" size="x-small" variant="tonal">已订阅</VChip>
+                  <VChip class="ar-dashboard__glass-chip" v-if="selectedItem.watch_status === 'partial'" size="x-small" variant="tonal">部分观看</VChip>
+                  <VChip class="ar-dashboard__glass-chip" v-if="selectedItem.watch_status === 'unwatched'" size="x-small" variant="tonal">未观看</VChip>
+                </div>
+              </div>
+              <div class="ar-dashboard__meta">{{ selectedItem.year || '年份未知' }} · {{ ({ movie: '电影', tv: '剧集', anime: '动漫' })[selectedItem.media_type] || '其他类型' }}<span v-for="tag in selectedItem.match_tags || []" :key="tag"> · {{ tag }}</span></div>
               <div class="ar-dashboard__curator">
-                <VAvatar size="28" color="primary" variant="flat"><VIcon icon="mdi-brain" size="16" /></VAvatar>
                 <div class="ar-dashboard__curator-copy">
                   <strong>{{ agentName }} · 策展评语</strong>
                   <div class="ar-dashboard__copy text-caption">推荐：{{ selectedItem.reason || selectedItem.summary }}</div>
                   <div class="ar-dashboard__copy text-caption">简介：{{ selectedItem.summary }}</div>
                 </div>
               </div>
+              <div class="ar-dashboard__controls">
+                <RecommendationActions
+                  :item="selectedItem"
+                  :loading-action="state.loading.action"
+                  :native-subscribe="nativeSubscribe"
+                  @like="candidateId => runItemAction(() => state.reactToRecommendation('like', candidateId), '已记录点赞')"
+                  @dislike="candidateId => runItemAction(() => state.reactToRecommendation('dislike', candidateId), '已记录点踩')"
+                  @subscribe="candidateId => runItemAction(() => state.subscribe(candidateId), '订阅操作已完成')"
+                  @native-subscribe-opened="candidateId => runItemAction(() => state.recordNativeDrawerOpened(candidateId), '已打开订阅设置')"
+                  @archive="candidateId => runItemAction(() => state.archive(candidateId), '已忽略推荐')"
+                />
+              </div>
             </div>
-          </div>
-          <div class="ar-dashboard__controls">
-            <div class="ar-dashboard__badges"><VChip class="ar-dashboard__glass-chip" v-for="tag in selectedItem.match_tags || []" :key="tag" size="x-small" variant="tonal">{{ tag }}</VChip></div>
-            <RecommendationActions
-              :item="selectedItem"
-              :loading-action="state.loading.action"
-              :native-subscribe="nativeSubscribe"
-              @like="candidateId => runItemAction(() => state.reactToRecommendation('like', candidateId), '已记录点赞')"
-              @dislike="candidateId => runItemAction(() => state.reactToRecommendation('dislike', candidateId), '已记录点踩')"
-              @subscribe="candidateId => runItemAction(() => state.subscribe(candidateId), '订阅操作已完成')"
-              @native-subscribe-opened="candidateId => runItemAction(() => state.recordNativeDrawerOpened(candidateId), '已打开订阅设置')"
-              @archive="candidateId => runItemAction(() => state.archive(candidateId), '已忽略推荐')"
-            />
           </div>
         </section>
         <div class="ar-dashboard__rail" role="group" aria-label="速切策展胶片">
@@ -250,7 +245,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.ar-dashboard.ar-dashboard.ar-dashboard { container: ar-dashboard / size; display: flex; flex-direction: column; width: 100%; max-width: 100%; height: 100%; max-height: 100%; min-height: 0; overflow: hidden; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 16px; background: rgba(var(--v-theme-surface), .72); backdrop-filter: blur(18px) saturate(135%); }
+.ar-dashboard.ar-dashboard.ar-dashboard { container: ar-dashboard / size; display: flex; flex-direction: column; width: 100%; max-width: 100%; height: 100%; max-height: 100%; min-height: 0; overflow: hidden; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 16px; background: transparent; }
 .ar-dashboard__header { display: flex; flex: 0 0 48px; align-items: center; gap: 8px; min-width: 0; padding: 0 10px 0 14px; }
 .ar-dashboard__heading { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .ar-dashboard__time { flex: 0 1 auto; font-size: 10px; opacity: .65; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -258,29 +253,30 @@ onBeforeUnmount(() => {
 .ar-dashboard .ar-dashboard__content.ar-dashboard__content { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 12px; overflow-x: hidden; overflow-y: auto; scrollbar-width: none; background: transparent; }
 .ar-dashboard__content::-webkit-scrollbar, .ar-dashboard__rail::-webkit-scrollbar { display: none; }
 .ar-dashboard .ar-dashboard__footer.ar-dashboard__footer { flex: 0 0 auto; min-height: 44px; padding: 4px 12px; gap: 8px; }
-.ar-dashboard__hero { position: relative; isolation: isolate; flex: 1 1 auto; min-height: 220px; display: flex; flex-direction: column; justify-content: space-between; gap: 14px; padding: 20px; border-radius: 13px; color: #fff; background: radial-gradient(ellipse at 80% 15%, #482d6c, #171325 70%); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16), 0 12px 32px rgba(0, 0, 0, .24); }
+.ar-dashboard__hero { position: relative; isolation: isolate; flex: 1 1 auto; min-height: 220px; display: flex; flex-direction: column; justify-content: flex-end; gap: 12px; padding: 22px; border-radius: 13px; color: #fff; background: radial-gradient(ellipse at 80% 15%, #482d6c, #171325 70%); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16), 0 12px 32px rgba(0, 0, 0, .2); }
 .ar-dashboard .ar-dashboard__backdrop.ar-dashboard__backdrop { position: absolute; inset: 0; z-index: -2; width: 100%; height: 100%; border-radius: inherit; }
 .ar-dashboard__image-fallback { width: 100%; height: 100%; background: radial-gradient(ellipse at 80% 15%, #482d6c, #171325 70%); }
-.ar-dashboard__scrim { position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: linear-gradient(90deg, rgba(9, 8, 18, .9), rgba(9, 8, 18, .38) 52%, rgba(9, 8, 18, .08)), linear-gradient(0deg, rgba(9, 8, 18, .92), transparent 72%); }
-.ar-dashboard__hero-top, .ar-dashboard__controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+.ar-dashboard__scrim { position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: linear-gradient(180deg, rgba(12, 10, 22, .05) 0%, rgba(12, 10, 22, .22) 40%, rgba(12, 10, 22, .86) 76%, rgba(12, 10, 22, .95) 100%), linear-gradient(90deg, rgba(12, 10, 22, .32), transparent 65%); }
+.ar-dashboard__hero-top, .ar-dashboard__controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .ar-dashboard__badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px; }
-.ar-dashboard .ar-dashboard__glass-chip.ar-dashboard__glass-chip { color: rgba(255, 255, 255, .86); background: rgba(16, 13, 26, .48); border: 1px solid rgba(255, 255, 255, .1); }
+.ar-dashboard .ar-dashboard__glass-chip.ar-dashboard__glass-chip { color: rgba(255, 255, 255, .86); background: rgba(16, 13, 26, .42); border: 1px solid rgba(255, 255, 255, .12); }
 .ar-dashboard .ar-dashboard__fit-score.ar-dashboard__fit-score { color: #eee7ff; background: rgba(var(--v-theme-primary), .32); border: 1px solid rgba(var(--v-theme-primary), .6); box-shadow: 0 0 18px rgba(var(--v-theme-primary), .2); }
-.ar-dashboard__fit-score { flex: 0 0 auto; margin-left: auto; }
-.ar-dashboard__feature { flex: 1 1 auto; display: flex; align-items: center; gap: 22px; min-width: 0; }
-.ar-dashboard__poster { position: relative; flex: 0 0 clamp(100px, 17cqw, 178px); aspect-ratio: 2 / 3; display: grid; place-items: center; overflow: hidden; border-radius: 11px; border: 1px solid rgba(255, 255, 255, .24); background: #191326; box-shadow: 0 18px 32px rgba(0, 0, 0, .5), 0 2px 8px rgba(0, 0, 0, .35); }
+.ar-dashboard__fit-score { flex: 0 0 auto; }
+.ar-dashboard__feature { display: flex; align-items: flex-end; gap: 20px; min-width: 0; }
+.ar-dashboard__poster { position: relative; flex: 0 0 clamp(92px, 13cqw, 136px); aspect-ratio: 2 / 3; display: grid; place-items: center; overflow: hidden; border-radius: 11px; border: 1px solid rgba(255, 255, 255, .24); background: #191326; box-shadow: 0 18px 32px rgba(0, 0, 0, .5), 0 2px 8px rgba(0, 0, 0, .35); }
 .ar-dashboard .ar-dashboard__poster-image.ar-dashboard__poster-image, .ar-dashboard .ar-dashboard__film-image.ar-dashboard__film-image { position: absolute; inset: 0; width: 100%; height: 100%; }
 .ar-dashboard__poster-error { display: grid; place-items: center; }
 .ar-dashboard__poster-rank { position: absolute; top: 8px; left: 8px; padding: 3px 7px; border: 1px solid rgba(255, 255, 255, .22); border-radius: 6px; background: rgba(14, 10, 26, .75); font-size: 11px; font-variant-numeric: tabular-nums; }
-.ar-dashboard__hero-body { flex: 1 1 auto; min-width: 0; max-width: 650px; }
-.ar-dashboard__hero-body h2 { font-size: clamp(22px, 3cqw, 34px); line-height: 1.25; overflow-wrap: anywhere; text-shadow: 0 2px 14px rgba(0, 0, 0, .35); }
-.ar-dashboard__meta { margin-top: 6px; color: rgba(255, 255, 255, .75); font-size: 12px; }
-.ar-dashboard__curator { display: flex; align-items: flex-start; gap: 10px; max-width: 560px; margin-top: 14px; padding: 10px 12px; border: 1px solid rgba(255, 255, 255, .12); border-left: 3px solid rgb(var(--v-theme-primary)); border-radius: 10px; background: rgba(18, 14, 30, .52); backdrop-filter: blur(14px); }
+.ar-dashboard__hero-body { flex: 1 1 auto; min-width: 0; max-width: 680px; }
+.ar-dashboard__hero-body h2 { font-size: clamp(22px, 3cqw, 32px); line-height: 1.2; overflow-wrap: anywhere; text-shadow: 0 2px 14px rgba(0, 0, 0, .45); }
+.ar-dashboard__meta { margin-top: 6px; color: rgba(255, 255, 255, .8); font-size: 12px; text-shadow: 0 1px 6px rgba(0, 0, 0, .45); }
+.ar-dashboard__curator { display: flex; align-items: flex-start; gap: 10px; max-width: 600px; margin-top: 10px; padding: 2px 0 2px 12px; border: 0; border-left: 3px solid rgb(var(--v-theme-primary)); border-radius: 0; background: transparent; }
 .ar-dashboard__curator-copy { min-width: 0; }
-.ar-dashboard__curator-copy strong { display: block; margin-bottom: 4px; font-size: 10px; color: rgba(255, 255, 255, .65); }
-.ar-dashboard__copy { white-space: normal; overflow-wrap: anywhere; line-height: 1.6; }
-.ar-dashboard__copy + .ar-dashboard__copy { margin-top: 5px; color: rgba(255, 255, 255, .65); }
-.ar-dashboard__controls :deep(.ar-actions) { max-width: 100%; margin-left: auto; color: #fff; }
+.ar-dashboard__curator-copy strong { display: block; margin-bottom: 3px; font-size: 11px; color: rgba(255, 255, 255, .74); }
+.ar-dashboard__copy { white-space: normal; overflow-wrap: anywhere; line-height: 1.55; text-shadow: 0 1px 8px rgba(0, 0, 0, .55); }
+.ar-dashboard__copy + .ar-dashboard__copy { margin-top: 3px; color: rgba(255, 255, 255, .76); }
+.ar-dashboard__controls { margin-top: 12px; }
+.ar-dashboard__controls :deep(.ar-actions) { max-width: 100%; justify-content: flex-start; color: #fff; }
 .ar-dashboard__rail { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); flex: 0 0 auto; gap: 8px; padding: 3px 0; overflow-x: auto; scrollbar-width: none; }
 .ar-dashboard__film { position: relative; isolation: isolate; display: flex; flex-direction: column; min-width: 0; min-height: 96px; padding: 9px; overflow: hidden; text-align: left; color: #fff; font: inherit; cursor: pointer; border: 1px solid rgba(255, 255, 255, .14); border-radius: 10px; background: radial-gradient(ellipse at 80% 15%, #482d6c, #171325 70%); transition: border-color .18s, box-shadow .18s, transform .18s; }
 .ar-dashboard .ar-dashboard__film-image.ar-dashboard__film-image { z-index: -2; }

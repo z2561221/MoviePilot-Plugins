@@ -595,10 +595,7 @@ def test_ranking_actions_keep_three_labels_and_wrap_without_container_collapse()
             line for line in component.splitlines()
             if line.startswith(f".{fit_score_class} {{")
         )
-        if name == "Dashboard.vue":
-            assert "margin-left: auto" in fit_score_rule
-        else:
-            assert "margin-left: auto" not in fit_score_rule
+        assert "margin-left: auto" not in fit_score_rule
     app_page = _read("AppPage.vue")
     page = _read("Page.vue")
     assert "<Page" in app_page
@@ -771,8 +768,8 @@ def test_dashboard_assigns_an_explicit_fourth_action_column_and_mobile_row():
     """仪表盘聚焦单部作品操作栏，并在窄屏提供横向 5 格速切轨，避免按钮挤压重叠。"""
     dashboard = _read("Dashboard.vue")
     assert ".ar-dashboard__hero-top, .ar-dashboard__controls { display: flex; flex-wrap: wrap;" in dashboard
-    assert ".ar-dashboard__controls :deep(.ar-actions) { max-width: 100%; margin-left: auto;" in dashboard
-    assert ".ar-dashboard__fit-score { flex: 0 0 auto; margin-left: auto; }" in dashboard
+    assert ".ar-dashboard__controls :deep(.ar-actions) { max-width: 100%; justify-content: flex-start;" in dashboard
+    assert ".ar-dashboard__fit-score { flex: 0 0 auto; }" in dashboard
     assert "@container ar-dashboard (max-width: 520px) or (max-height: 430px)" in dashboard
     assert 'class="ar-dashboard__film-image" width="100%" height="100%" cover' in dashboard
     assert ".ar-dashboard__rail { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));" in dashboard
@@ -1027,9 +1024,10 @@ def test_dashboard_fills_host_height_and_preserves_reachable_compact_content():
     content = dashboard.split(".ar-dashboard .ar-dashboard__content.ar-dashboard__content {", 1)[1].split("}", 1)[0]
     for declaration in ("flex: 1 1 auto", "min-height: 0", "display: flex", "overflow-y: auto", "scrollbar-width: none"):
         assert declaration in content
+    assert "background: transparent" in root
     hero = dashboard.split(".ar-dashboard__hero {", 1)[1].split("}", 1)[0]
     assert "flex: 1 1 auto" in hero and "min-height: 220px" in hero
-    assert "justify-content: space-between" in hero
+    assert "justify-content: flex-end" in hero
     assert ".ar-dashboard .ar-dashboard__footer.ar-dashboard__footer { flex: 0 0 auto" in dashboard
     assert "@container ar-dashboard (max-width: 680px)" in dashboard
     assert "@container ar-dashboard (max-width: 520px) or (max-height: 430px)" in dashboard
@@ -1061,7 +1059,8 @@ def test_discovery_document_flow_and_hero_never_clip_the_evidence_or_actions():
         assert "aspect-ratio: 2 / 3" in source
         border_width = "2.5px" if name == "Page.vue" else "3px"
         assert f"border-left: {border_width} solid rgb(var(--v-theme-primary))" in source
-        assert "backdrop-filter: blur(14px)" in source
+        assert "border: 0;" in source and "background: transparent;" in source
         assert "inset 0 1px 0 rgba(255, 255, 255, .16)" in source
-    assert "backdrop-filter: blur(18px) saturate(135%)" in page
+    assert "backdrop-filter: blur(12px)" in page
+    assert "rgba(var(--v-theme-surface), .72)" not in page
     assert "prefers-reduced-motion: reduce" in page

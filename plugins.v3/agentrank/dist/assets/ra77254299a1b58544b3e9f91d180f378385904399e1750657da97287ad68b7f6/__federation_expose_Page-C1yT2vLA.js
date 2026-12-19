@@ -1803,7 +1803,7 @@ return (_ctx, _cache) => {
 }
 
 };
-const RecommendationEvidence = /*#__PURE__*/_export_sfc(_sfc_main$2, [['__scopeId',"data-v-6984958a"]]);
+const RecommendationEvidence = /*#__PURE__*/_export_sfc(_sfc_main$2, [['__scopeId',"data-v-0025e21d"]]);
 
 const {resolveComponent:_resolveComponent,createVNode:_createVNode,createElementVNode:_createElementVNode,unref:_unref,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,withCtx:_withCtx,openBlock:_openBlock,createBlock:_createBlock,createCommentVNode:_createCommentVNode,mergeProps:_mergeProps,renderList:_renderList,Fragment:_Fragment,createElementBlock:_createElementBlock,normalizeClass:_normalizeClass,vShow:_vShow,withDirectives:_withDirectives,normalizeStyle:_normalizeStyle,withKeys:_withKeys} = await importShared('vue');
 
@@ -4694,7 +4694,7 @@ return (_ctx, _cache) => {
 }
 
 };
-const Component = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-e04bb8d5"]]);
+const Component = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-eba902e4"]]);
 
 const _sfc_main = createHostEntry(Component, { closeContainer: true });
 

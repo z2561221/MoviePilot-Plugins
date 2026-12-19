@@ -11,28 +11,26 @@ const _hoisted_3 = {
   class: "ar-dashboard__hero",
   "aria-label": "今日策展焦点"
 };
-const _hoisted_4 = { class: "ar-dashboard__hero-top" };
-const _hoisted_5 = { class: "ar-dashboard__badges" };
-const _hoisted_6 = { class: "ar-dashboard__badges" };
-const _hoisted_7 = { class: "ar-dashboard__feature" };
-const _hoisted_8 = { class: "ar-dashboard__poster" };
-const _hoisted_9 = { class: "ar-dashboard__image-fallback ar-dashboard__poster-error" };
-const _hoisted_10 = { class: "ar-dashboard__poster-rank" };
-const _hoisted_11 = { class: "ar-dashboard__hero-body" };
-const _hoisted_12 = { class: "ar-dashboard__meta" };
-const _hoisted_13 = { class: "ar-dashboard__curator" };
-const _hoisted_14 = { class: "ar-dashboard__curator-copy" };
+const _hoisted_4 = { class: "ar-dashboard__feature" };
+const _hoisted_5 = { class: "ar-dashboard__poster" };
+const _hoisted_6 = { class: "ar-dashboard__image-fallback ar-dashboard__poster-error" };
+const _hoisted_7 = { class: "ar-dashboard__poster-rank" };
+const _hoisted_8 = { class: "ar-dashboard__hero-body" };
+const _hoisted_9 = { class: "ar-dashboard__hero-top" };
+const _hoisted_10 = { class: "ar-dashboard__badges" };
+const _hoisted_11 = { class: "ar-dashboard__meta" };
+const _hoisted_12 = { class: "ar-dashboard__curator" };
+const _hoisted_13 = { class: "ar-dashboard__curator-copy" };
+const _hoisted_14 = { class: "ar-dashboard__copy text-caption" };
 const _hoisted_15 = { class: "ar-dashboard__copy text-caption" };
-const _hoisted_16 = { class: "ar-dashboard__copy text-caption" };
-const _hoisted_17 = { class: "ar-dashboard__controls" };
-const _hoisted_18 = { class: "ar-dashboard__badges" };
-const _hoisted_19 = {
+const _hoisted_16 = { class: "ar-dashboard__controls" };
+const _hoisted_17 = {
   class: "ar-dashboard__rail",
   role: "group",
   "aria-label": "速切策展胶片"
 };
-const _hoisted_20 = ["aria-pressed", "aria-label", "onClick"];
-const _hoisted_21 = { class: "ar-dashboard__film-top" };
+const _hoisted_18 = ["aria-pressed", "aria-label", "onClick"];
+const _hoisted_19 = { class: "ar-dashboard__film-top" };
 const {computed,onBeforeUnmount,onMounted,ref,watch} = await importShared('vue');
 
 
@@ -208,7 +206,6 @@ return (_ctx, _cache) => {
   const _component_VEmptyState = _resolveComponent("VEmptyState");
   const _component_VImg = _resolveComponent("VImg");
   const _component_VChip = _resolveComponent("VChip");
-  const _component_VAvatar = _resolveComponent("VAvatar");
   const _component_VCardText = _resolveComponent("VCardText");
   const _component_VSpacer = _resolveComponent("VSpacer");
   const _component_VCardActions = _resolveComponent("VCardActions");
@@ -298,88 +295,6 @@ return (_ctx, _cache) => {
                   }, null, -1)),
                   _createElementVNode("div", _hoisted_4, [
                     _createElementVNode("div", _hoisted_5, [
-                      _createElementVNode("span", null, "第 " + _toDisplayString(String(selectedItem.value.rank || selectedIndex.value + 1).padStart(2, '0')) + " 名", 1),
-                      _createVNode(_component_VChip, {
-                        size: "x-small",
-                        variant: "tonal",
-                        class: "ar-dashboard__fit-score"
-                      }, {
-                        default: _withCtx(() => [
-                          _createTextVNode(_toDisplayString(fitScoreText(selectedItem.value)), 1)
-                        ]),
-                        _: 1
-                      })
-                    ]),
-                    _createElementVNode("div", _hoisted_6, [
-                      (selectedItem.value.in_library)
-                        ? (_openBlock(), _createBlock(_component_VChip, {
-                            key: 0,
-                            class: "ar-dashboard__glass-chip",
-                            size: "x-small",
-                            variant: "tonal"
-                          }, {
-                            default: _withCtx(() => [...(_cache[8] || (_cache[8] = [
-                              _createTextVNode("已入库", -1)
-                            ]))]),
-                            _: 1
-                          }))
-                        : _createCommentVNode("", true),
-                      (selectedItem.value.in_library == null)
-                        ? (_openBlock(), _createBlock(_component_VChip, {
-                            key: 1,
-                            class: "ar-dashboard__glass-chip",
-                            size: "x-small",
-                            variant: "tonal"
-                          }, {
-                            default: _withCtx(() => [...(_cache[9] || (_cache[9] = [
-                              _createTextVNode("库状态未知", -1)
-                            ]))]),
-                            _: 1
-                          }))
-                        : _createCommentVNode("", true),
-                      (selectedItem.value.subscribed)
-                        ? (_openBlock(), _createBlock(_component_VChip, {
-                            key: 2,
-                            class: "ar-dashboard__glass-chip",
-                            size: "x-small",
-                            variant: "tonal"
-                          }, {
-                            default: _withCtx(() => [...(_cache[10] || (_cache[10] = [
-                              _createTextVNode("已订阅", -1)
-                            ]))]),
-                            _: 1
-                          }))
-                        : _createCommentVNode("", true),
-                      (selectedItem.value.watch_status === 'partial')
-                        ? (_openBlock(), _createBlock(_component_VChip, {
-                            key: 3,
-                            class: "ar-dashboard__glass-chip",
-                            size: "x-small",
-                            variant: "tonal"
-                          }, {
-                            default: _withCtx(() => [...(_cache[11] || (_cache[11] = [
-                              _createTextVNode("部分观看", -1)
-                            ]))]),
-                            _: 1
-                          }))
-                        : _createCommentVNode("", true),
-                      (selectedItem.value.watch_status === 'unwatched')
-                        ? (_openBlock(), _createBlock(_component_VChip, {
-                            key: 4,
-                            class: "ar-dashboard__glass-chip",
-                            size: "x-small",
-                            variant: "tonal"
-                          }, {
-                            default: _withCtx(() => [...(_cache[12] || (_cache[12] = [
-                              _createTextVNode("未观看", -1)
-                            ]))]),
-                            _: 1
-                          }))
-                        : _createCommentVNode("", true)
-                    ])
-                  ]),
-                  _createElementVNode("div", _hoisted_7, [
-                    _createElementVNode("div", _hoisted_8, [
                       (selectedItem.value.poster_path)
                         ? (_openBlock(), _createBlock(_component_VImg, {
                             key: selectedItem.value.poster_path,
@@ -392,7 +307,7 @@ return (_ctx, _cache) => {
                             position: "50% 22%"
                           }, {
                             error: _withCtx(() => [
-                              _createElementVNode("div", _hoisted_9, [
+                              _createElementVNode("div", _hoisted_6, [
                                 _createVNode(_component_VIcon, {
                                   icon: "mdi-image-off-outline",
                                   size: "32"
@@ -406,62 +321,118 @@ return (_ctx, _cache) => {
                             icon: "mdi-movie-open-outline",
                             size: "32"
                           })),
-                      _createElementVNode("span", _hoisted_10, "#" + _toDisplayString(String(selectedItem.value.rank || selectedIndex.value + 1).padStart(2, '0')), 1)
+                      _createElementVNode("span", _hoisted_7, "#" + _toDisplayString(String(selectedItem.value.rank || selectedIndex.value + 1).padStart(2, '0')), 1)
                     ]),
-                    _createElementVNode("div", _hoisted_11, [
-                      _createElementVNode("h2", null, _toDisplayString(selectedItem.value.title), 1),
-                      _createElementVNode("div", _hoisted_12, _toDisplayString(selectedItem.value.year || '年份未知') + " · " + _toDisplayString(({ movie: '电影', tv: '剧集', anime: '动漫' })[selectedItem.value.media_type] || '其他类型'), 1),
-                      _createElementVNode("div", _hoisted_13, [
-                        _createVNode(_component_VAvatar, {
-                          size: "28",
-                          color: "primary",
-                          variant: "flat"
+                    _createElementVNode("div", _hoisted_8, [
+                      _createElementVNode("div", _hoisted_9, [
+                        _createElementVNode("h2", null, _toDisplayString(selectedItem.value.title), 1),
+                        _createVNode(_component_VChip, {
+                          size: "x-small",
+                          variant: "tonal",
+                          class: "ar-dashboard__fit-score"
                         }, {
                           default: _withCtx(() => [
-                            _createVNode(_component_VIcon, {
-                              icon: "mdi-brain",
-                              size: "16"
-                            })
+                            _createTextVNode(_toDisplayString(fitScoreText(selectedItem.value)), 1)
                           ]),
                           _: 1
                         }),
-                        _createElementVNode("div", _hoisted_14, [
-                          _createElementVNode("strong", null, _toDisplayString(agentName.value) + " · 策展评语", 1),
-                          _createElementVNode("div", _hoisted_15, "推荐：" + _toDisplayString(selectedItem.value.reason || selectedItem.value.summary), 1),
-                          _createElementVNode("div", _hoisted_16, "简介：" + _toDisplayString(selectedItem.value.summary), 1)
+                        _createElementVNode("div", _hoisted_10, [
+                          (selectedItem.value.in_library)
+                            ? (_openBlock(), _createBlock(_component_VChip, {
+                                key: 0,
+                                class: "ar-dashboard__glass-chip",
+                                size: "x-small",
+                                variant: "tonal"
+                              }, {
+                                default: _withCtx(() => [...(_cache[8] || (_cache[8] = [
+                                  _createTextVNode("已入库", -1)
+                                ]))]),
+                                _: 1
+                              }))
+                            : _createCommentVNode("", true),
+                          (selectedItem.value.in_library == null)
+                            ? (_openBlock(), _createBlock(_component_VChip, {
+                                key: 1,
+                                class: "ar-dashboard__glass-chip",
+                                size: "x-small",
+                                variant: "tonal"
+                              }, {
+                                default: _withCtx(() => [...(_cache[9] || (_cache[9] = [
+                                  _createTextVNode("库状态未知", -1)
+                                ]))]),
+                                _: 1
+                              }))
+                            : _createCommentVNode("", true),
+                          (selectedItem.value.subscribed)
+                            ? (_openBlock(), _createBlock(_component_VChip, {
+                                key: 2,
+                                class: "ar-dashboard__glass-chip",
+                                size: "x-small",
+                                variant: "tonal"
+                              }, {
+                                default: _withCtx(() => [...(_cache[10] || (_cache[10] = [
+                                  _createTextVNode("已订阅", -1)
+                                ]))]),
+                                _: 1
+                              }))
+                            : _createCommentVNode("", true),
+                          (selectedItem.value.watch_status === 'partial')
+                            ? (_openBlock(), _createBlock(_component_VChip, {
+                                key: 3,
+                                class: "ar-dashboard__glass-chip",
+                                size: "x-small",
+                                variant: "tonal"
+                              }, {
+                                default: _withCtx(() => [...(_cache[11] || (_cache[11] = [
+                                  _createTextVNode("部分观看", -1)
+                                ]))]),
+                                _: 1
+                              }))
+                            : _createCommentVNode("", true),
+                          (selectedItem.value.watch_status === 'unwatched')
+                            ? (_openBlock(), _createBlock(_component_VChip, {
+                                key: 4,
+                                class: "ar-dashboard__glass-chip",
+                                size: "x-small",
+                                variant: "tonal"
+                              }, {
+                                default: _withCtx(() => [...(_cache[12] || (_cache[12] = [
+                                  _createTextVNode("未观看", -1)
+                                ]))]),
+                                _: 1
+                              }))
+                            : _createCommentVNode("", true)
                         ])
+                      ]),
+                      _createElementVNode("div", _hoisted_11, [
+                        _createTextVNode(_toDisplayString(selectedItem.value.year || '年份未知') + " · " + _toDisplayString(({ movie: '电影', tv: '剧集', anime: '动漫' })[selectedItem.value.media_type] || '其他类型'), 1),
+                        (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(selectedItem.value.match_tags || [], (tag) => {
+                          return (_openBlock(), _createElementBlock("span", { key: tag }, " · " + _toDisplayString(tag), 1))
+                        }), 128))
+                      ]),
+                      _createElementVNode("div", _hoisted_12, [
+                        _createElementVNode("div", _hoisted_13, [
+                          _createElementVNode("strong", null, _toDisplayString(agentName.value) + " · 策展评语", 1),
+                          _createElementVNode("div", _hoisted_14, "推荐：" + _toDisplayString(selectedItem.value.reason || selectedItem.value.summary), 1),
+                          _createElementVNode("div", _hoisted_15, "简介：" + _toDisplayString(selectedItem.value.summary), 1)
+                        ])
+                      ]),
+                      _createElementVNode("div", _hoisted_16, [
+                        _createVNode(RecommendationActions, {
+                          item: selectedItem.value,
+                          "loading-action": _unref(state).loading.action,
+                          "native-subscribe": __props.nativeSubscribe,
+                          onLike: _cache[0] || (_cache[0] = candidateId => runItemAction(() => _unref(state).reactToRecommendation('like', candidateId), '已记录点赞')),
+                          onDislike: _cache[1] || (_cache[1] = candidateId => runItemAction(() => _unref(state).reactToRecommendation('dislike', candidateId), '已记录点踩')),
+                          onSubscribe: _cache[2] || (_cache[2] = candidateId => runItemAction(() => _unref(state).subscribe(candidateId), '订阅操作已完成')),
+                          onNativeSubscribeOpened: _cache[3] || (_cache[3] = candidateId => runItemAction(() => _unref(state).recordNativeDrawerOpened(candidateId), '已打开订阅设置')),
+                          onArchive: _cache[4] || (_cache[4] = candidateId => runItemAction(() => _unref(state).archive(candidateId), '已忽略推荐'))
+                        }, null, 8, ["item", "loading-action", "native-subscribe"])
                       ])
                     ])
-                  ]),
-                  _createElementVNode("div", _hoisted_17, [
-                    _createElementVNode("div", _hoisted_18, [
-                      (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(selectedItem.value.match_tags || [], (tag) => {
-                        return (_openBlock(), _createBlock(_component_VChip, {
-                          class: "ar-dashboard__glass-chip",
-                          key: tag,
-                          size: "x-small",
-                          variant: "tonal"
-                        }, {
-                          default: _withCtx(() => [
-                            _createTextVNode(_toDisplayString(tag), 1)
-                          ]),
-                          _: 2
-                        }, 1024))
-                      }), 128))
-                    ]),
-                    _createVNode(RecommendationActions, {
-                      item: selectedItem.value,
-                      "loading-action": _unref(state).loading.action,
-                      "native-subscribe": __props.nativeSubscribe,
-                      onLike: _cache[0] || (_cache[0] = candidateId => runItemAction(() => _unref(state).reactToRecommendation('like', candidateId), '已记录点赞')),
-                      onDislike: _cache[1] || (_cache[1] = candidateId => runItemAction(() => _unref(state).reactToRecommendation('dislike', candidateId), '已记录点踩')),
-                      onSubscribe: _cache[2] || (_cache[2] = candidateId => runItemAction(() => _unref(state).subscribe(candidateId), '订阅操作已完成')),
-                      onNativeSubscribeOpened: _cache[3] || (_cache[3] = candidateId => runItemAction(() => _unref(state).recordNativeDrawerOpened(candidateId), '已打开订阅设置')),
-                      onArchive: _cache[4] || (_cache[4] = candidateId => runItemAction(() => _unref(state).archive(candidateId), '已忽略推荐'))
-                    }, null, 8, ["item", "loading-action", "native-subscribe"])
                   ])
                 ]),
-                _createElementVNode("div", _hoisted_19, [
+                _createElementVNode("div", _hoisted_17, [
                   (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(topItems.value, (item, index) => {
                     return (_openBlock(), _createElementBlock("button", {
                       key: item.candidate_id,
@@ -492,13 +463,13 @@ return (_ctx, _cache) => {
                         class: "ar-dashboard__film-scrim",
                         "aria-hidden": "true"
                       }, null, -1)),
-                      _createElementVNode("span", _hoisted_21, [
+                      _createElementVNode("span", _hoisted_19, [
                         _createElementVNode("span", null, _toDisplayString(String(index + 1).padStart(2, '0')), 1),
                         _createElementVNode("span", null, _toDisplayString(fitScoreText(item)), 1)
                       ]),
                       _createElementVNode("strong", null, _toDisplayString(item.title), 1),
                       _createElementVNode("small", null, _toDisplayString(itemStatus(item)), 1)
-                    ], 10, _hoisted_20))
+                    ], 10, _hoisted_18))
                   }), 128))
                 ])
               ], 64))
@@ -552,7 +523,7 @@ return (_ctx, _cache) => {
 }
 
 };
-const Component = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-b2fb6c54"]]);
+const Component = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-a6239e2a"]]);
 
 const _sfc_main = createHostEntry(Component, { closeContainer: false });
 
