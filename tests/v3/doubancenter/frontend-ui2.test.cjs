@@ -413,7 +413,18 @@ test('both item dialogs keep primary flat subscription, tonal links and identica
 test('rebuilt federation CSS retains Dashboard container queries, dialog spacing and detail chip limits', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'dist/federation.json')))
   const builtCss = Object.keys(manifest.files).filter(name => name.endsWith('.css')).map(name => fs.readFileSync(path.join(root, manifest.path, name), 'utf8')).join('\n')
-  for (const token of ['@container dc-dash', '.dc-dash-body.dc-dash-body', '.dc-dialog-title.dc-dialog-title', '.dc-meta-chip.dc-meta-chip', '.dc-pagination-label']) assert.ok(builtCss.includes(token), token)
+  for (const token of ['@container dc-dash', '.dc-dash-body.dc-dash-body', '.dc-dialog-title.dc-dialog-title', '.dc-meta-chip.dc-meta-chip', '.dc-pagination-label', '.dc-settings-dialog-card.dc-settings-dialog-card']) assert.ok(builtCss.includes(token), token)
+})
+
+test('AppPage wraps Config dialog in an opaque VCard and keeps full-page framing clean', () => {
+  const appText = source('AppPage.vue')
+  const pageText = source('Page.vue')
+  assert.match(appText, /<VCard class="dc-settings-dialog-card" rounded="lg">/)
+  assert.match(appText, /\.dc-app-page \{[^}]*padding: 0;/)
+  assert.match(pageText, /props\.appPage \? '豆瓣中心' : '豆瓣中心 · 运行详情'/)
+  assert.match(pageText, /\.dc-page--archive \.dc-flow \{[^}]*scrollbar-width: none/)
+  assert.doesNotMatch(appText.split('<style scoped>')[1], /\.v-|\.mdi-/)
+  assert.doesNotMatch(pageText.split('<style scoped>')[1], /\.v-|\.mdi-/)
 })
 
 // Execute the installed Vuetify component; only CSS imports are inert in Node SSR.

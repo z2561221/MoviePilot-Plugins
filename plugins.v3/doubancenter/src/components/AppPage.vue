@@ -91,19 +91,21 @@ async function saveSettings(config) {
     />
 
     <VDialog v-model="settingsDialog" :max-width="configDialogMaxWidth" :persistent="savingSettings || loadingSettings">
-      <VProgressLinear v-if="loadingSettings" indeterminate color="primary" />
-      <Config
-        v-if="!loadingSettings"
-        :host-sdk="host.sdk"
-      :api="host.api"
-        :plugin-id="host.pluginId"
-      :source-plugin-id="props.sourcePluginId"
-        :initial-config="settingsConfig"
-        :show_switch="false"
-        @layout="onConfigLayout"
-        @save="saveSettings"
-        @close="settingsDialog = false"
-      />
+      <VCard class="dc-settings-dialog-card" rounded="lg">
+        <VProgressLinear v-if="loadingSettings" indeterminate color="primary" height="2" />
+        <Config
+          v-if="!loadingSettings"
+          :host-sdk="host.sdk"
+          :api="host.api"
+          :plugin-id="host.pluginId"
+          :source-plugin-id="props.sourcePluginId"
+          :initial-config="settingsConfig"
+          :show_switch="false"
+          @layout="onConfigLayout"
+          @save="saveSettings"
+          @close="settingsDialog = false"
+        />
+      </VCard>
     </VDialog>
 
     <VSnackbar v-model="snackbar.show" :color="snackbar.color" timeout="5000">
@@ -113,6 +115,6 @@ async function saveSettings(config) {
 </template>
 
 <style scoped>
-.dc-app-page { width: 100%; min-width: 0; max-width: 1800px; margin: 0 auto; padding: 16px; background: transparent; }
-@media (max-width: 600px) { .dc-app-page { padding: 8px; } }
+.dc-app-page { width: 100%; min-width: 0; padding: 0; background: transparent; }
+.dc-settings-dialog-card.dc-settings-dialog-card { overflow: hidden; border: 1px solid rgba(var(--v-theme-on-surface), 0.08); }
 </style>
