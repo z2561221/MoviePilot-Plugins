@@ -9,7 +9,7 @@ from app.sdk.events import Event, eventmanager
 
 from .controller.api import build_api_routes, config_response, status_response
 from .model.config import default_config
-from .model.frontend_assets import federation_assets_path
+from .adapter.frontend_assets import federation_assets_path
 from .service.lifecycle import build_services, initialize_plugin, stop_plugin
 
 

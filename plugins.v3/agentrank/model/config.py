@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from .identity import EmbyIdentity
-from ..service.prompt import (
+from .prompt_defaults import (
     DEFAULT_AGENT_PROMPT,
     DEFAULT_COPY_PROMPT,
     DEFAULT_CRITIC_PROMPT,

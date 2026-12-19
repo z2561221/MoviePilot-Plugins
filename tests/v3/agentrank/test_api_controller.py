@@ -519,6 +519,57 @@ def test_attribution_routes_accept_any_logged_in_user_for_configured_profile():
     ]
 
 
+def test_lazy_conversation_uses_service_factory_and_caches_adapter(monkeypatch):
+    """迁移后仍延迟解析适配器，完整传递配置且仅装配一次。"""
+    adapter_module = importlib.import_module(f"{PACKAGE_NAME}.adapter.agent")
+    calls = []
+    adapter = object()
+
+    def factory():
+        calls.append(True)
+        return adapter
+
+    monkeypatch.setattr(adapter_module, "AgentRankAgentAdapter", factory)
+    plugin = FakePlugin()
+    plugin._config.update({
+        "conversation_message_limit": 37,
+        "agent_display_name": "  实验室   推荐员  ",
+        "persona_preset": "custom",
+        "persona_prompt": "先说明可核对的证据。",
+    })
+    controller = AgentRankApiController(plugin)
+    service = controller._conversation_service()
+    assert service is plugin._conversation
+    assert controller._conversation_service() is service
+    assert calls == [True]
+    assert service._repository is plugin._repository
+    assert service._agent_adapter is adapter
+    assert service._plugin is plugin
+    assert service._message_limit == 37
+    assert service._agent_name == "实验室 推荐员"
+    assert service._persona_prompt == plugin._config["persona_prompt"]
+    assert service.started is False
+
+
+def test_lazy_conversation_checks_repository_before_adapter_creation(monkeypatch):
+    """仓储未就绪保持 503，提前注入的会话仍直接复用。"""
+    adapter_module = importlib.import_module(f"{PACKAGE_NAME}.adapter.agent")
+
+    def forbidden_factory():
+        raise AssertionError("adapter must not be created")
+
+    monkeypatch.setattr(adapter_module, "AgentRankAgentAdapter", forbidden_factory)
+    plugin = FakePlugin()
+    plugin._repository = None
+    controller = AgentRankApiController(plugin)
+    with pytest.raises(ApiContractError) as caught:
+        controller._conversation_service()
+    assert caught.value.status_code == 503
+    assert caught.value.code == "runtime_unavailable"
+    plugin._conversation = object()
+    assert controller._conversation_service() is plugin._conversation
+
+
 def test_conversation_endpoints_allow_profiles_and_pass_actor_privilege():
     """对话读写允许配置画像，并把真实操作者与管理员标志传给服务。"""
 

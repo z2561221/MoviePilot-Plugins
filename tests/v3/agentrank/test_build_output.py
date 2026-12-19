@@ -75,3 +75,12 @@ def test_cleanup_follows_the_resolved_output_directory(tmp_path, absolute):
     assert (output / revision / "keep.js").read_text() == "keep"
     assert f"./r{manifest['revision']}/remoteEntry.js" in (output / "assets/remoteEntry.js").read_text()
     assert not (original / "federation.json").exists()
+    from app.plugins.agentrank.adapter.frontend_assets import federation_assets_path
+
+    assert federation_assets_path(project) == "dist/assets"
+    assert federation_assets_path(tmp_path) == "dist/assets"
+    # 后端按插件 dist 目录读取同一构建清单，迁层后继续识别构建产物。
+    shipped = tmp_path / "shipped"
+    shipped.mkdir()
+    shutil.copytree(output, shipped / "dist")
+    assert federation_assets_path(shipped) == manifest["path"]

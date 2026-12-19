@@ -54,6 +54,22 @@ build_analysis_comment_prompt = prompt_module.build_analysis_comment_prompt
 build_conversation_prompt = prompt_module.build_conversation_prompt
 
 
+@pytest.mark.parametrize("name", [
+    "AGENT_DISPLAY_NAME_DEFAULT", "CONTINUATION_COPY_GUIDANCE",
+    "DEFAULT_AGENT_PROMPT", "DEFAULT_COPY_PROMPT", "DEFAULT_CRITIC_PROMPT",
+    "DEFAULT_PERSONA_PROMPT", "DEFAULT_PROFILE_PROMPT", "DEFAULT_RANKING_PROMPT",
+    "LEGACY_DEFAULT_AGENT_PROMPT", "LEGACY_PLAYBACK_DEFAULT_AGENT_PROMPT",
+    "LEGACY_SUBSCRIPTION_DEFAULT_AGENT_PROMPT", "PERSONA_PRESET_NAMES",
+    "PERSONA_PROMPT_PRESETS", "configured_agent_display_name", "effective_persona_prompt",
+])
+def test_prompt_defaults_reexports_preserve_original_objects(name):
+    """旧 service 导入仍得到同一对象，配置无需反向依赖 service。"""
+    defaults = importlib.import_module(f"{PACKAGE_NAME}.model.prompt_defaults")
+    assert getattr(prompt_module, name) is getattr(defaults, name)
+    if hasattr(config_module, name):
+        assert getattr(config_module, name) is getattr(defaults, name)
+
+
 def _support_context():
     """构造可重放的同策略补位上下文。"""
     profile_id = "emby:home:user-1"

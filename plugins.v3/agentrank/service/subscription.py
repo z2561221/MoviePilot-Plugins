@@ -61,9 +61,9 @@ class SubscriptionService:
     @staticmethod
     def _default_subscribe_chain() -> Any:
         """创建当前 MoviePilot SubscribeChain。"""
-        from app.chain.subscribe import SubscribeChain
+        from ..adapter.subscription import default_subscribe_chain
 
-        return SubscribeChain()
+        return default_subscribe_chain()
 
     @staticmethod
     def _default_media_factory() -> Callable[..., Any]:

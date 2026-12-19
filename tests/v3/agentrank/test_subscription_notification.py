@@ -467,6 +467,32 @@ def test_notification_type_is_shared_by_ranking_failure_and_pending_messages():
     assert all(message["mtype"] is MessageType.Manual for message in plugin.messages)
 
 
+def test_default_subscription_chain_resolves_host_factory_on_each_call(monkeypatch):
+    """适配器模块已加载后替换宿主模块/工厂，service 仍读取最新替身。"""
+    importlib.import_module(f"{PACKAGE_NAME}.adapter.subscription")
+    host_module = ModuleType("app.chain.subscribe")
+    first = FakeSubscribeChain()
+    second = FakeSubscribeChain(exists=True)
+    host_module.SubscribeChain = lambda: first
+    monkeypatch.setitem(sys.modules, "app.chain.subscribe", host_module)
+    assert SubscriptionService._default_subscribe_chain() is first
+    host_module.SubscribeChain = lambda: second
+    assert SubscriptionService._default_subscribe_chain() is second
+
+
+def test_default_subscription_chain_does_not_hide_host_factory_failure(monkeypatch):
+    """默认工厂失败保持可见，不伪造可用链或绕过安全闸。"""
+    host_module = ModuleType("app.chain.subscribe")
+
+    def failed_factory():
+        raise RuntimeError("subscription chain unavailable")
+
+    host_module.SubscribeChain = failed_factory
+    monkeypatch.setitem(sys.modules, "app.chain.subscribe", host_module)
+    with pytest.raises(RuntimeError, match="subscription chain unavailable"):
+        SubscriptionService._default_subscribe_chain()
+
+
 def test_manual_subscription_passes_username_and_identifiers_after_all_gates():
     """A valid board item calls exists then add with the target username."""
     plugin = FakePlugin()
