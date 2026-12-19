@@ -103,7 +103,7 @@ class Card:
     blocks: tuple = ()
     links: tuple = ()
     variables: dict = data_field(default_factory=dict)
-    footer: str = '来源：豆瓣中心'
+    footer: str = ''
 
     def content(self):
         """每次生成独立的宿主内容对象，不与模板样本共享可变字段。"""
@@ -113,7 +113,7 @@ class Card:
             blocks=[NotificationBlock(title=title, text=text, collapsed=collapsed)
                     for title, text, collapsed in self.blocks],
             links=[NotificationLink(label=label, url=url) for label, url in self.links],
-            footer=self.footer,
+            footer=self.footer or None,
         )
 
     def rich_payload(self):
@@ -139,12 +139,15 @@ class Card:
             if urlsplit(url).scheme in ('http', 'https'):
                 rows.append(f'<a href="{html.escape(url, quote=True)}">{show(label)}</a>'
                             if html_mode else f'{show(label)}：{url}')
+        footer = show(self.footer) if self.footer else ''
         for row in rows:
-            if utf16_length('\n'.join([*lines, row, show(self.footer)])) > 3500:
+            candidate = [*lines, row, footer] if footer else [*lines, row]
+            if utf16_length('\n'.join(candidate)) > 3500:
                 lines.append('其余内容请查看插件详情')
                 break
             lines.append(row)
-        lines.append(show(self.footer))
+        if footer:
+            lines.append(footer)
         return '\n'.join(lines)
 
 

@@ -62,11 +62,14 @@ class NotificationContent:
     footer: str = None
 
     def plain_text(self):
-        return '\n'.join([
+        parts = [
             *[f'{item.label}：{item.value}' for item in self.fields],
             *[f'{item.title}\n{item.text}' for item in self.blocks],
-            *[f'{item.label}：{item.url}' for item in self.links], self.footer or '',
-        ])
+            *[f'{item.label}：{item.url}' for item in self.links],
+        ]
+        if self.footer:
+            parts.append(self.footer)
+        return '\n'.join(parts)
 
 
 @dataclass
@@ -114,7 +117,8 @@ def assert_rich(payload, kind):
     assert isinstance(payload['rich_content'], NotificationContent)
     assert payload['title'] == payload['rich_content'].title
     assert payload['text'] == payload['rich_content'].plain_text()
-    assert payload['rich_content'].footer == '来源：豆瓣中心'
+    assert payload['rich_content'].footer is None
+    assert '来源：豆瓣中心' not in payload['text']
     assert payload['template_vars'] == fmt.sanitize_template_vars(payload['template_vars'])
     json.dumps(payload['template_vars'], allow_nan=False)
     assert payload['mtype'] in (MessageType.Plugin, MessageType.Subscribe)
@@ -158,6 +162,8 @@ def test_five_static_samples_have_no_io_and_no_shared_state(rich, monkeypatch):
         assert isinstance(item, PluginNotificationType)
         assert item.name and item.description and item.sample.title
         assert item.sample.text == item.sample.content.plain_text()
+        assert item.sample.content.footer is None
+        assert '来源：豆瓣中心' not in item.sample.text
         assert item.sample.variables == fmt.sanitize_template_vars(item.sample.variables)
     kinds[0].sample.variables['status'] = '污染'
     kinds[0].sample.content.fields[0].value = '污染'
@@ -212,7 +218,8 @@ def test_cards_escape_only_html_boundary_and_remain_frozen(rich):
         card.title = '修改'
     huge = fmt.Card('测试', 'observation_action', blocks=(('<说明>', '<&>😀\n' * 1000, False),))
     assert fmt.utf16_length(huge.render(html_mode=True)) < 4096
-    assert huge.render(html_mode=True).endswith('来源：豆瓣中心')
+    assert '来源：豆瓣中心' not in huge.render(html_mode=True)
+    assert huge.render(html_mode=True).endswith('其余内容请查看插件详情')
 
 
 @pytest.mark.parametrize('authorized,busy', [(False, False), (False, True), (True, True)])
