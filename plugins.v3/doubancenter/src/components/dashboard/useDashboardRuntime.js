@@ -6,7 +6,7 @@ import { sourceDescriptor } from '../source'
 import { useRankMediaActions } from '../useRankMediaActions'
 import { useRankDialog } from '../useRankDialog'
 import { useRequestScope } from '../useRequestScope'
-import { observationProgress, radarLetters } from '../mediaPresentation'
+import { mediaIdentity, observationProgress, radarLetters } from '../mediaPresentation'
 
 
 export function useDashboardRuntime(props) {
@@ -54,13 +54,7 @@ export function useDashboardRuntime(props) {
       for (const { rk, items } of lists) {
         const item = items[i]
         if (!item) continue
-        const id = (item.media_source && item.media_id)
-          ? `${item.media_source}:${item.media_id}`
-          : (item.tmdbid || item.tmdb_id)
-            ? `tmdb:${item.tmdbid || item.tmdb_id}`
-            : item.douban_id
-              ? `douban:${item.douban_id}`
-              : `${String(item.title || '').trim().toLowerCase()}|${item.year || ''}`
+        const id = mediaIdentity({ ...item, media_type: mediaTypeOf(rk, item) })
         if (seen.has(id)) continue
         seen.add(id)
         merged.push({ ...item, _rankKey: rk, rank_order: i + 1 })

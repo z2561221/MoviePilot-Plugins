@@ -8,11 +8,11 @@ const currentImports = {};
       dynamicLoadingCss(["__federation_expose_Page-DQPTmlZg.css","PageActionDialog-C5WqkG8g.css"], false, './Page');
       return __federation_import('./__federation_expose_Page-BfPw43gO.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
 "./Dashboard":()=>{
-      dynamicLoadingCss(["__federation_expose_Dashboard-DLOYN6ju.css"], false, './Dashboard');
-      return __federation_import('./__federation_expose_Dashboard-B1F4qkGf.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
+      dynamicLoadingCss(["__federation_expose_Dashboard-fJFooUtI.css"], false, './Dashboard');
+      return __federation_import('./__federation_expose_Dashboard-D6gX_bS4.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
 "./AppPage":()=>{
-      dynamicLoadingCss(["__federation_expose_AppPage-BSoyOJ_w.css","__federation_expose_Config-D5n4e78s.css","PageActionDialog-C5WqkG8g.css"], false, './AppPage');
-      return __federation_import('./__federation_expose_AppPage-Dm7jq3Ke.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},};
+      dynamicLoadingCss(["__federation_expose_AppPage-BRV-AOTO.css","__federation_expose_Config-D5n4e78s.css","PageActionDialog-C5WqkG8g.css"], false, './AppPage');
+      return __federation_import('./__federation_expose_AppPage-BoQ7dBhW.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},};
       const seen = {};
       const dynamicLoadingCss = (cssFilePaths, dontAppendStylesToHead, exposeItemName) => {
         const metaUrl = import.meta.url;

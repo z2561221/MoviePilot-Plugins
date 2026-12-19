@@ -232,6 +232,7 @@ def test_blacklist_handles_title_fallback_and_minimal_plugins():
     options = dict(ranks=[], rank_history_reader=Mock(return_value=[]), archive_record_callback=Mock())
     plugin = SimpleNamespace()
     assert observation_decision.blacklist_observation(plugin, keyword=" ", **options)["message"] == "缺少黑名单关键词"
+    assert observation_decision.blacklist_observation(plugin, keyword="a" * 201, **options)["message"] == "黑名单关键词过长"
     assert observation_decision.blacklist_observation(plugin, title="Title", **options)["keyword"] == "Title"
     plugin.update_config, plugin.get_config = Mock(), Mock(return_value={"keep": True})
     observation_decision.blacklist_observation(plugin, keyword="Other", unique="missing", **options)

@@ -96,6 +96,8 @@ def blacklist_observation(
     clean_keyword = str(keyword or title or "").replace("\r", " ").replace("\n", " ").strip()
     if not clean_keyword:
         return {"success": False, "message": "缺少黑名单关键词"}
+    if len(clean_keyword) > 200:
+        return {"success": False, "message": "黑名单关键词过长"}
     _append_keyword(plugin, clean_keyword)
     archive_id = ""
     key, history, item = _find_item(plugin, unique, rank_key, ranks, rank_history_reader) if unique else ("", [], None)

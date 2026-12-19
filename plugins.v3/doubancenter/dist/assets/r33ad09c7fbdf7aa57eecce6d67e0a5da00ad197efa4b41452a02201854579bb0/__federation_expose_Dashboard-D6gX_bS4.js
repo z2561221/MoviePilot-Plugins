@@ -1,6 +1,6 @@
 import { importShared } from './__federation_fn_import-JrT3xvdd.js';
 import { u as useRequestScope, g as getPluginApi, t as toPosterThumbnail, i as isApiRequestCancellation, o as openNativeSubscription, p as postPluginApi, _ as _export_sfc, a as usePluginHost } from './host-DX-69wGq.js';
-import { u as useManagementPermissions, a as useRankDialog, e as radarLetters, o as observationProgress, c as useRankMediaActions, s as sourceDescriptor, b as rankNames, f as rankIconColors, d as doubanDispatchUrl } from './mediaPresentation-Mc-6LPWn.js';
+import { u as useManagementPermissions, m as mediaIdentity, a as useRankDialog, c as useRankMediaActions, e as radarLetters, o as observationProgress, s as sourceDescriptor, b as rankNames, f as rankIconColors, d as doubanDispatchUrl } from './mediaPresentation-Mc-6LPWn.js';
 
 const {ref: ref$1,computed,watch: watch$1,onMounted: onMounted$1} = await importShared('vue');
 
@@ -50,13 +50,7 @@ function useDashboardRuntime(props) {
       for (const { rk, items } of lists) {
         const item = items[i];
         if (!item) continue
-        const id = (item.media_source && item.media_id)
-          ? `${item.media_source}:${item.media_id}`
-          : (item.tmdbid || item.tmdb_id)
-            ? `tmdb:${item.tmdbid || item.tmdb_id}`
-            : item.douban_id
-              ? `douban:${item.douban_id}`
-              : `${String(item.title || '').trim().toLowerCase()}|${item.year || ''}`;
+        const id = mediaIdentity({ ...item, media_type: mediaTypeOf(rk, item) });
         if (seen.has(id)) continue
         seen.add(id);
         merged.push({ ...item, _rankKey: rk, rank_order: i + 1 });
@@ -966,8 +960,10 @@ return (_ctx, _cache) => {
                           ? (_openBlock(), _createBlock(_component_VImg, {
                               key: 0,
                               src: _unref(toPosterThumbnail)(item.poster),
-                              "aspect-ratio": "2/3",
-                              cover: ""
+                              width: "100%",
+                              height: "100%",
+                              cover: "",
+                              class: "dc-art-img"
                             }, null, 8, ["src"]))
                           : (_openBlock(), _createElementBlock("div", _hoisted_26, [
                               _createVNode(_component_VIcon, {
@@ -1215,6 +1211,6 @@ return (_ctx, _cache) => {
 }
 
 };
-const Dashboard = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-b47a17a2"]]);
+const Dashboard = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-4deb4f28"]]);
 
 export { Dashboard as default };
