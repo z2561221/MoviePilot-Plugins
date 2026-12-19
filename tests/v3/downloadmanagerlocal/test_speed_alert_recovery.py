@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from app.plugins.downloadmanagerlocal.service import speed_actions, speed_monitor
+from app.plugins.downloadmanagerlocal.service import notification_format, speed_actions, speed_monitor
 from app.schemas.message import Message, MessageResponse
 from app.schemas.types import MessageType, NotificationChannel
 from app.sdk.services import ServiceConfigHelper
@@ -16,6 +16,13 @@ from app.sdk.services import ServiceConfigHelper
 KEY = "QB:abc:1"
 SESSION = "QB:abc"
 REF = {"source": "bot", "chat_id": 12, "message_id": 34}
+
+
+@pytest.fixture(autouse=True)
+def legacy_notifications(monkeypatch):
+    """只在本模块固定旧版投递，不影响新版测试复用 rig。"""
+    monkeypatch.setattr(notification_format, "supports_rich_plugin_notice", lambda: False)
+    monkeypatch.setattr(speed_actions, "supports_rich_plugin_notice", lambda: False)
 
 
 @pytest.fixture

@@ -35,6 +35,19 @@ def _prepare_imports() -> None:
     sys.modules["downloadmanagerlocal"] = package
 
 
+@pytest.fixture(autouse=True)
+def legacy_notifications(monkeypatch):
+    """每次重建包壳后固定旧宿主，再让动作模块绑定能力探测。"""
+    prepare_imports = _prepare_imports
+
+    def prepare_legacy_imports():
+        prepare_imports()
+        notification_format = importlib.import_module("downloadmanagerlocal.service.notification_format")
+        monkeypatch.setattr(notification_format, "supports_rich_plugin_notice", lambda: False)
+
+    monkeypatch.setattr(sys.modules[__name__], "_prepare_imports", prepare_legacy_imports)
+
+
 def _load(module_name: str):
     """加载指定下载中心纯 Python 模块。"""
     _prepare_imports()

@@ -4,9 +4,15 @@ from threading import Event
 from types import SimpleNamespace
 
 import pytest
-from app.plugins.downloadmanagerlocal.service import auto_delete, sync_delete, transfer
+from app.plugins.downloadmanagerlocal.service import auto_delete, notification_format, sync_delete, transfer
 from app.schemas.types import MessageType
 from app.sdk.services import ServiceConfigHelper
+
+
+@pytest.fixture(autouse=True)
+def legacy_notifications(monkeypatch):
+    """本模块固定验证旧宿主的逐路由投递与 HTML 回退。"""
+    monkeypatch.setattr(notification_format, "supports_rich_plugin_notice", lambda: False)
 
 
 @pytest.fixture

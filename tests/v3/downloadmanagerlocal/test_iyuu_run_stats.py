@@ -5,7 +5,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from app.plugins.downloadmanagerlocal.service import iyuu
+from app.plugins.downloadmanagerlocal.service import iyuu, notification_format
 from app.schemas.types import MessageType
 from app.sdk.services import ServiceConfigHelper
 
@@ -33,6 +33,7 @@ def test_skipped_iyuu_runs_do_not_flush_previous_round_counts(monkeypatch):
 
 @pytest.mark.parametrize(("setting", "enabled"), [({}, True), ({"_iyuu_notify": False}, False)])
 def test_legacy_result_does_not_use_transfer_switch(monkeypatch, setting, enabled):
+    monkeypatch.setattr(notification_format, "supports_rich_plugin_notice", lambda: False)
     messages = []
     plugin = SimpleNamespace(_notify=not enabled, post_message=lambda **msg: messages.append(msg), **setting)
     monkeypatch.setattr(ServiceConfigHelper, "get_notification_configs", list)

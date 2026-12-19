@@ -248,6 +248,8 @@ def test_failure_streak_survives_cycle_reload_and_recovers_in_both_modes(monkeyp
         SimpleNamespace(enabled=True, switchs=["插件"], name="bot", type="telegram")])
     for rules in ({}, {"A": {"limit_kib": 10}}):
         limiter = _load("service.upload_limiter")
+        notification_format = importlib.import_module("downloadmanagerlocal.service.notification_format")
+        monkeypatch.setattr(notification_format, "supports_rich_plugin_notice", lambda: False)
         services = {}
         plugin = FakePlugin(services, ["QB"], {"QB": 32}, rules)
         removed = []

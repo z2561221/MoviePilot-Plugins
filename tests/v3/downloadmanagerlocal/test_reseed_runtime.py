@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from app.plugins.downloadmanagerlocal.service import iyuu, pieces, recheck, reseed
+from app.plugins.downloadmanagerlocal.service import iyuu, notification_format, pieces, recheck, reseed
 from app.plugins.downloadmanagerlocal.utils import torrent_adapter
 from app.plugins.downloadmanagerlocal.utils.config import (
     PLUGIN_CONFIG_DEFAULTS,
@@ -109,6 +109,7 @@ def execute(environment, preview=False):
 def test_settled_reseed_notification(environment, monkeypatch, outcome, notify, icon):
     from app.sdk.services import ServiceConfigHelper
 
+    monkeypatch.setattr(notification_format, "supports_rich_plugin_notice", lambda: False)
     messages = []
     plugin = environment.plugin
     plugin._iyuu_notify, plugin._notify = notify, not notify

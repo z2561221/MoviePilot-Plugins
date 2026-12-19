@@ -41,6 +41,19 @@ def _prepare_imports() -> None:
     sys.modules["downloadmanagerlocal"] = package
 
 
+@pytest.fixture(autouse=True)
+def legacy_notifications(monkeypatch):
+    """每次重载通知服务前固定旧宿主，不受原生 SDK 是否存在影响。"""
+    prepare_imports = _prepare_imports
+
+    def prepare_legacy_imports():
+        prepare_imports()
+        notification_format = importlib.import_module("downloadmanagerlocal.service.notification_format")
+        monkeypatch.setattr(notification_format, "supports_rich_plugin_notice", lambda: False)
+
+    monkeypatch.setattr(sys.modules[__name__], "_prepare_imports", prepare_legacy_imports)
+
+
 def _load_notification():
     """加载速度通知纯 Python 服务。"""
     _prepare_imports()

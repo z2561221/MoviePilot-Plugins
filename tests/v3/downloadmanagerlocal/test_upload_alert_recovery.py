@@ -5,10 +5,17 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from app.plugins.downloadmanagerlocal.service import notification_format
 from app.plugins.downloadmanagerlocal.service import upload_limiter as limiter
 from app.schemas.message import Message, MessageResponse
 from app.schemas.types import MessageType, NotificationChannel
 from app.sdk.services import ServiceConfigHelper
+
+
+@pytest.fixture(autouse=True)
+def legacy_notifications(monkeypatch):
+    """本模块验证旧版直发回执、HTML 回退与按实例恢复。"""
+    monkeypatch.setattr(notification_format, "supports_rich_plugin_notice", lambda: False)
 
 
 def plugin_with_routes(monkeypatch, *sources):

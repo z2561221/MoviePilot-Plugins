@@ -121,6 +121,8 @@ def assert_rich(payload, notice_type):
 
 
 def test_old_host_has_no_declarations_or_new_parameters(monkeypatch):
+    for name in ('ContentType', 'NotificationContent', 'PluginNotificationType'):
+        monkeypatch.setattr(fmt, name, None)
     assert not fmt.supports_rich_plugin_notice()
     assert DownloadManagerLocal.get_notification_types(object()) == []
     monkeypatch.setattr(ServiceConfigHelper, 'get_notification_configs', list)

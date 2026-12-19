@@ -13,6 +13,13 @@ from app.schemas.types import MessageType, NotificationChannel
 from app.sdk.services import ServiceConfigHelper
 
 
+@pytest.fixture(autouse=True)
+def legacy_notifications(monkeypatch):
+    """固定旧版正文和编辑入口，包含动作模块直接导入的能力探测。"""
+    monkeypatch.setattr(notification_format, "supports_rich_plugin_notice", lambda: False)
+    monkeypatch.setattr(speed_actions, "supports_rich_plugin_notice", lambda: False)
+
+
 class CardParser(HTMLParser):
     """检查格式标签完整并收集可见正文。"""
 
