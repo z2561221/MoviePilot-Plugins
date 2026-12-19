@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from app.plugins.doubancenter.adapter import notification as adapter
+from app.plugins.doubancenter.model import notification as fmt
 from app.plugins.doubancenter.model.config import default_config
 from app.plugins.doubancenter.service import (
     dashboard,
@@ -108,7 +109,13 @@ def test_first_entry_sends_once_after_storage_and_reentry_has_new_cycle(plugin):
     first_cycle = item["observation_notice"]["cycle"]
     assert len(plugin.messages) == 1
     message = plugin.messages[0]
-    assert message["mtype"] is MessageType.Plugin and message["parse_mode"] == "plain"
+    assert message["mtype"] is MessageType.Plugin
+    if fmt.supports_rich_plugin_notice():
+        assert message["notice_type"] == "observation_entry"
+        assert message["rich_content"] is not None
+        assert "parse_mode" not in message
+    else:
+        assert message["parse_mode"] == "plain"
     assert "尚未订阅" in message["text"] and "第 2 季" in message["text"] and "预计到期" in message["text"]
     assert message["userid"] == "123456" and message["source"] == ROUTE["name"]
     assert all(len(button["callback_data"].encode()) <= 64 for button in message["buttons"][0])
