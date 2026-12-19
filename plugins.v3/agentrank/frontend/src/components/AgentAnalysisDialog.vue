@@ -1,6 +1,7 @@
 <script setup>
 import { computed, watch } from 'vue'
 import { useDisplay } from 'vuetify'
+import { evidenceDimension, evidenceText } from './evidenceText.js'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -14,24 +15,14 @@ const candidateId = computed(() => String(props.item?.candidate_id || ''))
 const analysis = computed(() => props.state.currentAnalysis(candidateId.value))
 const operation = computed(() => props.state.operationState(`analysis:${candidateId.value}`))
 
-const dimensionLabels = {
-  type: '类型', theme: '题材', actor: '演员', director: '主创', region: '地区',
-  year: '年代', rating: '评分', heat: '热度', freshness: '新鲜感', similarity: '相似性',
-}
 const confidenceLabels = { high: '高置信', medium: '中置信', exploration: '探索推荐' }
 
 function close() {
   emit('update:modelValue', false)
 }
 
-function evidenceText(evidence) {
-  const dimension = dimensionLabels[evidence?.dimension] || evidence?.dimension || '内容特征'
-  const relation = evidence?.direction === 'counter' ? '存在冲突' : '具体匹配'
-  return `${dimension}：${evidence?.user_value || '偏好未注明'} 与 ${evidence?.candidate_value || '作品特征未注明'} ${relation}`
-}
-
 function dimensionText(values) {
-  return (values || []).map(value => dimensionLabels[value] || value).filter(Boolean).join('、') || '未记录'
+  return (values || []).map(evidenceDimension).join('、') || '未记录'
 }
 
 function selectionText(value) {
@@ -154,12 +145,12 @@ watch(
           <section>
             <div class="ar-analysis__section-title">反向证据</div>
             <div v-if="analysis.counter_evidence?.length" class="ar-analysis__list">
-              <div v-for="(evidence, index) in analysis.counter_evidence" :key="`counter-${index}`" class="ar-analysis__row" @click="requestComment(`反向证据 ${index + 1}`, evidenceText(evidence))">
+              <div v-for="(evidence, index) in analysis.counter_evidence" :key="`counter-${index}`" class="ar-analysis__row" @click="requestComment(`反向证据 ${index + 1}`, evidenceText(evidence, true))">
                 <VIcon icon="mdi-alert-circle-outline" color="warning" size="20" />
-                <div class="ar-analysis__row-main">{{ evidenceText(evidence) }}</div>
+                <div class="ar-analysis__row-main">{{ evidenceText(evidence, true) }}</div>
                 <VTooltip text="评论这条证据">
                   <template #activator="{ props: tooltipProps }">
-                    <VBtn v-bind="tooltipProps" icon="mdi-comment-edit-outline" variant="text" size="small" :aria-label="`评论反向证据 ${index + 1}`" @click.stop="requestComment(`反向证据 ${index + 1}`, evidenceText(evidence))" />
+                    <VBtn v-bind="tooltipProps" icon="mdi-comment-edit-outline" variant="text" size="small" :aria-label="`评论反向证据 ${index + 1}`" @click.stop="requestComment(`反向证据 ${index + 1}`, evidenceText(evidence, true))" />
                   </template>
                 </VTooltip>
               </div>

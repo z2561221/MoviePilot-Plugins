@@ -1011,10 +1011,6 @@ defineExpose({ handleBack })
           </div>
           <VEmptyState class="ar-page__empty" v-if="!recommendations.length" icon="mdi-format-list-numbered" title="推荐榜单尚未生成" text="在更多菜单中生成新榜单，开始本轮策展。" />
           <div v-else :class="viewMode === 'discovery' ? 'ar-cinema' : 'ar-master-detail'">
-            <template v-if="viewMode === 'discovery'">
-              <VImg width="100%" height="100%" v-if="heroImage" :key="heroImage" :src="heroImage" :alt="selectedItem.title + ' 剧照'" cover class="ar-cinema__backdrop"><template #error><div class="ar-page__image-fallback" /></template></VImg>
-              <div class="ar-cinema__scrim" aria-hidden="true" />
-            </template>
             <div v-if="viewMode === 'detail'" class="ar-page__ranking" role="group" aria-label="推荐选片">
               <article v-for="(item, index) in recommendations" ref="recommendationCards" :key="item.candidate_id" class="ar-page__rank-item" :class="{ 'ar-page__rank-item--selected': selectedIndex === index }">
                 <button type="button" class="ar-page__pick" :aria-pressed="selectedIndex === index" :aria-label="'选择第 ' + (index + 1) + ' 名 ' + item.title" @click="selectItem(index)">
@@ -1038,38 +1034,39 @@ defineExpose({ handleBack })
                 </button>
               </article>
             </div>
-            <article v-if="selectedItem" class="ar-page__inspector" :class="{ 'ar-page__inspector--cinema': viewMode === 'discovery' }">
+            <article v-if="selectedItem" class="ar-page__inspector" :class="{ 'ar-page__inspector--cinema ar-cinema__stage': viewMode === 'discovery' }">
               <div class="ar-page__hero">
-                <VImg width="100%" height="100%" v-if="viewMode === 'detail' && heroImage" :key="heroImage" :src="heroImage" :alt="selectedItem.title + ' 剧照'" cover class="ar-page__hero-backdrop"><template #error><div class="ar-page__image-fallback" /></template></VImg>
+                <template v-if="viewMode === 'discovery'">
+                  <VImg width="100%" height="100%" v-if="heroImage" :key="heroImage" :src="heroImage" :alt="selectedItem.title + ' 剧照'" position="50% 22%" cover class="ar-cinema__backdrop"><template #error><div class="ar-page__image-fallback" /></template></VImg>
+                  <div class="ar-cinema__scrim" aria-hidden="true" />
+                </template>
+                <VImg width="100%" height="100%" v-if="viewMode === 'detail' && heroImage" :key="heroImage" :src="heroImage" :alt="selectedItem.title + ' 剧照'" position="50% 22%" cover class="ar-page__hero-backdrop"><template #error><div class="ar-page__image-fallback" /></template></VImg>
                 <div v-if="viewMode === 'detail'" class="ar-page__hero-scrim" aria-hidden="true" />
                 <div class="ar-page__hero-feature">
                   <div class="ar-page__feature-poster">
-                    <VImg v-if="selectedItem.poster_path" :key="selectedItem.poster_path" :src="selectedItem.poster_path" :alt="selectedItem.title + ' 海报'" width="100%" height="100%" cover class="ar-page__feature-image"><template #error><div class="ar-page__poster-error"><VIcon icon="mdi-image-off-outline" size="32" /></div></template></VImg>
+                    <VImg v-if="selectedItem.poster_path" :key="selectedItem.poster_path" :src="selectedItem.poster_path" :alt="selectedItem.title + ' 海报'" position="50% 22%" width="100%" height="100%" cover class="ar-page__feature-image"><template #error><div class="ar-page__poster-error"><VIcon icon="mdi-image-off-outline" size="32" /></div></template></VImg>
                     <VIcon v-else icon="mdi-movie-open-outline" size="32" />
                     <span class="ar-page__poster-rank">#{{ String(selectedItem.rank || selectedIndex + 1).padStart(2, '0') }}</span>
                   </div>
                   <div class="ar-page__hero-content">
+                    <h2>{{ selectedItem.title }}</h2>
+                    <div class="ar-page__hero-meta">{{ selectedItem.year || '年份未知' }} · {{ mediaTypeLabel(selectedItem.media_type) }}<span v-for="tag in selectedItem.match_tags || []" :key="tag"> · {{ tag }}</span></div>
                     <div class="ar-page__hero-badges">
-                      <span class="ar-page__hero-rank">第 {{ String(selectedItem.rank || selectedIndex + 1).padStart(2, '0') }} 名</span>
                       <VChip class="ar-page__glass-chip" v-if="selectedItem.in_library" size="x-small" variant="tonal">已入库</VChip>
                       <VChip class="ar-page__glass-chip" v-if="selectedItem.in_library == null" size="x-small" variant="tonal">库状态未知</VChip>
                       <VChip class="ar-page__glass-chip" v-if="selectedItem.subscribed" size="x-small" variant="tonal">已订阅</VChip>
                       <VChip class="ar-page__glass-chip" v-if="selectedItem.watch_status === 'partial'" size="x-small" variant="tonal">部分观看</VChip>
                       <VChip class="ar-page__glass-chip" v-if="selectedItem.watch_status === 'unwatched'" size="x-small" variant="tonal">未观看</VChip>
                     </div>
-                    <h2>{{ selectedItem.title }}</h2>
-                    <div class="ar-page__hero-meta">{{ selectedItem.year || '年份未知' }} · {{ mediaTypeLabel(selectedItem.media_type) }}</div>
-                    <div v-if="selectedItem.match_tags?.length" class="ar-page__match-tags"><VChip class="ar-page__glass-chip" v-for="tag in selectedItem.match_tags" :key="tag" size="x-small" variant="tonal">{{ tag }}</VChip></div>
                     <div class="ar-page__curator">
-                      <VAvatar size="30" color="primary" variant="flat"><VIcon icon="mdi-brain" size="18" /></VAvatar>
                       <div class="ar-page__curator-body">
-                        <div class="ar-page__curator-head"><strong>{{ agentName }} · 本轮策展评语</strong><VBtn variant="text" size="small" class="ar-page__discuss" @click="discussSelected">质疑 / 聊聊这部</VBtn></div>
-                        <div class="ar-page__rank-copy"><span class="ar-page__copy-label">推荐：</span><span class="ar-page__copy-text ar-page__copy-text--reason">{{ selectedItem.reason || selectedItem.summary || '等待 Agent 补充推荐理由' }}</span></div>
-                        <div class="ar-page__rank-copy ar-page__rank-copy--muted"><span class="ar-page__copy-label">简介：</span><span class="ar-page__copy-text ar-page__copy-text--intro">{{ selectedItem.summary || '暂无简介' }}</span></div>
+                        <div class="ar-page__curator-head"><strong>{{ agentName }} · 本轮策展评语</strong><VBtn variant="text" size="small" class="ar-page__discuss" @click="discussSelected">聊聊这部</VBtn></div>
+                        <div class="ar-page__curator-copy"><span class="ar-page__copy-label">推荐：</span><span class="ar-page__copy-text ar-page__copy-text--reason">{{ selectedItem.reason || selectedItem.summary || '等待 Agent 补充推荐理由' }}</span></div>
                       </div>
                     </div>
+                    <div class="ar-page__intro"><span class="ar-page__copy-label">简介：</span><span class="ar-page__copy-text ar-page__copy-text--intro">{{ selectedItem.summary || '暂无简介' }}</span></div>
                     <div class="ar-page__rank-actions">
-                      <div class="ar-page__analysis-score">
+                      <div v-if="viewMode === 'detail'" class="ar-page__analysis-score">
                         <VBtn icon="mdi-text-box-search-outline" variant="text" size="small" :aria-label="'查看 ' + selectedItem.title + ' 的 Agent 分析'" :disabled="!selectedItem.analysis_id" @click="openAnalysis(selectedItem)" />
                         <VChip size="x-small" variant="outlined" class="ar-page__fit-score">{{ fitScoreText(selectedItem) }}</VChip>
                       </div>
@@ -1097,7 +1094,7 @@ defineExpose({ handleBack })
               <article v-for="(item, index) in recommendations" ref="recommendationCards" :key="item.candidate_id" class="ar-filmstrip__card" :class="{ 'ar-filmstrip__card--selected': selectedIndex === index }">
                 <button type="button" :aria-pressed="selectedIndex === index" :aria-label="'选择 ' + item.title" @click="selectItem(index)">
                   <span class="ar-filmstrip__thumb">
-                    <VImg width="100%" height="100%" v-if="item.backdrop_path || item.poster_path" :src="item.backdrop_path || item.poster_path" :alt="item.title + ' 剧照'" cover class="ar-filmstrip__image"><template #error><div class="ar-page__image-fallback" /></template></VImg>
+                    <VImg width="100%" height="100%" v-if="item.backdrop_path || item.poster_path" :src="item.backdrop_path || item.poster_path" :alt="item.title + ' 剧照'" position="50% 22%" cover class="ar-filmstrip__image"><template #error><div class="ar-page__image-fallback" /></template></VImg>
                     <span class="ar-filmstrip__rank">{{ String(index + 1).padStart(2, '0') }}</span><span class="ar-filmstrip__score">{{ fitScoreText(item) }}</span>
                   </span>
                   <span class="ar-filmstrip__info"><strong>{{ item.title }}</strong><small>{{ (item.match_tags || []).slice(0, 2).join(' · ') || mediaTypeLabel(item.media_type) }}</small></span>
@@ -1506,10 +1503,9 @@ defineExpose({ handleBack })
 .ar-page__hero { position: relative; isolation: isolate; padding: 22px; border-radius: 16px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16); color: #fff; background: radial-gradient(ellipse at 80% 15%, #482d6c, #171325 70%); }
 .ar-page .ar-page__hero-backdrop.ar-page__hero-backdrop, .ar-page .ar-cinema__backdrop.ar-cinema__backdrop { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -2; border-radius: inherit; }
 .ar-page__image-fallback { width: 100%; height: 100%; background: radial-gradient(ellipse at 80% 15%, #482d6c, #171325 70%); }
-.ar-page__hero-scrim, .ar-cinema__scrim { position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: linear-gradient(90deg, rgba(9, 8, 18, .92), rgba(9, 8, 18, .38) 52%, rgba(9, 8, 18, .08)), linear-gradient(0deg, rgba(9, 8, 18, .9), transparent 75%); }
+.ar-page__hero-scrim, .ar-cinema__scrim { position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: linear-gradient(180deg, rgba(12, 10, 22, .08) 0%, rgba(12, 10, 22, .25) 42%, rgba(12, 10, 22, .88) 78%, rgba(12, 10, 22, .96) 100%), linear-gradient(90deg, rgba(12, 10, 22, .3), transparent 68%); }
 .ar-page__hero-content { position: relative; flex: 1 1 auto; min-width: 0; }
-.ar-page__hero-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 12px; }
-.ar-page__hero-rank { padding: 3px 9px; border-radius: 20px; background: rgba(255, 255, 255, .12); border: 1px solid rgba(255, 255, 255, .18); font-size: 12px; }
+.ar-page__hero-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 9px; }
 .ar-page__hero h2 { font-size: clamp(24px, 3vw, 38px); font-weight: 800; line-height: 1.25; overflow-wrap: anywhere; }
 .ar-page__hero-meta { margin-top: 7px; color: rgba(255, 255, 255, .78); font-size: 12px; }
 .ar-page__title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -1519,22 +1515,24 @@ defineExpose({ handleBack })
 .ar-page__copy-text,
 .ar-page__copy-text--reason,
 .ar-page__copy-text--intro { display: block; overflow: visible; -webkit-line-clamp: initial; min-width: 0; overflow-wrap: anywhere; white-space: pre-line; }
-.ar-page__match-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
-.ar-page__curator { display: flex; align-items: flex-start; gap: 10px; max-width: 560px; margin-top: 12px; padding: 10px 12px; border: 1px solid rgba(255, 255, 255, .12); border-left: 3px solid rgb(var(--v-theme-primary)); border-radius: 10px; background: rgba(18, 14, 30, .52); backdrop-filter: blur(14px); }
-.ar-page__curator-body { min-width: 0; flex: 1 1 auto; }
-.ar-page__curator-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 5px; font-size: 10px; color: rgba(255, 255, 255, .72); }
-.ar-page .ar-page__discuss { color: #fff; }
+.ar-page__curator { display: flex; align-items: center; gap: 10px; margin-top: 12px; padding: 8px 12px; border: 0; border-left: 2.5px solid rgb(var(--v-theme-primary)); border-radius: 0; background: linear-gradient(90deg, rgba(18, 14, 30, .56) 0%, rgba(18, 14, 30, .16) 100%); backdrop-filter: blur(14px); }
+.ar-page__curator-body { min-width: 0; flex: 1 1 auto; display: flex; align-items: center; gap: 10px; }
+.ar-page__curator-head { display: contents; }
+.ar-page__curator-head strong { flex: 0 1 auto; font-size: 11px; color: rgba(255, 255, 255, .7); overflow-wrap: anywhere; }
+.ar-page__curator-copy { flex: 1 1 180px; min-width: 0; font-size: 12px; line-height: 1.65; overflow-wrap: anywhere; }
+.ar-page__intro { margin-top: 10px; color: rgba(255, 255, 255, .8); font-size: 12px; line-height: 1.65; overflow-wrap: anywhere; }
+.ar-page .ar-page__discuss { flex: 0 0 auto; order: 1; color: #fff; }
 .ar-page__rank-actions { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
 .ar-page__analysis-score { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; }
 .ar-page .ar-page__glass-chip.ar-page__glass-chip { color: rgba(255, 255, 255, .86); background: rgba(16, 13, 26, .48); border: 1px solid rgba(255, 255, 255, .1); }
 .ar-page__fit-score { flex: 0 0 auto; }
-.ar-page__rank-actions :deep(.ar-actions) { flex: 1 1 auto; color: #fff; }
+.ar-page__rank-actions :deep(.ar-actions) { flex: 0 1 auto; justify-content: flex-start; color: #fff; }
 
-.ar-cinema { position: relative; isolation: isolate; display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(280px, .85fr); align-items: stretch; gap: 22px; min-height: clamp(320px, 44vh, 430px); height: auto; padding: 24px; overflow: visible; border-radius: 18px; background: radial-gradient(ellipse at 80% 15%, #482d6c, #171325 70%); color: #fff; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16), 0 16px 40px rgba(0, 0, 0, .22); }
+.ar-cinema { display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(310px, 390px); align-items: stretch; gap: 18px; height: auto; padding: 0; overflow: visible; background: transparent; box-shadow: none; }
 
-.ar-page__inspector--cinema { border: 0; border-radius: 0; overflow: visible; }
-.ar-page__inspector--cinema .ar-page__hero { background: transparent; padding: 0; box-shadow: none; height: 100%; display: flex; align-items: center; }
-.ar-page .ar-cinema__pod.ar-cinema__pod { position: relative; align-self: center; min-width: 0; }
+.ar-page__inspector--cinema { min-width: 0; display: flex; border-radius: 18px; overflow: hidden; border: 1px solid rgba(255, 255, 255, .14); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .18), 0 18px 40px rgba(0, 0, 0, .28); }
+.ar-page__inspector--cinema .ar-page__hero { width: 100%; min-height: clamp(430px, 50vh, 520px); padding: 26px 28px; border-radius: inherit; display: flex; align-items: flex-end; }
+.ar-page .ar-cinema__pod.ar-cinema__pod { position: relative; align-self: stretch; min-width: 0; }
 .ar-filmstrip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-top: 18px; padding: 4px 0; overflow-x: auto; scrollbar-width: none; }
 .ar-filmstrip::-webkit-scrollbar { display: none; }
 .ar-filmstrip__card { min-width: 0; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 12px; overflow: hidden; background: rgba(var(--v-theme-surface), .72); backdrop-filter: blur(18px) saturate(135%); transition: border-color .18s, box-shadow .18s, transform .18s; }
@@ -1656,8 +1654,8 @@ defineExpose({ handleBack })
 .ar-page--app .ar-page__toolbar.ar-page__toolbar,
 .ar-page--app .ar-page__section-head { background: rgba(var(--v-theme-surface), .72); backdrop-filter: blur(18px) saturate(135%); border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 12px; }
 .ar-page--app .ar-page__section-head { padding: 10px 14px; }
-.ar-page__hero-feature { display: flex; align-items: center; gap: 22px; width: 100%; min-width: 0; }
-.ar-page__feature-poster { position: relative; flex: 0 0 clamp(96px, 13cqw, 182px); aspect-ratio: 2 / 3; display: grid; place-items: center; overflow: hidden; border-radius: 11px; border: 1px solid rgba(255, 255, 255, .24); background: #191326; box-shadow: 0 18px 32px rgba(0, 0, 0, .5), 0 2px 8px rgba(0, 0, 0, .35); }
+.ar-page__hero-feature { display: flex; align-items: flex-end; gap: 20px; width: 100%; min-width: 0; }
+.ar-page__feature-poster { position: relative; flex: 0 0 116px; aspect-ratio: 2 / 3; display: grid; place-items: center; overflow: hidden; border-radius: 11px; border: 1px solid rgba(255, 255, 255, .24); background: #191326; box-shadow: 0 18px 32px rgba(0, 0, 0, .5), 0 2px 8px rgba(0, 0, 0, .35); }
 .ar-page .ar-page__feature-image.ar-page__feature-image { position: absolute; inset: 0; width: 100%; height: 100%; }
 .ar-page .ar-page__fit-score.ar-page__fit-score { color: #eee7ff; background: rgba(var(--v-theme-primary), .32); border: 1px solid rgba(var(--v-theme-primary), .6); box-shadow: 0 0 18px rgba(var(--v-theme-primary), .2); }
 .ar-page .ar-filmstrip__card:hover .ar-filmstrip__image.ar-filmstrip__image { transform: scale(1.03); }
@@ -1672,7 +1670,7 @@ defineExpose({ handleBack })
 
 @container ar-page (max-width: 1050px) {
   .ar-master-detail { grid-template-columns: minmax(0, 1fr); }
-  .ar-cinema { grid-template-columns: minmax(0, 1fr); padding: 22px; }
+  .ar-cinema { grid-template-columns: minmax(0, 1fr); }
   .ar-page .ar-page__profile-pill { display: none; }
 }
 @container ar-page (max-width: 760px) {
@@ -1698,10 +1696,12 @@ defineExpose({ handleBack })
   .ar-page__runtime-chip { display: none; }
   .ar-page__content { padding: 12px 10px; }
   .ar-page__hero { padding: 16px; }
-  .ar-cinema { padding: 16px; gap: 18px; }
+  .ar-cinema { padding: 0; gap: 18px; }
+  .ar-page__inspector--cinema .ar-page__hero { padding: 20px 16px; }
+  .ar-page__curator-body { flex-wrap: wrap; }
   .ar-page__rank-copy { grid-template-columns: 34px minmax(0, 1fr); }
   .ar-page__analysis-score { order: 1; }
-  .ar-page__rank-actions :deep(.ar-actions) { order: 2; flex: 1 0 100%; justify-content: flex-end; }
+  .ar-page__rank-actions :deep(.ar-actions) { order: 2; flex: 1 0 100%; justify-content: flex-start; }
   .ar-page .ar-page__profile-body { padding: 12px; }
   .ar-page__profile-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .ar-page__profile-metric { justify-content: center; padding: 9px 6px; }

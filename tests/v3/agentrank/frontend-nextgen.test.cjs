@@ -11,6 +11,7 @@ const vue = req('vue')
 const compiler = req('vue/compiler-sfc')
 const { useAgentRankState } = require(path.join(frontend, 'src/components/useAgentRankState.js'))
 const { isApiRequestCancellation } = require(path.join(frontend, 'src/components/api.js'))
+const { evidenceText, evidenceDimension } = require(path.join(frontend, 'src/components/evidenceText.js'))
 const read = name => fs.readFileSync(path.join(frontend, 'src/components', name), 'utf8')
 const settle = async () => { await vue.nextTick(); await new Promise(resolve => setImmediate(resolve)); await vue.nextTick() }
 function deferred() {
@@ -34,7 +35,7 @@ function setup(name, input = {}, exports = '', extra = {}) {
   const descriptor = compiler.parse(read(name), { filename: name }).descriptor
   const source = descriptor.scriptSetup.content.replace(/^import .*$/gm, '')
   const scope = vue.effectScope()
-  const ctx = vm.createContext({ ...vue, console, useAgentRankState, isApiRequestCancellation,
+  const ctx = vm.createContext({ ...vue, console, useAgentRankState, isApiRequestCancellation, evidenceText, evidenceDimension,
     defineProps: options => {
       for (const [key, option] of Object.entries(options)) {
         if (!(key in props) && 'default' in option) props[key] = typeof option.default === 'function' && option.type !== Function ? option.default() : option.default
@@ -272,11 +273,70 @@ test('evidence projection keeps real positive/counter facts and uncertainty comm
   try {
     assert.equal(view.preview.value.length, 3)
     assert.equal(view.preview.value.at(-1).counter, true)
-    assert.equal(view.preview.value[0].content, '题材：悬疑 与 推理 具体匹配')
+    assert.equal(view.preview.value[0].content, '题材风格 · 偏好「悬疑」与本片「推理」相符')
     assert.equal(view.groups.value[2].entries[0].content, analysis.uncertainties[0])
     assert.equal(view.confidence.value, '中置信'); assert.equal(view.support.value, '62%')
     view.props.item.fit_score = null; assert.equal(view.scoreRatio.value, 0)
   } finally { view.unmount() }
+})
+
+test('both evidence surfaces humanize backend dimensions, media enums and same-value counter facts', () => {
+  const cases = [
+    [{ dimension: 'type_weight', user_value: ' TV ', candidate_value: 'tv' }, false, '媒体类型 · 命中你常看的「剧集」偏好'],
+    [{ dimension: 'theme_weight', user_value: '动画', candidate_value: ' 动画 ' }, true, '题材风格 · 你对「动画」曾有弃看或负向记录'],
+    [{ dimension: 'media_type', user_value: 'movie', candidate_value: 'ANIME' }, false, '媒体类型 · 偏好「电影」与本片「动漫」相符'],
+    [{ dimension: 'genre', user_value: '悬疑', candidate_value: '喜剧' }, true, '题材风格 · 偏好「悬疑」与本片「喜剧」存在分歧'],
+    [{ dimension: 'any', user_value: ' ABC ', candidate_value: 'abc', direction: 'counter' }, true, '偏好特征 · 你对「abc」曾有弃看或负向记录'],
+    [{ dimension: '', user_value: 'tv', candidate_value: '剧集' }, false, '偏好特征 · 命中你常看的「剧集」偏好'],
+  ]
+  for (const [evidence, counter, expected] of cases) {
+    assert.equal(evidenceText(evidence, counter), expected)
+    const analysis = { [counter ? 'counter_evidence' : 'positive_evidence']: [evidence] }
+    const view = setup('RecommendationEvidence.vue', { analysis, item: items(1)[0] }, 'preview')
+    try { assert.equal(view.preview.value[0].content, expected) } finally { view.unmount() }
+  }
+  for (const name of ['RecommendationEvidence.vue', 'AgentAnalysisDialog.vue']) {
+    assert.match(read(name), /import .*evidenceText.*from '\.\/evidenceText\.js'/)
+  }
+  const dialog = setup('AgentAnalysisDialog.vue', { state: { currentAnalysis: () => null, operationState: () => ({}) } }, 'dimensionText',
+    { useDisplay: () => ({ smAndDown: vue.ref(false) }) })
+  try {
+    assert.equal(dialog.dimensionText(['type', 'type_weight', 'media_type', 'theme', 'theme_weight', 'genre', 'tag', 'year_weight', 'rating_weight', 'any', '']),
+      '媒体类型、媒体类型、媒体类型、题材风格、题材风格、题材风格、题材风格、年代、评分、偏好特征、偏好特征')
+  } finally { dialog.unmount() }
+  assert.equal(evidenceText(cases[4][0]), cases[4][2])
+})
+
+test('cinema backdrop stays inside its stage, imagery preserves upper framing and discovery removes duplicate score', () => {
+  const { descriptor } = compiler.parse(read('Page.vue'))
+  let backdropFound = false, podFound = false, duplicateScoreGuarded = false
+  const walk = (node, ancestors = []) => {
+    const classes = node.props?.find(prop => prop.name === 'class')?.value?.content || ''
+    if (classes === 'ar-cinema__backdrop') {
+      backdropFound = true
+      assert.ok(ancestors.some(parent => parent.tag === 'article'))
+    }
+    if (classes === 'ar-cinema__pod') {
+      podFound = true
+      assert.ok(!ancestors.some(parent => parent.tag === 'article'))
+    }
+    if (classes === 'ar-page__analysis-score') {
+      duplicateScoreGuarded = node.props.some(prop => prop.name === 'if' && prop.exp?.content === "viewMode === 'detail'")
+    }
+    for (const child of node.children || []) walk(child, [...ancestors, node])
+  }
+  walk(descriptor.template.ast)
+  assert.ok(backdropFound && podFound && duplicateScoreGuarded)
+  assert.doesNotMatch(descriptor.template.content, /ar-page__hero-rank/)
+  for (const name of ['Page.vue', 'Dashboard.vue']) {
+    const visit = node => {
+      if (node.tag === 'VImg' && node.props.some(prop => prop.name === 'class' && /backdrop|filmstrip|film-image/.test(prop.value?.content))) {
+        assert.ok(node.props.some(prop => prop.name === 'position' && prop.value?.content === '50% 22%'))
+      }
+      for (const child of node.children || []) visit(child)
+    }
+    visit(compiler.parse(read(name)).descriptor.template.ast)
+  }
 })
 
 
@@ -316,7 +376,11 @@ test('desktop discovery releases every clipping ancestor while dialog/mobile hei
   const css = stylesheet('Page.vue')
   const cinema = ruleIn(css, '.ar-cinema')
   assert.equal(cinema['aspect-ratio'], undefined)
-  assert.equal(cinema['min-height'], 'clamp(320px, 44vh, 430px)')
+  assert.equal(cinema['grid-template-columns'], 'minmax(0, 1.9fr) minmax(310px, 390px)')
+  assert.equal(cinema.background, 'transparent'); assert.equal(cinema.padding, '0')
+  const stage = ruleIn(css, '.ar-page__inspector--cinema .ar-page__hero')
+  assert.equal(stage['min-height'], 'clamp(430px, 50vh, 520px)')
+  assert.equal(stage['align-items'], 'flex-end')
   assert.equal(cinema.height, 'auto'); assert.equal(cinema.overflow, 'visible'); assert.equal(cinema['align-items'], 'stretch')
   const desktop = '(min-width: 761px)'
   assert.equal(ruleIn(css, '.ar-page.ar-page--app', desktop).height, 'auto')
@@ -339,7 +403,8 @@ test('cinema surfaces retain glass protection, poster depth, image motion opt-ou
       const poster = ruleIn(css, name === 'Dashboard.vue' ? '.ar-dashboard__poster' : '.ar-page__feature-poster')
       assert.equal(poster['aspect-ratio'], '2 / 3'); assert.ok(poster['box-shadow']); assert.ok(poster.border)
       const quote = ruleIn(css, name === 'Dashboard.vue' ? '.ar-dashboard__curator' : '.ar-page__curator')
-      assert.equal(quote['backdrop-filter'], 'blur(14px)'); assert.equal(quote['border-left'], '3px solid rgb(var(--v-theme-primary))')
+      assert.equal(quote['backdrop-filter'], 'blur(14px)'); assert.equal(quote['border-left'], (name === 'Page.vue' ? '2.5px' : '3px') + ' solid rgb(var(--v-theme-primary))')
+      if (name === 'Page.vue') { assert.equal(quote.border, '0'); assert.equal(quote['border-radius'], '0') }
     }
   }
   const pageCss = stylesheet('Page.vue')

@@ -283,7 +283,8 @@ return (_ctx, _cache) => {
                         class: "ar-dashboard__backdrop",
                         width: "100%",
                         height: "100%",
-                        cover: ""
+                        cover: "",
+                        position: "50% 22%"
                       }, {
                         error: _withCtx(() => [...(_cache[7] || (_cache[7] = [
                           _createElementVNode("div", { class: "ar-dashboard__image-fallback" }, null, -1)
@@ -387,7 +388,8 @@ return (_ctx, _cache) => {
                             class: "ar-dashboard__poster-image",
                             width: "100%",
                             height: "100%",
-                            cover: ""
+                            cover: "",
+                            position: "50% 22%"
                           }, {
                             error: _withCtx(() => [
                               _createElementVNode("div", _hoisted_9, [
@@ -477,7 +479,8 @@ return (_ctx, _cache) => {
                             class: "ar-dashboard__film-image",
                             width: "100%",
                             height: "100%",
-                            cover: ""
+                            cover: "",
+                            position: "50% 22%"
                           }, {
                             error: _withCtx(() => [...(_cache[14] || (_cache[14] = [
                               _createElementVNode("div", { class: "ar-dashboard__image-fallback" }, null, -1)
@@ -549,7 +552,7 @@ return (_ctx, _cache) => {
 }
 
 };
-const Component = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-0713dee2"]]);
+const Component = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-b2fb6c54"]]);
 
 const _sfc_main = createHostEntry(Component, { closeContainer: false });
 

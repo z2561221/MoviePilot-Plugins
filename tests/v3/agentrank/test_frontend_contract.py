@@ -607,7 +607,7 @@ def test_ranking_actions_keep_three_labels_and_wrap_without_container_collapse()
     assert ">未观看</VChip>" in page
     assert ".ar-page__analysis-score { display: flex;" in page
     assert ".ar-page__analysis-score { order: 1; }" in page
-    assert ".ar-page__rank-actions :deep(.ar-actions) { order: 2; flex: 1 0 100%; justify-content: flex-end; }" in page
+    assert ".ar-page__rank-actions :deep(.ar-actions) { order: 2; flex: 1 0 100%; justify-content: flex-start; }" in page
     assert "ar-page__evidence-summary" not in page
     assert "净支持" not in page
     assert actions.index(":aria-label=\"alreadySubscribed ? '已订阅' : '订阅'\"") < actions.index('aria-label="打开 TMDB"') < actions.index('aria-label="忽略"')
@@ -1040,8 +1040,12 @@ def test_discovery_document_flow_and_hero_never_clip_the_evidence_or_actions():
     page = _read("Page.vue")
     cinema = page.split(".ar-cinema {", 1)[1].split("}", 1)[0]
     assert "aspect-ratio" not in cinema
-    for declaration in ("min-height: clamp(320px, 44vh, 430px)", "height: auto", "align-items: stretch", "overflow: visible"):
+    for declaration in ("grid-template-columns: minmax(0, 1.9fr) minmax(310px, 390px)",
+                        "background: transparent", "padding: 0", "height: auto", "align-items: stretch", "overflow: visible"):
         assert declaration in cinema
+    stage = page.split(".ar-page__inspector--cinema .ar-page__hero {", 1)[1].split("}", 1)[0]
+    assert "min-height: clamp(430px, 50vh, 520px)" in stage
+    assert "align-items: flex-end" in stage
     desktop = page.split("@media (min-width: 761px) {", 1)[1].split("@container", 1)[0]
     assert ".ar-page.ar-page--app { height: auto; min-height: 0; overflow: visible; }" in desktop
     assert ".ar-page--app .ar-page__content { overflow: visible; }" in desktop
@@ -1055,7 +1059,8 @@ def test_discovery_document_flow_and_hero_never_clip_the_evidence_or_actions():
     for name in ("Dashboard.vue", "Page.vue"):
         source = _read(name)
         assert "aspect-ratio: 2 / 3" in source
-        assert "border-left: 3px solid rgb(var(--v-theme-primary))" in source
+        border_width = "2.5px" if name == "Page.vue" else "3px"
+        assert f"border-left: {border_width} solid rgb(var(--v-theme-primary))" in source
         assert "backdrop-filter: blur(14px)" in source
         assert "inset 0 1px 0 rgba(255, 255, 255, .16)" in source
     assert "backdrop-filter: blur(18px) saturate(135%)" in page

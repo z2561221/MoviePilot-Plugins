@@ -1,4 +1,4 @@
-import { C as Component } from './AppPage-Dr7WHoz_.js';
+import { C as Component } from './AppPage-8h3-6kRt.js';
 import { c as createHostEntry } from './hostEntry-B4H9nPDC.js';
 
 const _sfc_main = createHostEntry(Component, { closeContainer: false });

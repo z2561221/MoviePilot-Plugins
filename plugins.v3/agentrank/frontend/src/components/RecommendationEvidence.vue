@@ -1,5 +1,6 @@
 <script setup>
 import { computed } from 'vue'
+import { evidenceText } from './evidenceText.js'
 
 const props = defineProps({
   analysis: { type: Object, default: null },
@@ -11,7 +12,6 @@ const props = defineProps({
   agentName: { type: String, default: '克里斯蒂娜' },
 })
 const emit = defineEmits(['comment', 'retry', 'detail'])
-const dimensions = { type: '类型', theme: '题材', actor: '演员', director: '主创', region: '地区', year: '年代', rating: '评分', heat: '热度', freshness: '新鲜感', similarity: '相似性' }
 const confidence = computed(() => props.analysis
   ? ({ high: '高置信', medium: '中置信', exploration: '探索推荐' }[props.analysis.confidence_level] || '探索推荐')
   : '尚无分析')
@@ -38,8 +38,7 @@ const support = computed(() => {
 })
 function project(value, index, counter) {
   const label = (counter ? '反向证据 ' : '匹配证据 ') + (index + 1)
-  const dimension = dimensions[value?.dimension] || '内容特征'
-  const content = dimension + '：' + (value?.user_value || '偏好未注明') + ' 与 ' + (value?.candidate_value || '作品特征未注明') + (counter ? ' 存在冲突' : ' 具体匹配')
+  const content = evidenceText(value, counter)
   return { label, content, refs: Array.isArray(value?.user_refs) ? value.user_refs.length : 0, counter }
 }
 </script>
@@ -93,7 +92,7 @@ function project(value, index, counter) {
 
 <style scoped>
 .ar-evidence { display: grid; align-content: start; gap: 10px; padding: 18px; min-width: 0; background: transparent; }
-.ar-evidence--compact { border: 1px solid rgba(255, 255, 255, .16); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16), 0 12px 28px rgba(0, 0, 0, .2); border-radius: 18px; background: rgba(18, 14, 30, .52); backdrop-filter: blur(22px) saturate(130%); color: #fff; }
+.ar-evidence--compact { height: 100%; display: flex; flex-direction: column; justify-content: space-between; gap: 16px; padding: 22px; border: 1px solid rgba(var(--v-theme-on-surface), .14); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .18), 0 12px 28px rgba(0, 0, 0, .16); border-radius: 18px; background: rgba(var(--v-theme-surface), .78); backdrop-filter: blur(22px) saturate(140%); color: rgb(var(--v-theme-on-surface)); }
 .ar-evidence__heading { display: flex; align-items: center; gap: 12px; }
 .ar-evidence__heading h3 { font-size: 14px; font-weight: 600; }
 .ar-evidence__heading small, .ar-evidence__empty, .ar-evidence__support { font-size: 11px; opacity: .78; line-height: 1.6; }
@@ -103,7 +102,6 @@ function project(value, index, counter) {
 .ar-evidence__ring-track { stroke: currentColor; opacity: .12; }
 .ar-evidence__ring-value { stroke: rgb(var(--v-theme-primary)); }
 .ar-evidence--compact .ar-evidence__ring { filter: drop-shadow(0 0 10px rgba(var(--v-theme-primary), .4)); }
-.ar-evidence--compact .ar-evidence__ring-value { stroke: #c4b5fd; }
 .ar-evidence--compact .ar-evidence__entry { padding: 8px 10px; }
 .ar-evidence--compact .ar-evidence__entry-copy { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .ar-evidence__metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
@@ -114,14 +112,14 @@ function project(value, index, counter) {
 .ar-evidence__entry { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 12px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 10px; text-align: left; font: inherit; font-size: 12px; line-height: 1.6; color: inherit; background: rgba(var(--v-theme-on-surface), .02); cursor: pointer; }
 .ar-evidence__entry > span { min-width: 0; overflow-wrap: anywhere; white-space: pre-line; }
 .ar-evidence__entry small { display: block; }
-.ar-evidence--compact .ar-evidence__entry { background: rgba(255, 255, 255, .06); border-color: rgba(255, 255, 255, .14); }
+.ar-evidence--compact .ar-evidence__entry { background: rgba(var(--v-theme-on-surface), .04); border-color: rgba(var(--v-theme-on-surface), .12); }
 .ar-evidence__entry:hover { border-color: rgba(var(--v-theme-primary), .55); }
 .ar-evidence__entry:focus-visible { outline: 2px solid rgb(var(--v-theme-primary)); outline-offset: 2px; }
 .ar-evidence__direction { flex: 0 0 auto; font-size: 10px; opacity: .8; }
 .ar-evidence__group { display: grid; gap: 7px; }
 .ar-evidence__group h4, .ar-evidence__section-title { font-size: 12px; font-weight: 600; }
 .ar-evidence__provenance { display: flex; flex-wrap: wrap; gap: 5px 14px; font-size: 10px; opacity: .7; }
-.ar-evidence .ar-evidence__detail.ar-evidence__detail { justify-self: end; color: inherit; }
+.ar-evidence .ar-evidence__detail.ar-evidence__detail { justify-self: end; align-self: flex-end; color: rgb(var(--v-theme-primary)); }
 .ar-evidence .ar-evidence__skeleton { background: transparent; }
 @media (max-width: 760px) {
   .ar-evidence { padding: 14px; }

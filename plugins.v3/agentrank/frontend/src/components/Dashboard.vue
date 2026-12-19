@@ -179,7 +179,7 @@ onBeforeUnmount(() => {
       <VEmptyState v-if="!state.loading.data && !topItems.length" icon="mdi-format-list-numbered" title="推荐榜单尚未生成" text="打开完整榜单或点击刷新开始生成。" />
       <template v-if="selectedItem">
         <section class="ar-dashboard__hero" aria-label="今日策展焦点">
-          <VImg v-if="heroImage" :key="heroImage" :src="heroImage" :alt="selectedItem.title + ' 剧照'" class="ar-dashboard__backdrop" width="100%" height="100%" cover>
+          <VImg v-if="heroImage" :key="heroImage" :src="heroImage" :alt="selectedItem.title + ' 剧照'" class="ar-dashboard__backdrop" width="100%" height="100%" cover position="50% 22%">
             <template #error><div class="ar-dashboard__image-fallback" /></template>
           </VImg>
           <div class="ar-dashboard__scrim" aria-hidden="true" />
@@ -198,7 +198,7 @@ onBeforeUnmount(() => {
           </div>
           <div class="ar-dashboard__feature">
             <div class="ar-dashboard__poster">
-              <VImg v-if="selectedItem.poster_path" :key="selectedItem.poster_path" :src="selectedItem.poster_path" :alt="selectedItem.title + ' 海报'" class="ar-dashboard__poster-image" width="100%" height="100%" cover><template #error><div class="ar-dashboard__image-fallback ar-dashboard__poster-error"><VIcon icon="mdi-image-off-outline" size="32" /></div></template></VImg>
+              <VImg v-if="selectedItem.poster_path" :key="selectedItem.poster_path" :src="selectedItem.poster_path" :alt="selectedItem.title + ' 海报'" class="ar-dashboard__poster-image" width="100%" height="100%" cover position="50% 22%"><template #error><div class="ar-dashboard__image-fallback ar-dashboard__poster-error"><VIcon icon="mdi-image-off-outline" size="32" /></div></template></VImg>
               <VIcon v-else icon="mdi-movie-open-outline" size="32" />
               <span class="ar-dashboard__poster-rank">#{{ String(selectedItem.rank || selectedIndex + 1).padStart(2, '0') }}</span>
             </div>
@@ -231,7 +231,7 @@ onBeforeUnmount(() => {
         </section>
         <div class="ar-dashboard__rail" role="group" aria-label="速切策展胶片">
           <button v-for="(item, index) in topItems" :key="item.candidate_id" type="button" class="ar-dashboard__film" :class="{ 'ar-dashboard__film--selected': selectedIndex === index }" :aria-pressed="selectedIndex === index" :aria-label="'第 ' + (index + 1) + ' 名 ' + item.title + '，' + fitScoreText(item)" @click="selectItem(index)">
-            <VImg v-if="item.backdrop_path || item.poster_path" :src="item.backdrop_path || item.poster_path" :alt="item.title + ' 缩略图'" class="ar-dashboard__film-image" width="100%" height="100%" cover><template #error><div class="ar-dashboard__image-fallback" /></template></VImg>
+            <VImg v-if="item.backdrop_path || item.poster_path" :src="item.backdrop_path || item.poster_path" :alt="item.title + ' 缩略图'" class="ar-dashboard__film-image" width="100%" height="100%" cover position="50% 22%"><template #error><div class="ar-dashboard__image-fallback" /></template></VImg>
             <span class="ar-dashboard__film-scrim" aria-hidden="true" />
             <span class="ar-dashboard__film-top"><span>{{ String(index + 1).padStart(2, '0') }}</span><span>{{ fitScoreText(item) }}</span></span>
             <strong>{{ item.title }}</strong><small>{{ itemStatus(item) }}</small>
