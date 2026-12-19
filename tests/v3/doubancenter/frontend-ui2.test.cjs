@@ -329,7 +329,11 @@ test('Dashboard radical stream uses container-responsive posters, tabs and hidde
   }
   assert.doesNotMatch(css, /\.v-|\.mdi-/)
   assert.match(source('dashboard/useDashboardRuntime.js'), /dashboard_rank_keys\.slice\(0, 6\)/)
-  assert.match(text, /@click="showActionDialog\(activeRankKey, item\)"/)
+  assert.match(text, /@click="showActionDialog\(item\._rankKey \|\| activeRankKey, item\)"/)
+  assert.match(css, /\.dc-poster-strip--balanced/)
+  assert.match(css, /\.dc-radar \{ bottom: 6px; right: 6px;/)
+  assert.match(source('discovery/DiscoveryContent.vue'), /\.dc-status-badge \{ bottom: 7px; right: 7px; \}/)
+  assert.ok(text.includes('全部榜单'))
   assert.ok(text.indexOf('追影时间线</div>') < text.indexOf('class="dc-rank-tabs"'))
   for (const token of ['仅看新片', '待决观察', 'showObsDrawer && pendingObservations.length']) assert.ok(text.includes(token))
 })

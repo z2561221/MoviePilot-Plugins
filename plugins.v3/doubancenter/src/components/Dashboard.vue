@@ -25,7 +25,7 @@ const {
   loading, folioLoading, refreshing, subscribeResult, refreshResult, loadError,
   dialogItem, showDialog, dialogResolving, dialogResolveError, timelineImageFailed, timelineGroups,
   canManage, permissionError, mediaTypeOf, tmdbIdOf,
-  pendingObservations, showObsDrawer, onlyNew, activeRankKey, dashboardRankKeys, activeRankItems,
+  pendingObservations, showObsDrawer, onlyNew, activeRankKey, dashboardRankKeys, allRankItems, activeRankItems,
   actionKey, blacklistDialog, blacklistKeyword, observationProgress, radarLetters,
   loadPendingObservations, promoteObservation, deleteObservation, openBlacklistDialog, confirmBlacklistObservation,
 } = useDashboardRuntime(host.props)
@@ -85,18 +85,21 @@ const {
       </section>
       <section class="dc-rank-stream" aria-label="榜单焦点海报带">
         <div class="dc-rank-tabs" role="tablist" aria-label="榜单选择">
+          <button v-if="dashboardRankKeys.length > 1" type="button" role="tab" :aria-selected="!activeRankKey" class="dc-rank-tab" @click="activeRankKey = ''">全部榜单 <span>{{ allRankItems.length }}</span></button>
           <button v-for="rk in dashboardRankKeys" :key="rk" type="button" role="tab" :aria-selected="activeRankKey === rk" class="dc-rank-tab" @click="activeRankKey = rk"><span class="dc-rank-dot" :style="{ background: rankColorOf(rk) }" />{{ rankNameOf(rk, rankHistory[rk]?.[0]) }} <span>{{ (rankHistory[rk] || []).length }}</span></button>
         </div>
-        <div v-if="activeRankItems.length" class="dc-poster-strip" tabindex="0" role="region" aria-label="榜单海报">
-          <button v-for="item in activeRankItems" :key="item.unique || item.rank_order" type="button" class="dc-poster-card" @click="showActionDialog(activeRankKey, item)">
+        <div v-if="activeRankItems.length" class="dc-poster-strip" :class="{ 'dc-poster-strip--balanced': activeRankItems.length <= 6 }" tabindex="0" role="region" aria-label="榜单海报">
+          <button v-for="(item, idx) in activeRankItems" :key="`${item._rankKey || activeRankKey}-${item.unique || item.rank_order}-${idx}`" type="button" class="dc-poster-card" @click="showActionDialog(item._rankKey || activeRankKey, item)">
             <div class="dc-poster-art">
               <VImg v-if="item.poster" :src="toPosterThumbnail(item.poster)" aspect-ratio="2/3" cover />
               <div v-else class="dc-poster-placeholder"><VIcon icon="mdi-filmstrip" size="28" /></div>
-              <span class="dc-poster-order">#{{ item.rank_order }}</span>
+              <span class="dc-poster-order">{{ activeRankKey ? '#' + item.rank_order : rankNameOf(item._rankKey, item) }}</span>
               <span v-if="radarLetters[item.radar_status]" class="dc-radar" :class="'dc-radar--' + item.radar_status" :title="item.radar_label">{{ radarLetters[item.radar_status] }}</span>
             </div>
-            <span class="dc-poster-title">{{ item.title }}</span>
-            <span class="dc-poster-meta">{{ item.year || '年份待定' }}<template v-if="item.wish_count"> · 想看 {{ item.wish_count }}</template></span>
+            <div class="dc-poster-info">
+              <span class="dc-poster-title">{{ item.title }}</span>
+              <span class="dc-poster-meta">{{ item.year || '年份待定' }}<template v-if="item.wish_count"> · 想看 {{ item.wish_count }}</template><template v-else-if="!activeRankKey && item.rank_order"> · #{{ item.rank_order }}</template></span>
+            </div>
           </button>
         </div>
         <div v-else class="dc-rank-empty">
@@ -166,11 +169,12 @@ const {
 .dc-poster-art { position: relative; aspect-ratio: 2 / 3; border-radius: 9px; overflow: hidden; background: rgba(var(--v-theme-on-surface), .05); transition: transform .15s; }
 .dc-poster-card:hover .dc-poster-art { transform: translateY(-2px); }
 .dc-poster-placeholder { height: 100%; display: grid; place-items: center; color: rgba(var(--v-theme-on-surface), .3); }
+.dc-poster-info { min-width: 0; }
 .dc-poster-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 36px; margin-top: 6px; font-size: 12px; font-weight: 600; line-height: 18px; overflow-wrap: anywhere; }
 .dc-poster-meta { display: block; font-size: 10px; color: rgba(var(--v-theme-on-surface), .55); }
-.dc-poster-order, .dc-radar { position: absolute; top: 6px; padding: 2px 6px; border-radius: 5px; font-size: 11px; font-weight: 600; background: rgb(var(--v-theme-surface)); border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); }
-.dc-poster-order { left: 6px; }
-.dc-radar { right: 6px; color: rgba(var(--v-theme-on-surface), .78); }
+.dc-poster-order, .dc-radar { position: absolute; padding: 2px 6px; border-radius: 5px; font-size: 11px; font-weight: 600; background: rgb(var(--v-theme-surface)); border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); }
+.dc-poster-order { top: 6px; left: 6px; max-width: calc(100% - 12px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.dc-radar { bottom: 6px; right: 6px; color: rgba(var(--v-theme-on-surface), .78); }
 .dc-radar--in_library { color: rgb(var(--v-theme-info)); }
 .dc-radar--subscribed { color: rgb(var(--v-theme-primary)); }
 .dc-radar--observing { color: rgb(var(--v-theme-warning)); }
@@ -188,6 +192,13 @@ const {
 .dc-keyword-label { display: grid; gap: 8px; font-size: 12px; }
 .dc-keyword-input { width: 100%; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 7px; padding: 8px; color: rgba(var(--v-theme-on-surface), .88); background: rgb(var(--v-theme-surface)); }
 button:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 2px solid rgba(var(--v-theme-primary), .6); outline-offset: -2px; }
+@container dc-dash (min-width: 840px) {
+  .dc-poster-strip--balanced { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; overflow-x: visible; }
+  .dc-poster-strip--balanced .dc-poster-card { width: auto; flex: none; display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 10px; align-items: center; padding: 8px; border-radius: 10px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); background: rgba(var(--v-theme-on-surface), .025); }
+  .dc-poster-strip--balanced .dc-poster-card:hover { background: rgba(var(--v-theme-on-surface), .05); }
+  .dc-poster-strip--balanced .dc-poster-title { margin-top: 0; min-height: 0; font-size: 13px; }
+  .dc-poster-strip--balanced .dc-poster-meta { margin-top: 4px; font-size: 11px; }
+}
 @container dc-dash (max-width: 600px) { .dc-poster-card { flex-basis: 120px; width: 120px; } .dc-obs-actions { grid-column: 2 / -1; } }
 @container dc-dash (max-width: 360px) { .dc-poster-card { flex-basis: 104px; width: 104px; } .dc-dash-title { font-size: 14px; } }
 .dc-action-dialog.dc-action-dialog { width: 100%; max-width: min(420px, calc(100vw - 48px)); max-height: calc(100dvh - 48px); border-radius: 10px; background: rgb(var(--v-theme-surface)); overflow-y: auto; scrollbar-width: none; -ms-overflow-style: none; font-variant-numeric: tabular-nums; }

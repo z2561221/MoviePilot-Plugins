@@ -140,12 +140,12 @@ defineExpose({ closeOverlays: () => discovery.closeOverlays() })
 .dc-card-caption { display: block; font-size: 11px; color: rgba(var(--v-theme-on-surface), .55); overflow-wrap: anywhere; }
 .dc-rank-badge, .dc-status-badge, .dc-multi-rank { position: absolute; padding: 3px 6px; font-size: 10px; border-radius: 5px; background: rgb(var(--v-theme-surface)); border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); }
 .dc-rank-badge { top: 7px; left: 7px; max-width: calc(100% - 14px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.dc-status-badge { top: 34px; right: 7px; }
+.dc-status-badge { bottom: 7px; right: 7px; }
 .dc-status--in_library { color: rgb(var(--v-theme-info)); }
 .dc-status--subscribed { color: rgb(var(--v-theme-primary)); }
 .dc-status--observing { color: rgb(var(--v-theme-warning)); }
 .dc-multi-rank { bottom: 7px; left: 7px; }
-.dc-discovery-card .dc-quick-subscribe.dc-quick-subscribe { position: absolute; top: 55%; left: 10px; right: 10px; opacity: 0; pointer-events: none; transition: opacity .15s; }
+.dc-discovery-card .dc-quick-subscribe.dc-quick-subscribe { position: absolute; top: 50%; left: 10px; right: 10px; transform: translateY(-50%); opacity: 0; pointer-events: none; transition: opacity .15s; box-shadow: 0 4px 14px rgba(0, 0, 0, .35); }
 .dc-discovery-card:hover .dc-quick-subscribe, .dc-discovery-card:focus-within .dc-quick-subscribe { opacity: 1; pointer-events: auto; }
 .dc-folio-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 18px; }
 .dc-folio-kpi { display: flex; flex-direction: column; gap: 7px; padding: 14px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 10px; background: rgba(var(--v-theme-on-surface), .02); }
@@ -168,7 +168,7 @@ defineExpose({ closeOverlays: () => discovery.closeOverlays() })
 .dc-watched-content dd { margin: 0; overflow-wrap: anywhere; }
 .dc-load-feedback { display: flex; justify-content: space-between; align-items: center; }
 button:focus-visible { outline: 2px solid rgba(var(--v-theme-primary), .5); outline-offset: -2px; }
-@media (hover: none) { .dc-discovery-card .dc-quick-subscribe.dc-quick-subscribe { position: static; opacity: 1; pointer-events: auto; width: 100%; margin-top: 6px; } }
+@media (hover: none) { .dc-discovery-card .dc-quick-subscribe.dc-quick-subscribe { position: static; transform: none; box-shadow: none; opacity: 1; pointer-events: auto; width: 100%; margin-top: 6px; } }
 @container dc-discovery (max-width: 640px) { .dc-discovery-title, .dc-discovery-icon { display: none; } .dc-seg-tabs { margin-inline: 0 4px; } .dc-seg-tabs button { padding-inline: 6px; font-size: 11px; } .dc-discovery-body { padding: 12px; } .dc-folio-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .dc-poster-wall, .dc-archive-wall { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 14px 10px; } }
 @container dc-discovery (max-width: 300px) { .dc-poster-wall, .dc-archive-wall { grid-template-columns: repeat(2, minmax(0, 1fr)); } .dc-seg-tabs button { padding-inline: 3px; font-size: 10px; } .dc-discovery .dc-discovery-toolbar.dc-discovery-toolbar { padding-inline: 2px; } }
 </style>

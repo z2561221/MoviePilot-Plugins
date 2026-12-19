@@ -38,11 +38,42 @@ export function useDashboardRuntime(props) {
   const dashboardRankKeys = computed(() => Array.isArray(config.value.dashboard_rank_keys)
     ? config.value.dashboard_rank_keys.slice(0, 6) : Object.keys(rankHistory.value).slice(0, 6))
   watch(dashboardRankKeys, keys => {
-    if (!keys.includes(activeRankKey.value)) activeRankKey.value = keys[0] || ''
+    if (keys.length > 1) {
+      if (activeRankKey.value && !keys.includes(activeRankKey.value)) activeRankKey.value = ''
+    } else {
+      activeRankKey.value = keys[0] || ''
+    }
   }, { immediate: true })
-  const activeRankItems = computed(() => (rankHistory.value[activeRankKey.value] || [])
-    .map((item, index) => ({ ...item, rank_order: index + 1 }))
-    .filter(item => !onlyNew.value || !['in_library', 'subscribed', 'watched'].includes(item.radar_status)))
+  const allRankItems = computed(() => {
+    const keys = dashboardRankKeys.value
+    const lists = keys.map(rk => ({ rk, items: rankHistory.value[rk] || [] }))
+    const maxLen = lists.reduce((acc, entry) => Math.max(acc, entry.items.length), 0)
+    const seen = new Set()
+    const merged = []
+    for (let i = 0; i < maxLen; i += 1) {
+      for (const { rk, items } of lists) {
+        const item = items[i]
+        if (!item) continue
+        const id = (item.media_source && item.media_id)
+          ? `${item.media_source}:${item.media_id}`
+          : (item.tmdbid || item.tmdb_id)
+            ? `tmdb:${item.tmdbid || item.tmdb_id}`
+            : item.douban_id
+              ? `douban:${item.douban_id}`
+              : `${String(item.title || '').trim().toLowerCase()}|${item.year || ''}`
+        if (seen.has(id)) continue
+        seen.add(id)
+        merged.push({ ...item, _rankKey: rk, rank_order: i + 1 })
+      }
+    }
+    return merged
+  })
+  const activeRankItems = computed(() => {
+    const source = activeRankKey.value
+      ? (rankHistory.value[activeRankKey.value] || []).map((item, index) => ({ ...item, _rankKey: activeRankKey.value, rank_order: index + 1 }))
+      : allRankItems.value
+    return source.filter(item => !onlyNew.value || !['in_library', 'subscribed', 'watched'].includes(item.radar_status))
+  })
   const { dialogItem, showDialog, dialogResolving, dialogResolveError, dialogResolveToken, showActionDialog } = useRankDialog({
     requestScope: () => requestScope,
     resolveRankMedia: (...args) => resolveRankMedia(...args),
@@ -408,7 +439,7 @@ export function useDashboardRuntime(props) {
   onMounted(load)
 
   return {
-    pendingObservations, showObsDrawer, onlyNew, activeRankKey, dashboardRankKeys, activeRankItems,
+    pendingObservations, showObsDrawer, onlyNew, activeRankKey, dashboardRankKeys, allRankItems, activeRankItems,
     actionKey, blacklistDialog, blacklistKeyword, blacklistTarget, observationProgress, radarLetters,
     loadPendingObservations, promoteObservation, deleteObservation, openBlacklistDialog, confirmBlacklistObservation,
     rankColorOf,
