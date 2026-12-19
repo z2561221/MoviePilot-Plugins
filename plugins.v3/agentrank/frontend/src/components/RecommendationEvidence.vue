@@ -25,10 +25,11 @@ const groups = computed(() => [
   { key: 'counter', label: '反向证据', entries: (props.analysis?.counter_evidence || []).map((value, index) => project(value, index, true)) },
   { key: 'uncertainty', label: '不确定点', entries: (props.analysis?.uncertainties || []).map((content, index) => ({ label: '不确定点 ' + (index + 1), content: String(content), refs: null })) },
 ])
-// Keep both directions visible even when the positive list alone exceeds four rows.
+// Reserve a row for counter evidence and cap the compact pod at three facts.
 const preview = computed(() => {
   const positive = groups.value[0].entries, counter = groups.value[1].entries
-  return [...positive.slice(0, counter.length ? 2 : 4), ...counter.slice(0, 2)]
+  const positiveCount = Math.min(positive.length, counter.length ? 2 : 3)
+  return [...positive.slice(0, positiveCount), ...counter.slice(0, 3 - positiveCount)]
 })
 const support = computed(() => {
   const raw = props.analysis?.support_percentage
@@ -70,8 +71,8 @@ function project(value, index, counter) {
       </div>
       <div v-if="!compact" class="ar-evidence__support" title="正向贡献减去反向贡献，占当前可用证据贡献的比例；不是绝对匹配概率。">净支持比例 {{ support }}</div>
       <template v-if="compact">
-        <button v-for="entry in preview" :key="entry.label" type="button" class="ar-evidence__entry" @click="emit('comment', entry)">
-          <span>{{ entry.content }}<small>{{ entry.refs }} 项引用 · 点击纠正</small></span><span class="ar-evidence__direction">{{ entry.counter ? '反向' : '正向' }}</span>
+        <button v-for="entry in preview" :key="entry.label" type="button" class="ar-evidence__entry" :title="entry.content" @click="emit('comment', entry)">
+          <span><span class="ar-evidence__entry-copy">{{ entry.content }}</span><small>{{ entry.refs }} 项引用 · 点击纠正</small></span><span class="ar-evidence__direction">{{ entry.counter ? '反向' : '正向' }}</span>
         </button>
         <div v-if="!preview.length" class="ar-evidence__empty">当前没有可展示的正反证据。</div>
       </template>
@@ -80,7 +81,7 @@ function project(value, index, counter) {
         <button type="button" class="ar-evidence__entry" @click="emit('comment', { label: '推荐判断', content: analysis.reason || analysis.summary || item.reason || item.summary })"><span>{{ analysis.reason || analysis.summary || item.reason || item.summary }}</span><VIcon icon="mdi-comment-edit-outline" size="18" /></button>
         <section v-for="group in groups" :key="group.key" class="ar-evidence__group">
           <h4>{{ group.label }}</h4>
-          <button v-for="entry in group.entries" :key="entry.label" type="button" class="ar-evidence__entry" @click="emit('comment', entry)"><span>{{ entry.content }}<small v-if="entry.refs !== null">{{ entry.refs }} 项引用</small></span><VIcon icon="mdi-comment-edit-outline" size="18" /></button>
+          <button v-for="entry in group.entries" :key="entry.label" type="button" class="ar-evidence__entry" :title="entry.content" @click="emit('comment', entry)"><span>{{ entry.content }}<small v-if="entry.refs !== null">{{ entry.refs }} 项引用</small></span><VIcon icon="mdi-comment-edit-outline" size="18" /></button>
           <small v-if="!group.entries.length">本轮未记录{{ group.label }}。</small>
         </section>
         <div class="ar-evidence__provenance"><span>策略：{{ analysis.policy_version || '未记录' }}</span><span>记忆版本：{{ analysis.memory_revision ?? '未记录' }}</span><span>数据来源：{{ (analysis.data_sources || []).join('、') || '未记录' }}</span></div>
@@ -92,7 +93,7 @@ function project(value, index, counter) {
 
 <style scoped>
 .ar-evidence { display: grid; align-content: start; gap: 10px; padding: 18px; min-width: 0; background: transparent; }
-.ar-evidence--compact { border: 1px solid rgba(255, 255, 255, .2); border-radius: 18px; background: rgba(19, 15, 30, .78); backdrop-filter: blur(22px) saturate(130%); color: #fff; }
+.ar-evidence--compact { border: 1px solid rgba(255, 255, 255, .16); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16), 0 12px 28px rgba(0, 0, 0, .2); border-radius: 18px; background: rgba(18, 14, 30, .52); backdrop-filter: blur(22px) saturate(130%); color: #fff; }
 .ar-evidence__heading { display: flex; align-items: center; gap: 12px; }
 .ar-evidence__heading h3 { font-size: 14px; font-weight: 600; }
 .ar-evidence__heading small, .ar-evidence__empty, .ar-evidence__support { font-size: 11px; opacity: .78; line-height: 1.6; }
@@ -101,7 +102,10 @@ function project(value, index, counter) {
 .ar-evidence__ring strong { font-size: 13px; font-variant-numeric: tabular-nums; }
 .ar-evidence__ring-track { stroke: currentColor; opacity: .12; }
 .ar-evidence__ring-value { stroke: rgb(var(--v-theme-primary)); }
+.ar-evidence--compact .ar-evidence__ring { filter: drop-shadow(0 0 10px rgba(var(--v-theme-primary), .4)); }
 .ar-evidence--compact .ar-evidence__ring-value { stroke: #c4b5fd; }
+.ar-evidence--compact .ar-evidence__entry { padding: 8px 10px; }
+.ar-evidence--compact .ar-evidence__entry-copy { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .ar-evidence__metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .ar-evidence__metrics > div { padding: 9px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 9px; min-width: 0; }
 .ar-evidence__metrics strong, .ar-evidence__metrics small { display: block; overflow-wrap: anywhere; }
@@ -117,7 +121,7 @@ function project(value, index, counter) {
 .ar-evidence__group { display: grid; gap: 7px; }
 .ar-evidence__group h4, .ar-evidence__section-title { font-size: 12px; font-weight: 600; }
 .ar-evidence__provenance { display: flex; flex-wrap: wrap; gap: 5px 14px; font-size: 10px; opacity: .7; }
-.ar-evidence .ar-evidence__detail { justify-self: end; color: inherit; }
+.ar-evidence .ar-evidence__detail.ar-evidence__detail { justify-self: end; color: inherit; }
 .ar-evidence .ar-evidence__skeleton { background: transparent; }
 @media (max-width: 760px) {
   .ar-evidence { padding: 14px; }

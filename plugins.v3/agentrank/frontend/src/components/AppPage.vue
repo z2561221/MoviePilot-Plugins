@@ -104,17 +104,19 @@ defineExpose({ handleBack })
     />
 
     <VDialog v-model="settingsDialog" :max-width="configDialogMaxWidth" :persistent="savingSettings">
-      <Config
-        :host-sdk="hostSdk"
-        :api="api"
-        :plugin-id="pluginId"
-        :source-plugin-id="sourcePluginId"
-        :initial-config="settingsConfig"
-        :show-switch="false"
-        @layout="handleConfigLayout"
-        @save="saveSettings"
-        @close="settingsDialog = false"
-      />
+      <VCard class="ar-app-page__settings-card" rounded="lg" variant="flat">
+        <Config
+          :host-sdk="hostSdk"
+          :api="api"
+          :plugin-id="pluginId"
+          :source-plugin-id="sourcePluginId"
+          :initial-config="settingsConfig"
+          :show-switch="false"
+          @layout="handleConfigLayout"
+          @save="saveSettings"
+          @close="settingsDialog = false"
+        />
+      </VCard>
     </VDialog>
 
     <VSnackbar v-model="snackbar.show" :color="snackbar.color" timeout="5000">
@@ -127,6 +129,13 @@ defineExpose({ handleBack })
 .ar-app-page {
   width: 100%;
   min-width: 0;
+  overflow: visible;
+}
+
+.ar-app-page__settings-card.ar-app-page__settings-card.ar-app-page__settings-card {
+  background: rgb(var(--v-theme-surface));
+  border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+  min-height: 0;
   overflow: hidden;
 }
 

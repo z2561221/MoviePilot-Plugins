@@ -101,7 +101,14 @@ test('dashboard and page use backdrop then poster and retain real image failure 
       assert.ok(read(name).includes('radial-gradient('))
       const descriptor = compiler.parse(read(name)).descriptor
       const visit = node => {
-        if (node.tag === 'VImg') assert.ok(!node.props.some(prop => prop.name === 'eager' || prop.arg?.content === 'eager'))
+        if (node.tag === 'VImg') {
+          assert.ok(!node.props.some(prop => prop.name === 'eager' || prop.arg?.content === 'eager'))
+          for (const [name, value] of [['width', '100%'], ['height', '100%']]) {
+            assert.ok(node.props.some(prop => prop.name === name && prop.value?.content === value), name)
+          }
+          assert.ok(node.props.some(prop => prop.name === 'cover'))
+          assert.ok(node.children.some(child => child.tag === 'template' && child.props.some(prop => prop.name === 'slot' && prop.arg?.content === 'error')))
+        }
         for (const child of node.children || []) visit(child)
       }
       visit(descriptor.template.ast)
@@ -270,4 +277,88 @@ test('evidence projection keeps real positive/counter facts and uncertainty comm
     assert.equal(view.confidence.value, '中置信'); assert.equal(view.support.value, '62%')
     view.props.item.fit_score = null; assert.equal(view.scoreRatio.value, 0)
   } finally { view.unmount() }
+})
+
+
+// Inspect parsed CSS declarations/contexts rather than accepting a matching word
+// elsewhere in the file. Triple classes must survive Vue's real scoped compiler.
+function stylesheet(name) {
+  const source = compiler.parse(read(name)).descriptor.styles[0].content
+  return compiler.compileStyle({ source, filename: name, id: 'layout-contract', scoped: false }).rawResult.root
+}
+function ruleIn(css, selector, context = '') {
+  const found = []
+  css.walkRules(rule => {
+    if (rule.selector === selector && (rule.parent.type === 'root' ? context === '' : rule.parent.params === context)) found.push(rule)
+  })
+  assert.equal(found.length, 1, selector + ' in ' + context)
+  return Object.fromEntries(found[0].nodes.filter(node => node.type === 'decl').map(node => [node.prop, node.value]))
+}
+
+test('host-sized dashboard keeps a complete flex chain, fixed footer and width/height container fallbacks', () => {
+  const css = stylesheet('Dashboard.vue')
+  const root = ruleIn(css, '.ar-dashboard.ar-dashboard.ar-dashboard')
+  for (const [key, value] of Object.entries({ container: 'ar-dashboard / size', display: 'flex', 'flex-direction': 'column', height: '100%', 'max-height': '100%', 'min-height': '0', overflow: 'hidden' })) assert.equal(root[key], value)
+  const content = ruleIn(css, '.ar-dashboard .ar-dashboard__content.ar-dashboard__content')
+  for (const [key, value] of Object.entries({ flex: '1 1 auto', display: 'flex', 'min-height': '0', 'overflow-y': 'auto', 'scrollbar-width': 'none' })) assert.equal(content[key], value)
+  assert.equal(ruleIn(css, '.ar-dashboard__hero').flex, '1 1 auto')
+  assert.equal(ruleIn(css, '.ar-dashboard .ar-dashboard__footer.ar-dashboard__footer').flex, '0 0 auto')
+  assert.equal(ruleIn(css, '.ar-dashboard__poster', 'ar-dashboard (max-width: 680px)')['flex-basis'], '104px')
+  const compact = 'ar-dashboard (max-width: 520px) or (max-height: 430px)'
+  assert.equal(ruleIn(css, '.ar-dashboard__poster', compact).display, 'none')
+  assert.equal(ruleIn(css, '.ar-dashboard__rail', compact)['grid-template-columns'], 'repeat(5, minmax(105px, 1fr))')
+  assert.equal(ruleIn(css, '.ar-dashboard__rail')['overflow-x'], 'auto')
+  const compiled = compiler.compileStyle({ source: compiler.parse(read('Dashboard.vue')).descriptor.styles[0].content, filename: 'Dashboard.vue', id: 'data-v-sizing', scoped: true }).code
+  assert.match(compiled, /\.ar-dashboard\.ar-dashboard\.ar-dashboard\[data-v-sizing\]/)
+})
+
+test('desktop discovery releases every clipping ancestor while dialog/mobile height remains bounded', () => {
+  const css = stylesheet('Page.vue')
+  const cinema = ruleIn(css, '.ar-cinema')
+  assert.equal(cinema['aspect-ratio'], undefined)
+  assert.equal(cinema['min-height'], 'clamp(320px, 44vh, 430px)')
+  assert.equal(cinema.height, 'auto'); assert.equal(cinema.overflow, 'visible'); assert.equal(cinema['align-items'], 'stretch')
+  const desktop = '(min-width: 761px)'
+  assert.equal(ruleIn(css, '.ar-page.ar-page--app', desktop).height, 'auto')
+  assert.equal(ruleIn(css, '.ar-page.ar-page--app', desktop).overflow, 'visible')
+  assert.equal(ruleIn(css, '.ar-page--app .ar-page__content', desktop).overflow, 'visible')
+  assert.equal(ruleIn(css, '.ar-page--app .ar-page__workspace', desktop).flex, '1 1 auto')
+  assert.equal(ruleIn(css, '.ar-page').height, 'min(900px, calc(100dvh - 16px))')
+  assert.equal(ruleIn(css, '.ar-page.ar-page--app', '(max-width: 760px)').height, 'calc(100dvh - var(--layout-navbar-block-size, 4rem) - 5rem)')
+  assert.equal(ruleIn(stylesheet('AppPage.vue'), '.ar-app-page').overflow, 'visible')
+  const card = ruleIn(stylesheet('AppPage.vue'), '.ar-app-page__settings-card.ar-app-page__settings-card.ar-app-page__settings-card')
+  assert.equal(card.background, 'rgb(var(--v-theme-surface))')
+  assert.ok(card.border)
+})
+
+test('cinema surfaces retain glass protection, poster depth, image motion opt-out and no private Vuetify overrides', () => {
+  for (const name of ['Dashboard.vue', 'Page.vue', 'AppPage.vue', 'RecommendationActions.vue', 'RecommendationEvidence.vue']) {
+    const css = stylesheet(name)
+    css.walkRules(rule => assert.doesNotMatch(rule.selector, /\.(?:v-|mdi-)/, name))
+    if (['Dashboard.vue', 'Page.vue'].includes(name)) {
+      const poster = ruleIn(css, name === 'Dashboard.vue' ? '.ar-dashboard__poster' : '.ar-page__feature-poster')
+      assert.equal(poster['aspect-ratio'], '2 / 3'); assert.ok(poster['box-shadow']); assert.ok(poster.border)
+      const quote = ruleIn(css, name === 'Dashboard.vue' ? '.ar-dashboard__curator' : '.ar-page__curator')
+      assert.equal(quote['backdrop-filter'], 'blur(14px)'); assert.equal(quote['border-left'], '3px solid rgb(var(--v-theme-primary))')
+    }
+  }
+  const pageCss = stylesheet('Page.vue')
+  assert.equal(ruleIn(pageCss, '.ar-filmstrip__card')['backdrop-filter'], 'blur(18px) saturate(135%)')
+  assert.equal(ruleIn(pageCss, '.ar-taste-ribbon')['backdrop-filter'], 'blur(18px) saturate(135%)')
+  const reduced = ruleIn(pageCss, '.ar-page .ar-filmstrip__image.ar-filmstrip__image, .ar-page .ar-filmstrip__card:hover .ar-filmstrip__image.ar-filmstrip__image', '(prefers-reduced-motion: reduce)')
+  assert.equal(reduced.transform, 'none'); assert.equal(reduced.transition, 'none')
+})
+
+test('compact evidence never exceeds three facts and reserves the counter case without mutating full analysis', () => {
+  for (const [positiveCount, counterCount] of [[8, 0], [8, 8], [1, 8], [0, 8], [0, 0]]) {
+    const analysis = { positive_evidence: Array.from({ length: positiveCount }, (_, index) => ({ dimension: 'theme', user_value: '偏好' + index, candidate_value: '作品特征' + index })), counter_evidence: Array.from({ length: counterCount }, (_, index) => ({ dimension: 'year', user_value: '新作', candidate_value: '旧作' + index })) }
+    const view = setup('RecommendationEvidence.vue', { compact: true, analysis, item: items(1)[0] }, 'groups, preview')
+    try {
+      assert.equal(view.preview.value.length, Math.min(3, positiveCount + counterCount))
+      if (positiveCount) assert.ok(view.preview.value.some(entry => !entry.counter))
+      if (counterCount) assert.ok(view.preview.value.some(entry => entry.counter))
+      assert.equal(view.groups.value[0].entries.length, positiveCount)
+      assert.equal(view.groups.value[1].entries.length, counterCount)
+    } finally { view.unmount() }
+  }
 })

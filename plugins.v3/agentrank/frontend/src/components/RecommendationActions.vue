@@ -166,7 +166,7 @@ watch(() => props.item, () => {
   <div class="ar-actions" role="group" :aria-label="`${item.title} 操作`">
     <VTooltip text="订阅" location="top">
       <template #activator="{ props: tooltipProps }">
-        <VBtn v-bind="tooltipProps" :size="size" variant="tonal" color="primary" class="ar-actions__button text-none" :prepend-icon="alreadySubscribed ? 'mdi-bookmark-check-outline' : 'mdi-bookmark-plus-outline'" :loading="loadingAction === 'subscribe' || nativeSubscribePending" :disabled="alreadySubscribed || (actionBusy && loadingAction !== 'subscribe')" :aria-label="alreadySubscribed ? '已订阅' : '订阅'" @click="handleSubscribe"><span class="ar-actions__label">{{ alreadySubscribed ? '已订阅' : '订阅' }}</span></VBtn>
+        <VBtn v-bind="tooltipProps" :size="size" variant="tonal" color="primary" class="ar-actions__button ar-actions__button--subscribe text-none" :prepend-icon="alreadySubscribed ? 'mdi-bookmark-check-outline' : 'mdi-bookmark-plus-outline'" :loading="loadingAction === 'subscribe' || nativeSubscribePending" :disabled="alreadySubscribed || (actionBusy && loadingAction !== 'subscribe')" :aria-label="alreadySubscribed ? '已订阅' : '订阅'" @click="handleSubscribe"><span class="ar-actions__label">{{ alreadySubscribed ? '已订阅' : '订阅' }}</span></VBtn>
       </template>
     </VTooltip>
     <VTooltip text="打开 TMDB" location="top">
@@ -219,18 +219,20 @@ watch(() => props.item, () => {
 
 <style scoped>
 .ar-actions { width: max-content; max-width: 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 5px; }
-.ar-actions__button { flex: 0 0 auto; min-width: 68px; min-height: 40px; padding-inline: 8px; }
+.ar-actions .ar-actions__button.ar-actions__button { flex: 0 0 auto; min-width: 68px; min-height: 40px; padding-inline: 8px; }
 .ar-actions__error { flex-basis: 100%; font-size: 12px; overflow-wrap: anywhere; }
-.ar-actions__button--tmdb {
-  color: #0288d1 !important;
-  color: color-mix(in srgb, #0288d1 78%, rgb(var(--v-theme-on-surface)) 22%) !important;
-}
+.ar-actions .ar-actions__button.ar-actions__button { height: 40px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 9px; transition: background .18s, border-color .18s; }
+.ar-actions .ar-actions__button--subscribe.ar-actions__button--subscribe { border-color: rgba(var(--v-theme-primary), .45); box-shadow: 0 0 14px rgba(var(--v-theme-primary), .15); }
+.ar-actions .ar-actions__button.ar-actions__button:hover { background: rgba(var(--v-theme-primary), .18); border-color: rgba(var(--v-theme-primary), .55); }
+:is(.ar-dashboard__hero, .ar-page__hero) .ar-actions .ar-actions__button.ar-actions__button { color: #f5f2ff; border-color: rgba(255, 255, 255, .16); background: rgba(255, 255, 255, .09); backdrop-filter: blur(12px); }
+:is(.ar-dashboard__hero, .ar-page__hero) .ar-actions .ar-actions__button--subscribe.ar-actions__button--subscribe { background: rgba(var(--v-theme-primary), .3); border-color: rgba(var(--v-theme-primary), .6); }
+:is(.ar-dashboard__hero, .ar-page__hero) .ar-actions .ar-actions__button.ar-actions__button:hover { background: rgba(255, 255, 255, .18); }
+@media (prefers-reduced-motion: reduce) { .ar-actions .ar-actions__button.ar-actions__button { transition: none; } }
 @media (max-width: 760px) {
-  .ar-actions__button { min-width: 60px; padding-inline: 5px; }
+  .ar-actions .ar-actions__button.ar-actions__button { min-width: 60px; padding-inline: 5px; }
 }
 @media (max-width: 390px) {
   .ar-actions { gap: 3px; }
-  .ar-actions__button { min-width: 56px; padding-inline: 4px; }
-  .ar-actions__button :deep(.v-btn__prepend) { display: none; }
+  .ar-actions .ar-actions__button.ar-actions__button { min-width: 56px; padding-inline: 4px; }
 }
 </style>

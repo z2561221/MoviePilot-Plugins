@@ -255,7 +255,7 @@ def test_like_and_dislike_controls_are_shape_first_accessible_and_persistent():
     assert '<span class="ar-actions__label">点踩</span>' in actions
     assert "likePressed ? '已点赞' : '点赞'" in actions
     assert "dislikePressed ? '已点踩' : '点踩'" in actions
-    assert actions.count('class="ar-actions__button text-none"') >= 4
+    assert actions.count('class="ar-actions__button ') == 5
     assert "reactToRecommendation" in state
     assert "idempotency_key" in state
     assert "board_revision" in state
@@ -427,7 +427,8 @@ def test_detail_page_uses_transparent_root_and_data_surfaces():
     assert "background: transparent;" in summary_style
     assert '.ar-page .ar-page__toolbar.ar-page__toolbar { flex: 0 0 56px;' in page
     assert '<VToolbar density="comfortable" height="64"' in page
-    assert ".ar-page :deep(.v-tabs), .ar-page :deep(.v-table)" in page
+    assert ".ar-page .ar-page__empty.ar-page__empty, .ar-page .ar-page__skeleton.ar-page__skeleton { background: transparent; }" in page
+    assert ":deep(.v-" not in page
     assert ".ar-page__content" in page and "background: transparent;" in page
 
 
@@ -561,8 +562,11 @@ def test_ranking_actions_keep_three_labels_and_wrap_without_container_collapse()
     assert 'prepend-icon="mdi-movie-open-outline"' in actions
     assert 'class="ar-actions__button ar-actions__button--tmdb text-none"' in actions
     assert 'color="info"' not in actions
-    assert "color: #0288d1 !important;" in actions
-    assert "color: color-mix(in srgb, #0288d1 78%, rgb(var(--v-theme-on-surface)) 22%) !important;" in actions
+    assert "!important" not in actions
+    assert ".ar-actions .ar-actions__button.ar-actions__button" in actions
+    assert "height: 40px" in actions
+    assert "backdrop-filter: blur(12px)" in actions
+    assert "ar-actions__button--subscribe" in actions
     assert 'prepend-icon="mdi-open-in-new"' not in actions
     assert 'https://search.douban.com/movie/subject_search?search_text=' not in actions
     assert "sourceAvailable" not in actions
@@ -769,6 +773,8 @@ def test_dashboard_assigns_an_explicit_fourth_action_column_and_mobile_row():
     assert ".ar-dashboard__hero-top, .ar-dashboard__controls { display: flex; flex-wrap: wrap;" in dashboard
     assert ".ar-dashboard__controls :deep(.ar-actions) { max-width: 100%; margin-left: auto;" in dashboard
     assert ".ar-dashboard__fit-score { flex: 0 0 auto; margin-left: auto; }" in dashboard
+    assert "@container ar-dashboard (max-width: 520px) or (max-height: 430px)" in dashboard
+    assert 'class="ar-dashboard__film-image" width="100%" height="100%" cover' in dashboard
     assert ".ar-dashboard__rail { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));" in dashboard
     assert ".ar-dashboard__rail { grid-template-columns: repeat(5, minmax(105px, 1fr)); }" in dashboard
 
@@ -1009,3 +1015,48 @@ def test_profile_filter_aliases_are_removed_from_user_configuration():
     ):
         assert marker not in config
     assert "retrieval_trace" in config
+
+
+def test_dashboard_fills_host_height_and_preserves_reachable_compact_content():
+    """全高链抵抗宿主后置样式；极窄矮容器仍可滚动触达全部内容。"""
+    dashboard = _read("Dashboard.vue")
+    root = dashboard.split(".ar-dashboard.ar-dashboard.ar-dashboard {", 1)[1].split("}", 1)[0]
+    for declaration in ("container: ar-dashboard / size", "display: flex", "flex-direction: column",
+                        "height: 100%", "max-height: 100%", "min-height: 0", "overflow: hidden"):
+        assert declaration in root
+    content = dashboard.split(".ar-dashboard .ar-dashboard__content.ar-dashboard__content {", 1)[1].split("}", 1)[0]
+    for declaration in ("flex: 1 1 auto", "min-height: 0", "display: flex", "overflow-y: auto", "scrollbar-width: none"):
+        assert declaration in content
+    hero = dashboard.split(".ar-dashboard__hero {", 1)[1].split("}", 1)[0]
+    assert "flex: 1 1 auto" in hero and "min-height: 220px" in hero
+    assert "justify-content: space-between" in hero
+    assert ".ar-dashboard .ar-dashboard__footer.ar-dashboard__footer { flex: 0 0 auto" in dashboard
+    assert "@container ar-dashboard (max-width: 680px)" in dashboard
+    assert "@container ar-dashboard (max-width: 520px) or (max-height: 430px)" in dashboard
+
+
+def test_discovery_document_flow_and_hero_never_clip_the_evidence_or_actions():
+    """仅桌面独立页解除定高；主舞台高度随完整正文生长，移动与弹窗契约保留。"""
+    page = _read("Page.vue")
+    cinema = page.split(".ar-cinema {", 1)[1].split("}", 1)[0]
+    assert "aspect-ratio" not in cinema
+    for declaration in ("min-height: clamp(320px, 44vh, 430px)", "height: auto", "align-items: stretch", "overflow: visible"):
+        assert declaration in cinema
+    desktop = page.split("@media (min-width: 761px) {", 1)[1].split("@container", 1)[0]
+    assert ".ar-page.ar-page--app { height: auto; min-height: 0; overflow: visible; }" in desktop
+    assert ".ar-page--app .ar-page__content { overflow: visible; }" in desktop
+    assert "height: min(900px, calc(100dvh - 16px))" in page
+    assert "height: calc(100dvh - var(--layout-navbar-block-size, 4rem) - 5rem)" in page
+    app = _read("AppPage.vue")
+    dialog = app.split('<VDialog v-model="settingsDialog"', 1)[1].split("</VDialog>", 1)[0]
+    assert '<VCard class="ar-app-page__settings-card" rounded="lg" variant="flat">' in dialog
+    assert dialog.index("<VCard") < dialog.index("<Config") < dialog.index("</VCard>")
+    assert "background: rgb(var(--v-theme-surface))" in app
+    for name in ("Dashboard.vue", "Page.vue"):
+        source = _read(name)
+        assert "aspect-ratio: 2 / 3" in source
+        assert "border-left: 3px solid rgb(var(--v-theme-primary))" in source
+        assert "backdrop-filter: blur(14px)" in source
+        assert "inset 0 1px 0 rgba(255, 255, 255, .16)" in source
+    assert "backdrop-filter: blur(18px) saturate(135%)" in page
+    assert "prefers-reduced-motion: reduce" in page
