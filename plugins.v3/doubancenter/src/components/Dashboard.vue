@@ -1,4 +1,5 @@
 <script setup>
+import { ref, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { toPosterThumbnail } from './api'
 import { doubanDispatchUrl } from './source'
 import { useDashboardRuntime } from './dashboard/useDashboardRuntime'
@@ -29,6 +30,35 @@ const {
   actionKey, blacklistDialog, blacklistKeyword, observationProgress, radarLetters,
   loadPendingObservations, promoteObservation, deleteObservation, openBlacklistDialog, confirmBlacklistObservation,
 } = useDashboardRuntime(host.props)
+
+const timelineScroll = ref(null)
+const timelineFadeRight = ref(false)
+let timelineObserver = null
+
+function updateTimelineFade() {
+  const el = timelineScroll.value
+  timelineFadeRight.value = Boolean(el && (el.scrollWidth - el.clientWidth - el.scrollLeft) > 4)
+}
+
+watch(timelineScroll, el => {
+  timelineObserver?.disconnect()
+  timelineObserver = null
+  if (el && typeof ResizeObserver === 'function') {
+    timelineObserver = new ResizeObserver(updateTimelineFade)
+    timelineObserver.observe(el)
+  }
+  nextTick(updateTimelineFade)
+})
+watch(timelineGroups, () => { nextTick(updateTimelineFade) })
+onMounted(() => {
+  nextTick(updateTimelineFade)
+  if (typeof window !== 'undefined') window.addEventListener?.('resize', updateTimelineFade)
+})
+onUnmounted(() => {
+  timelineObserver?.disconnect()
+  timelineObserver = null
+  if (typeof window !== 'undefined') window.removeEventListener?.('resize', updateTimelineFade)
+})
 </script>
 
 <template>
@@ -69,7 +99,7 @@ const {
       </section>
       <section v-if="timelineGroups.length" class="dc-timeline">
         <div class="dc-rank-head"><VIcon icon="mdi-timeline-clock-outline" size="14" class="mr-1" />追影时间线</div>
-        <div class="dc-timeline-scroll">
+        <div ref="timelineScroll" class="dc-timeline-scroll" :class="{ 'dc-fade-right': timelineFadeRight }" @scroll.passive="updateTimelineFade">
           <div class="dc-timeline-months">
             <div v-for="group in timelineGroups" :key="group.monthKey" class="dc-timeline-month">
               <div class="text-caption text-medium-emphasis mb-1">{{ group.label }} <VChip size="x-small" variant="tonal">{{ group.items.length }}</VChip></div>
@@ -155,6 +185,7 @@ const {
 .dc-timeline { min-width: 0; margin-bottom: 12px; }
 .dc-timeline-scroll { overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: none; -ms-overflow-style: none; }
 .dc-timeline-scroll::-webkit-scrollbar { display: none; }
+.dc-fade-right { -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 32px), transparent 100%); mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 32px), transparent 100%); }
 .dc-timeline-months, .dc-timeline-posters { display: flex; flex-wrap: nowrap; gap: 4px; width: max-content; }
 .dc-timeline-months { gap: 12px; }
 .dc-poster { display: block; flex: 0 0 60px; border-radius: 5px; overflow: hidden; }
@@ -163,9 +194,9 @@ const {
 .dc-rank-tabs::-webkit-scrollbar { display: none; }
 .dc-rank-tab { display: flex; align-items: center; gap: 5px; }
 .dc-rank-dot { width: 5px; height: 5px; border-radius: 50%; flex-shrink: 0; }
-.dc-poster-strip { display: flex; gap: 10px; overflow-x: auto; scroll-behavior: smooth; scroll-snap-type: x proximity; padding-bottom: 4px; scrollbar-width: none; -ms-overflow-style: none; }
+.dc-poster-strip { --dc-cols: 10; --dc-gap: 10px; display: flex; gap: var(--dc-gap); overflow-x: auto; scroll-behavior: smooth; scroll-snap-type: x proximity; padding-bottom: 4px; scrollbar-width: none; -ms-overflow-style: none; }
 .dc-poster-strip::-webkit-scrollbar { display: none; }
-.dc-poster-card { flex: 0 0 140px; width: 140px; min-width: 0; padding: 0; text-align: left; cursor: pointer; background: transparent; border: 0; color: rgba(var(--v-theme-on-surface), 0.88); scroll-snap-align: start; }
+.dc-poster-card { flex: 0 0 calc((100% - (var(--dc-cols) - 1) * var(--dc-gap)) / var(--dc-cols)); width: calc((100% - (var(--dc-cols) - 1) * var(--dc-gap)) / var(--dc-cols)); min-width: 0; padding: 0; text-align: left; cursor: pointer; background: transparent; border: 0; color: rgba(var(--v-theme-on-surface), 0.88); scroll-snap-align: start; }
 .dc-poster-art { position: relative; aspect-ratio: 2 / 3; border-radius: 9px; overflow: hidden; background: rgba(var(--v-theme-on-surface), .05); transition: transform .15s; }
 .dc-poster-card:hover .dc-poster-art { transform: translateY(-2px); }
 .dc-poster-placeholder { height: 100%; display: grid; place-items: center; color: rgba(var(--v-theme-on-surface), .3); }
@@ -199,8 +230,17 @@ button:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 2
   .dc-poster-strip--balanced .dc-poster-title { margin-top: 0; min-height: 0; font-size: 13px; }
   .dc-poster-strip--balanced .dc-poster-meta { margin-top: 4px; font-size: 11px; }
 }
-@container dc-dash (max-width: 600px) { .dc-poster-card { flex-basis: 120px; width: 120px; } .dc-obs-actions { grid-column: 2 / -1; } }
-@container dc-dash (max-width: 360px) { .dc-poster-card { flex-basis: 104px; width: 104px; } .dc-dash-title { font-size: 14px; } }
+@container dc-dash (min-width: 1800px) { .dc-poster-strip { --dc-cols: 12; } }
+@container dc-dash (max-width: 1440px) { .dc-poster-strip { --dc-cols: 9; } }
+@container dc-dash (max-width: 1280px) { .dc-poster-strip { --dc-cols: 8; } }
+@container dc-dash (max-width: 1120px) { .dc-poster-strip { --dc-cols: 7; } }
+@container dc-dash (max-width: 960px) { .dc-poster-strip { --dc-cols: 6; } }
+@container dc-dash (max-width: 800px) { .dc-poster-strip { --dc-cols: 5; } }
+@container dc-dash (max-width: 640px) { .dc-poster-strip { --dc-cols: 4; } }
+@container dc-dash (max-width: 600px) { .dc-obs-actions { grid-column: 2 / -1; } }
+@container dc-dash (max-width: 460px) { .dc-poster-strip { --dc-cols: 3; } }
+@container dc-dash (max-width: 360px) { .dc-dash-title { font-size: 14px; } }
+@container dc-dash (max-width: 320px) { .dc-poster-strip { --dc-cols: 2; } }
 .dc-action-dialog.dc-action-dialog { width: 100%; max-width: min(420px, calc(100vw - 48px)); max-height: calc(100dvh - 48px); border-radius: 10px; background: rgb(var(--v-theme-surface)); overflow-y: auto; scrollbar-width: none; -ms-overflow-style: none; font-variant-numeric: tabular-nums; }
 .dc-action-dialog::-webkit-scrollbar { display: none; }
 .dc-action-dialog .dc-dialog-header.dc-dialog-header { padding: 16px; min-width: 0; }
