@@ -2,6 +2,7 @@
 
 import datetime
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import wraps
 from typing import Any, Dict, List, Optional
@@ -22,17 +23,24 @@ __all__ = [
     'SubscriptionResult', 'add_subscription', 'dataclass', 'datetime', 'history_index_by_unique', 'history_item_existing',
     'history_item_subscribed', 'identity_from_media', 'identity_payload', 'is_existing_identity', 'is_existing_library_media', 'is_existing_media',
     'legacy_identity', 'lifecycle', 'logger', 'observation', 'record_existing_history', 'serialized',
-    'storage', 'subscription_query', 'threading', 'utils', 'wraps', 'write_subscribe_record',
+    'storage', 'subscription_lock', 'subscription_query', 'threading', 'utils', 'wraps', 'write_subscribe_record',
 ]
 
 _SUBSCRIBE_LOCK = threading.Lock()
+
+
+@contextmanager
+def subscription_lock(plugin):
+    """保护与订阅历史写入共享插件存储的读改写流程。"""
+    with lifecycle.serialized(plugin, _SUBSCRIBE_LOCK):
+        yield
 
 
 def serialized(callback):
     """手动和自动订阅共用查重到写入锁，避免卡片与定时任务抢建。"""
     @wraps(callback)
     def run(plugin, *args, **kwargs):
-        with lifecycle.serialized(plugin, _SUBSCRIBE_LOCK):
+        with subscription_lock(plugin):
             return callback(plugin, *args, **kwargs)
     return run
 

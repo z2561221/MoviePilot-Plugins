@@ -29,6 +29,8 @@ export function usePageRuntime({ api, pluginId, nativeSubscribe, hostSdk = () =>
   const blacklistDialog = ref(false)
   const blacklistKeyword = ref('')
   const blacklistTarget = ref(null)
+  const archiveDeleteDialog = ref(false)
+  const archiveDeleteTarget = ref(null)
   const { dialogItem, showDialog, dialogResolving, dialogResolveError, dialogResolveToken, showActionDialog } = useRankDialog({
     requestScope: () => requestScope,
     resolveRankMedia: (...args) => resolveRankMedia(...args),
@@ -54,6 +56,8 @@ export function usePageRuntime({ api, pluginId, nativeSubscribe, hostSdk = () =>
     blacklistDialog.value = false
     blacklistKeyword.value = ''
     blacklistTarget.value = null
+    archiveDeleteDialog.value = false
+    archiveDeleteTarget.value = null
   }, loadAll)
 
 
@@ -314,8 +318,26 @@ export function usePageRuntime({ api, pluginId, nativeSubscribe, hostSdk = () =>
     await runDelete('restore_archive', { archive_id: item?.id || '' }, rowKey('archive-restore', item, index), '已恢复归档记录')
   }
 
+  function requestDeleteArchive(item, index) {
+    if (!canManage() || actionKey.value || !requestScope.isActive()) return
+    archiveDeleteTarget.value = { item, index }
+    archiveDeleteDialog.value = true
+  }
+
+  function cancelDeleteArchive() {
+    archiveDeleteDialog.value = false
+    archiveDeleteTarget.value = null
+  }
+
+  async function confirmDeleteArchive() {
+    const target = archiveDeleteTarget.value
+    if (!target || !canManage() || actionKey.value || !requestScope.isActive()) return false
+    cancelDeleteArchive()
+    return await deleteArchive(target.item, target.index)
+  }
+
   async function deleteArchive(item, index) {
-    await runDelete('delete_archive', { archive_id: item?.id || '' }, rowKey('archive-delete', item, index), '已删除归档记录')
+    return await runDelete('delete_archive', { archive_id: item?.id || '' }, rowKey('archive-delete', item, index), '已删除归档记录')
   }
 
 
@@ -418,6 +440,7 @@ export function usePageRuntime({ api, pluginId, nativeSubscribe, hostSdk = () =>
   return reactive({
     onlyUnsubscribed, visibleRankItems, radarLetters, observationProgress, canManage,
     promoteObservation, blacklistDialog, blacklistKeyword, blacklistTarget, openBlacklistDialog, confirmBlacklistObservation,
+    archiveDeleteDialog, archiveDeleteTarget, requestDeleteArchive, cancelDeleteArchive, confirmDeleteArchive,
     loading, stats, historyData, archiveData, archivePage, cheatLogs, pendingObservations,
     rankHistory, blacklistKeywords, blacklistEntries, actionKey, actionMessage, actionOk,
     loadError, dialogItem, showDialog, dialogResolving, dialogResolveError,

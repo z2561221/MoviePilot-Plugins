@@ -239,7 +239,7 @@ def api_refresh_rss(plugin):
     """刷新 RSS 榜单数据但不主动创建订阅。"""
     def _refresh():
         rank_keys = plugin._dashboard_rank_keys or None
-        return {"data": feed.refresh_rank_data(plugin, rank_keys=rank_keys)}
+        return {"data": feed.refresh_rank_data(plugin, rank_keys=rank_keys, raise_errors=True)}
 
     return _invoke(api_schemas.RefreshRssData, _refresh, error_message="刷新 RSS 失败", _plugin=plugin)
 

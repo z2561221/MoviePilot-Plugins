@@ -4,6 +4,7 @@ from typing import Any, Callable, Optional
 
 from ..storage import records as storage
 from ..model.identity import identity_from_media, legacy_identity
+from .subscription import serialized
 
 DETAIL_SECTION_LIMIT = 5
 
@@ -38,6 +39,7 @@ def same_record(
     return False
 
 
+@serialized
 def delete_subscribe_history(
     plugin,
     *,

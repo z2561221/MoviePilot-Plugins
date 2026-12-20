@@ -26,7 +26,7 @@ defineProps({
           </div>
           <VChip size="x-small" :color="page.archiveColor(item)" variant="tonal" class="dc-row-status">{{ page.archiveStatus(item) }}</VChip>
           <VBtn :disabled="!canManage" icon="mdi-restore" variant="text" size="x-small" color="primary" class="dc-row-action" :loading="page.actionKey === page.rowKey('archive-restore', item, i)" @click="page.restoreArchive(item, i)" title="恢复归档" aria-label="恢复归档" />
-          <VBtn :disabled="!canManage" icon="mdi-delete-outline" variant="text" size="x-small" color="error" class="dc-row-action" :loading="page.actionKey === page.rowKey('archive-delete', item, i)" @click="page.deleteArchive(item, i)" title="彻底删除" aria-label="彻底删除" />
+          <VBtn :disabled="!canManage" icon="mdi-delete-outline" variant="text" size="x-small" color="error" class="dc-row-action" :loading="page.actionKey === page.rowKey('archive-delete', item, i)" @click="page.requestDeleteArchive(item, i)" title="彻底删除" aria-label="彻底删除" />
         </div>
       </div>
       <div v-else-if="!page.loading" class="text-center text-medium-emphasis py-4 text-caption">暂无归档记录</div>
@@ -141,6 +141,18 @@ defineProps({
       <div v-else-if="!page.loading" class="text-center text-medium-emphasis py-4 text-caption">暂无观察日志</div>
     </div>
   </template>
+
+  <VDialog v-model="page.archiveDeleteDialog" max-width="420" @update:model-value="value => { if (!value) page.cancelDeleteArchive() }">
+    <VCard>
+      <VCardTitle>彻底删除归档</VCardTitle>
+      <VCardText>确定永久删除「{{ page.archiveDeleteTarget?.item ? page.archiveTitle(page.archiveDeleteTarget.item) : '该条归档' }}」吗？此操作不可撤销。</VCardText>
+      <VCardActions>
+        <VSpacer />
+        <VBtn variant="text" title="取消删除" @click="page.cancelDeleteArchive">取消</VBtn>
+        <VBtn color="error" variant="flat" title="确认彻底删除" :disabled="!canManage || !!page.actionKey" :loading="page.actionKey.startsWith('archive-delete:')" @click="page.confirmDeleteArchive">确认彻底删除</VBtn>
+      </VCardActions>
+    </VCard>
+  </VDialog>
 </template>
 
 <style scoped>

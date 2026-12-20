@@ -31,7 +31,7 @@ defineExpose({ closeOverlays: () => discovery.closeOverlays() })
       </div>
       <div class="dc-discovery-tools">
         <VBtn icon="mdi-refresh" size="40" variant="text" title="刷新当前视图" aria-label="刷新当前视图" :loading="discovery.loading" @click="discovery.refreshDiscovery" />
-        <VBtn icon="mdi-cog-outline" size="40" variant="text" title="插件设置" aria-label="插件设置" :disabled="!discovery.canManage" @click="openSettings" />
+        <VBtn icon="mdi-cog-outline" size="40" variant="text" :title="discovery.canManage ? '插件设置' : (discovery.permissionError || '设置需要管理员权限')" aria-label="插件设置" :disabled="!discovery.canManage" @click="openSettings" />
       </div>
     </VToolbar>
     <div class="dc-progress-slot"><VProgressLinear v-if="discovery.loading" indeterminate color="primary" height="2" aria-label="正在刷新" /></div>
@@ -47,7 +47,7 @@ defineExpose({ closeOverlays: () => discovery.closeOverlays() })
           <div class="dc-disc-controls">
             <div class="dc-search"><VIcon icon="mdi-magnify" size="16" /><input ref="searchField" :value="discovery.search" type="search" class="dc-search-input" placeholder="搜索片名 / 剧名..." aria-label="搜索片名 / 剧名" @input="discovery.search = $event.target.value" /><button v-if="discovery.search" type="button" class="dc-search-clear" title="清除搜索" aria-label="清除搜索" @click="discovery.search = ''; searchField?.focus()">×</button></div>
             <button type="button" class="dc-filter-pill" :aria-pressed="discovery.hideProcessed" @click="discovery.hideProcessed = !discovery.hideProcessed">隐藏已入库/已订阅</button>
-            <VBtn variant="text" size="small" prepend-icon="mdi-rss" :disabled="!discovery.canManage" :loading="discovery.refreshing" @click="discovery.refreshRss">刷新 RSS</VBtn>
+            <VBtn variant="text" size="small" prepend-icon="mdi-rss" :title="discovery.canManage ? '刷新 RSS' : (discovery.permissionError || '刷新 RSS 需要管理员权限')" :disabled="!discovery.canManage" :loading="discovery.refreshing" @click="discovery.refreshRss">刷新 RSS</VBtn>
           </div>
           <div class="dc-filter-row" role="group" aria-label="状态筛选"><button v-for="status in statuses" :key="status.value" type="button" class="dc-filter-pill" :aria-pressed="discovery.statusFilter === status.value" @click="discovery.statusFilter = status.value">{{ status.label }}</button></div>
           <div class="dc-filter-row" role="group" aria-label="媒体类型筛选"><button v-for="type in types" :key="type.value" type="button" class="dc-filter-pill" :aria-pressed="discovery.typeFilter === type.value" @click="discovery.typeFilter = type.value">{{ type.label }}</button><span class="dc-result-count">{{ discovery.visibleItems.length }} 部</span></div>

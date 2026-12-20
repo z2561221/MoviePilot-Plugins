@@ -384,6 +384,18 @@ def restore_archive_record(
     archive_id: str,
     same_record_checker: Callable[[dict, str, str, str, Any], bool],
 ) -> dict:
+    """先保存恢复目标，再移除归档；共享订阅历史时与创建订阅串行。"""
+    from .subscription import subscription_lock
+
+    with subscription_lock(plugin):
+        return _restore_archive_record_locked(plugin, archive_id, same_record_checker)
+
+
+def _restore_archive_record_locked(
+    plugin,
+    archive_id: str,
+    same_record_checker: Callable[[dict, str, str, str, Any], bool],
+) -> dict:
     """先保存恢复目标，再移除归档；清理失败时可幂等重试。"""
     if not archive_id:
         return {"success": False, "message": "缺少归档标识"}

@@ -215,7 +215,7 @@ def _process_tv_show(self, event_info, processed: dict, played: bool=False, *, _
 
 
 def _process_movie(self, event_info, processed: dict, played: bool=False, *, _api):
-    '识别电影播放身份并同步看过状态。'
+    '识别电影播放身份；开始时同步在看，明确完播后再推进看过。'
     title = event_info.item_name
     if not played:
         _api.logger.info(f"开始播放 {title}")
@@ -235,10 +235,11 @@ def _process_movie(self, event_info, processed: dict, played: bool=False, *, _ap
     if library_context:
         origin["mediaserver"] = library_context
     _, previous = _api.folio_record.find_record(processed, origin, title)
-    if previous:
-        _api.logger.info(f"{title} 已同步到豆瓣在看，不处理")
+    status = "collect" if played else "do"
+    if _api.folio_record.already_synced(previous, status):
+        _api.logger.info(f"{title} 已同步到豆瓣{('看过' if status == 'collect' else '在看')}，不重复处理")
         return
-    _api._sync_to_douban(self, title, "collect", event_info.item_type, processed, mediainfo, origin=origin)
+    _api._sync_to_douban(self, title, status, event_info.item_type, processed, mediainfo, origin=origin)
 
 
 def _playback_origin(mediainfo, media_type: str, season=None, *, _api) -> dict:

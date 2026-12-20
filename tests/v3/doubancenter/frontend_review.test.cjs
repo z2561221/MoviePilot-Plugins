@@ -117,3 +117,73 @@ test('原生订阅必须明确受理，拒绝、空回执和异常不能报成�
   const reply = { success: true }
   assert.equal(await api.openNativeSubscription(async () => reply, {}), reply)
 })
+
+test('GET 将 silent feedback 和调用者 signal 原样传给宿主 API', async () => {
+  const { api } = await loadRuntime()
+  const caller = new AbortController()
+  let call
+  const response = { success: true, data: {} }
+  const result = await api.getPluginApi({
+    get: async (url, options) => { call = { url, options }; return response },
+  }, 'Clone', 'permissions', { feedback: 'silent', signal: caller.signal })
+
+  assert.equal(result, response)
+  assert.equal(call.url, 'plugin/Clone/permissions')
+  assert.equal(call.options.feedback, 'silent')
+  assert.equal(call.options.signal, caller.signal)
+})
+
+test('带超时的 GET 仍转发 feedback 并将调用者取消传给实际请求', async () => {
+  const { api } = await loadRuntime()
+  const caller = new AbortController()
+  let requestOptions
+  const pending = api.getPluginApi({
+    get: (_url, options) => {
+      requestOptions = options
+      return new Promise((_, reject) => options.signal.addEventListener('abort', () => {
+        const error = new Error('cancelled')
+        error.name = 'AbortError'
+        reject(error)
+      }, { once: true }))
+    },
+  }, 'Clone', 'pending_observations', { feedback: 'silent', signal: caller.signal, timeoutMs: 1000 })
+
+  await Promise.resolve()
+  caller.abort()
+  await assert.rejects(pending, error => error.name === 'AbortError')
+  assert.equal(requestOptions.feedback, 'silent')
+  assert.equal(requestOptions.signal.aborted, true)
+  assert.equal(caller.signal.aborted, true)
+})
+
+test('GET 超时仍中止发给宿主的 signal', async () => {
+  const { api } = await loadRuntime()
+  const caller = new AbortController()
+  let requestOptions
+  const pending = api.getPluginApi({
+    get: (_url, options) => { requestOptions = options; return new Promise(() => {}) },
+  }, 'Clone', 'pending_observations', { feedback: 'silent', signal: caller.signal, timeoutMs: 10 })
+
+  await assert.rejects(pending, error => error.code === 'PLUGIN_API_TIMEOUT')
+  assert.equal(requestOptions.feedback, 'silent')
+  assert.equal(requestOptions.signal.aborted, true)
+  assert.equal(caller.signal.aborted, false)
+})
+
+test('GET 超时优先报告 timeout，而不是宿主 abort 产生的取消错误', async () => {
+  const { api } = await loadRuntime()
+  let requestOptions
+  const pending = api.getPluginApi({
+    get: (_url, options) => {
+      requestOptions = options
+      return new Promise((_, reject) => options.signal.addEventListener('abort', () => {
+        const error = new Error('host request cancelled')
+        error.code = 'ERR_CANCELED'
+        reject(error)
+      }, { once: true }))
+    },
+  }, 'Clone', 'pending_observations', { feedback: 'silent', timeoutMs: 10 })
+
+  await assert.rejects(pending, error => error.code === 'PLUGIN_API_TIMEOUT')
+  assert.equal(requestOptions.signal.aborted, true)
+})

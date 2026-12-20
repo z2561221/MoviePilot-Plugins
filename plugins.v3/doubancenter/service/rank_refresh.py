@@ -7,6 +7,7 @@ from app.sdk.logging import logger
 
 from .. import utils
 from ..adapter import rss as rss_adapter
+from . import lifecycle
 
 
 def dashboard_rank_sort_key(item: dict) -> tuple:
@@ -55,6 +56,7 @@ def refresh_rank_data(
     rank_keys=None,
     limit_by_rank: Optional[Dict[str, int]] = None,
     with_snapshots: bool = False,
+    raise_errors: bool = False,
 ) -> Any:
     """拉取目标 RSS 榜单、合并快照并返回仪表盘数据。"""
     result: Dict[str, List[dict]] = {}
@@ -83,6 +85,10 @@ def refresh_rank_data(
                 result[key] = dashboard_items(plugin, key, limit=5)
             time.sleep(1)
         logger.info("豆瓣中心：RSS 刷新完成")
+    except lifecycle.RunStopped:
+        raise
     except Exception as err:
         logger.error(f"豆瓣中心：刷新 RSS 失败：{err}", exc_info=True)
+        if raise_errors:
+            raise
     return (result, snapshots) if with_snapshots else result

@@ -280,7 +280,7 @@ test('multi-select folds by actual field/container/viewport; names, +N and selec
 
 test('eight detail actions have names; production CSS retains high specificity after filtering', () => {
   const page = source('page/PageContent.vue')
-  const actions = ['restoreArchive', 'deleteArchive', 'deleteAntiCheatLog', 'deleteObservation', 'deleteSubscribeHistory', 'promoteObservation', 'openBlacklistDialog']
+  const actions = ['restoreArchive', 'requestDeleteArchive', 'deleteAntiCheatLog', 'deleteObservation', 'deleteSubscribeHistory', 'promoteObservation', 'openBlacklistDialog']
   const buttons = [...page.matchAll(/<VBtn\b[^>]*\/>/g)].map(match => match[0]).filter(tag => actions.some(action => tag.includes('page.' + action + '(')))
   assert.equal(buttons.length, 8)
   buttons.forEach(tag => { assert.match(tag, / title="[^"]+"/); assert.match(tag, / aria-label="[^"]+"/) })
@@ -627,6 +627,53 @@ test('Read-only Discovery and detail deny management calls and never expose inve
     assert.equal(b.state.page.blacklistDialog, false)
     assert.equal(posts.length, 0)
   } finally { a.close(); b.close() }
+})
+
+test('永久删除归档需明确确认；取消不发请求，确认只发一次', async () => {
+  const posts = []
+  const archive = { id: 'archive-1', title: '归档条目', source: 'observation', record: { title: '归档条目' } }
+  const api = {
+    get: async url => {
+      if (url.endsWith('/permissions')) return ok({ can_manage: true })
+      if (url.includes('/archive_records')) return ok({ items: [archive], total: 1, page: 1, page_size: 10, total_pages: 1 })
+      if (url.includes('/subscribe_history')) return ok({ items: [], total: 0, page: 1, page_size: 20, total_pages: 0 })
+      if (url.endsWith('/anti_cheat_logs') || url.endsWith('/pending_observations')) return ok([])
+      return ok({})
+    },
+    post: async url => { posts.push(url); return ok({ archive_id: 'archive-1' }) },
+  }
+  const f = await fixture('Page.vue', { api })
+  const click = button => button?.props.onClick?.({})
+  const byTitle = title => f.all(node => node.type === 'VBtn' && node.props.title === title)[0]
+  try {
+    const archiveButton = f.all(node => node.type === 'VBtn' && node.props.icon === 'mdi-archive-outline')[0]
+    await click(archiveButton); await tick()
+    let deleteButton = byTitle('彻底删除')
+    assert.ok(deleteButton)
+    await click(deleteButton); await tick()
+    assert.equal(f.state.page.archiveDeleteDialog, true)
+    assert.equal(posts.length, 0)
+    await click(byTitle('取消删除')); await tick()
+    assert.equal(f.state.page.archiveDeleteDialog, false)
+    assert.equal(posts.length, 0)
+
+    deleteButton = byTitle('彻底删除')
+    await click(deleteButton); await tick()
+    assert.equal(f.state.page.archiveDeleteDialog, true)
+    await click(byTitle('确认彻底删除')); await tick(); await tick()
+    assert.equal(posts.length, 1)
+    assert.equal(posts[0], 'plugin/Clone/delete_archive?archive_id=archive-1')
+  } finally { f.close() }
+})
+
+test('Discovery 的两个禁用管理按钮说明权限拒绝或权限读取失败', () => {
+  const content = source('discovery/DiscoveryContent.vue')
+  const runtime = source('discovery/useDiscoveryRuntime.js')
+  assert.match(content, /icon="mdi-cog-outline"[^>]*:disabled="!discovery\.canManage"/)
+  assert.match(content, /icon="mdi-cog-outline"[^>]*discovery\.permissionError[^>]*设置需要管理员权限/)
+  assert.match(content, /prepend-icon="mdi-rss"[^>]*:disabled="!discovery\.canManage"/)
+  assert.match(content, /prepend-icon="mdi-rss"[^>]*discovery\.permissionError[^>]*刷新 RSS 需要管理员权限/)
+  assert.match(runtime, /canManage, permissionError/)
 })
 
 test('installed Vuetify comfortable toolbar renders a 56px content row', async () => {
