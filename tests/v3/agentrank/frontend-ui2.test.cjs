@@ -9,7 +9,11 @@ const req = createRequire(path.join(frontend, 'package.json'))
 const vue = req('vue'), compiler = req('vue/compiler-sfc')
 const api = require(path.join(frontend, 'src/components/api.js'))
 const read = name => fs.readFileSync(path.join(frontend, 'src/components', name), 'utf8')
-const config = read('Config.vue'), lf = String.fromCharCode(10)
+const configModel = require(path.join(frontend, 'src/components/configModel.js'))
+const { clearRankCache } = require(path.join(frontend, 'src/components/rankCache.js'))
+const lf = String.fromCharCode(10)
+const config = ['Config.vue', 'ConfigOverview.vue', 'ConfigBasic.vue', 'ConfigPlayback.vue',
+  'ConfigAgent.vue', 'ConfigAdvanced.vue', 'configModel.js'].map(read).join(lf)
 function deferred() { let resolve; const promise = new Promise(yes => {resolve = yes}); return {promise, resolve} }
 
 // Real complete production setup and Vue reactivity; control only lifecycle and host I/O.
@@ -18,10 +22,10 @@ function setup(name, input = {}, extra = {}) {
   const props = vue.reactive({initialConfig: {}, pluginId: 'AgentRank', ...input})
   const source = read(name).split('<script setup>')[1].split('</script>')[0].replace(/^import .*$/gm, '')
   const exports = name === 'Config.vue'
-    ? 'form, defaults, loadRuntime, loading, loadError, activeMain, currentSubTabs, librarySelectionLimit, libraryFieldWidth, configWidth, viewportWidth, configRoot, librarySelect, controlId'
-    : 'configDialogMaxWidth, handleConfigLayout'
+    ? 'form, defaults, loadRuntime, loading, loadError, activeMain, currentSubTabs, librarySelectionLimit, libraryFieldWidth, configWidth, viewportWidth, configRoot, basicPanel, controlId, selectedProfileId, overview, loadOverview, actionFeedback, syncPlayback, confirmClearProfile, clearProfileLoading, fullResetConfirmation, fullResetPhrase, prepareFullReset, confirmFullReset, fullResetDialog, handleBack, promptEditor, saveConfig'
+    : 'configDialogMaxWidth, handleConfigLayout, settingsDialog, savingSettings, saveSettings, pageKey, snackbar'
   const scope = vue.effectScope()
-  const ctx = vm.createContext({...vue, ...api, structuredClone, console,
+  const ctx = vm.createContext({...vue, ...api, ...configModel, clearRankCache, structuredClone, console,
     useId: () => 'ui2-' + (++setup.serial), defineProps: () => props,
     defineEmits: () => (...args) => events.push(args), defineExpose() {},
     onMounted: fn => mounted.push(fn), onBeforeUnmount: fn => unmounted.push(fn), ...extra})
@@ -154,7 +158,7 @@ test('single-line selection measures field/container/viewport and disconnects it
   const view = setup('Config.vue', {}, {window: {innerWidth: 1200, addEventListener() {}, removeEventListener: (...args) => removed.push(args)},
     ResizeObserver: class {constructor(fn) {callback = fn} observe(node) {observed.push(node)} disconnect() {disconnected = true}}})
   try {
-    view.configRoot.value = root; view.librarySelect.value = {$el: {querySelector: () => field}}
+    view.configRoot.value = root; view.basicPanel.value = {librarySelect: {$el: vue.markRaw(field)}}
     view.mounted[0](); assert.equal(observed.length, 2)
     callback([{target: view.configRoot.value, contentRect: {width: 1100}}, {target: field, contentRect: {width: 400}}])
     assert.equal(view.librarySelectionLimit.value, 3)
@@ -165,23 +169,127 @@ test('single-line selection measures field/container/viewport and disconnects it
     view.viewportWidth.value = 760; assert.equal(view.librarySelectionLimit.value, 1)
   } finally {view.unmount()}
   assert.ok(disconnected); assert.equal(removed[0][0], 'resize')
+  callback([{ target: field, contentRect: { width: 42 } }])
+  assert.equal(view.libraryFieldWidth.value, 400)
   assert.ok(!config.match(/<VSelect v-model="selectedLibraryIds"[^>]*>/)[0].includes('chips'))
   for (const marker of [':title="item.title"', 'index < librarySelectionLimit', 'index === librarySelectionLimit - 1 && selectedLibraryOverflowCount']) assert.ok(config.includes(marker), marker)
-  const fieldRule = config.split('.ar-config__library-select :deep(.v-field__input) {')[1].split('}')[0]
+  assert.ok(config.includes('v-if="selectionIndex === 0" class="ar-config__select-summary"'))
+  const summaryRule = config.split('.ar-config__select-summary {')[1].split('}')[0]
+  for (const property of ['flex-wrap: nowrap;', 'overflow: hidden;', 'white-space: nowrap;']) assert.ok(summaryRule.includes(property), property)
+  const fieldRule = config.split('.ar-config__library-select.ar-config__library-select {')[1].split('}')[0]
   for (const property of ['height: 40px;', 'min-height: 40px;', 'max-height: 40px;', 'flex-wrap: nowrap;']) assert.ok(fieldRule.includes(property), property)
 })
 
 test('UI 2.0 keeps safety/evidence, removes info clutter, hides scroll tracks and avoids deep button overrides', () => {
   assert.ok(!config.includes('<VAlert type="info"'))
   assert.equal((config.match(/aria-label="[^"]+说明"/g) || []).length, 9)
-  for (const marker of ['Playback Reporting 硬依赖未满足', '固定安全规则（只读）', 'confirmation_token', '清空全部数据', 'retrieval_trace', 'container: ar-ui / inline-size', '.ar-ui .ar-form-grid.ar-form-grid', '@media (max-width: 760px)', '@media (max-width: 390px)', '@container ar-ui (max-width: 760px)', "agent: '已策划'", "cheap_media_type: '类型不符'", 'function aggregateLabeledCounts(', 'justify-content: flex-start;', 'grid-template-columns: repeat(2, minmax(0, 1fr));']) assert.ok(config.includes(marker), marker)
+  for (const marker of ['Playback Reporting 硬依赖未满足', '固定安全规则（只读）', 'confirmation_token', '清空全部数据', 'retrieval_trace', 'container: ar-ui / inline-size', '.ar-ui :deep(.ar-form-grid.ar-form-grid)', '@media (max-width: 760px)', '@media (max-width: 390px)', '@container ar-ui (max-width: 760px)', "agent: '已策划'", "cheap_media_type: '类型不符'", 'function aggregateLabeledCounts(', 'justify-content: flex-start;', 'grid-template-columns: repeat(2, minmax(0, 1fr));']) assert.ok(config.includes(marker), marker)
   assert.ok(!config.includes('交互模式</VExpansionPanelTitle>'))
   assert.ok(!config.includes('scrollbar-width: thin'))
-  for (const name of ['Config.vue', 'Page.vue', 'Dashboard.vue', 'AgentAnalysisDialog.vue', 'FeedbackCommentDialog.vue']) {
+  for (const name of fs.readdirSync(path.join(frontend, 'src/components')).filter(name => name.endsWith('.vue'))) {
     const source = read(name); assert.ok(!source.includes(':deep(.v-btn'))
     for (const tag of source.match(/<VAlert[^>]*>/g) || []) assert.ok(tag.includes('density="compact"'), tag)
     for (const tag of source.match(/<VTextarea[^>]*>/g) || []) {assert.ok(tag.includes('density="compact"')); assert.ok(tag.includes('hide-details'))}
   }
   for (const name of ['Config.vue', 'Page.vue']) assert.ok(read(name).includes('<VToolbar density="comfortable" height="64"'))
   assert.ok(read('Dashboard.vue').includes('size="40" class="ar-dashboard__icon-btn"'))
+})
+
+test('full reset and rebuild bind all continuation requests to the initiating profile', async () => {
+  for (const action of ['confirmClearProfile', 'confirmFullReset', 'prepareFullReset', 'syncPlayback']) {
+    for (const change of ['profile', 'instance', 'unmount']) {
+      const pending = deferred(), calls = []
+      const input = {
+        initialConfig: { default_profile_id: 'first' },
+        api: { post(path, payload) { calls.push({ path, payload }); return pending.promise } },
+      }
+      const view = setup('Config.vue', input)
+      try {
+        view.fullResetPhrase.value = '清空全部数据'
+        view.fullResetConfirmation.value = { confirmation_token: 'confirmed' }
+        const first = view[action]()
+        await view[action]()
+        if (change === 'profile') {
+          view.form.default_profile_id = 'second'
+          view.form.default_profile_id = 'first'
+        } else if (change === 'instance') view.props.pluginId = 'Clone'
+        else view.unmount()
+        pending.resolve({ confirmation_token: 'stale' })
+        await first
+        assert.equal(calls.length, 1, action)
+        assert.equal(calls[0].payload.profile_id, 'first')
+        assert.notEqual(view.fullResetConfirmation.value?.confirmation_token, 'stale')
+        assert.equal(view.actionFeedback.show, false)
+      } finally { if (change !== 'unmount') view.unmount() }
+    }
+  }
+})
+
+test('interrupted follow-up cannot reuse a consumed full-reset token or misreport deletion', async () => {
+  const calls = []
+  const view = setup('Config.vue', { initialConfig: { default_profile_id: 'A' }, api: {
+    async post(path) {
+      calls.push(path)
+      if (path.endsWith('/sync')) throw new Error('offline')
+      return { reset: 'full' }
+    },
+  } })
+  try {
+    view.fullResetDialog.value = true
+    view.fullResetPhrase.value = '清空全部数据'
+    view.fullResetConfirmation.value = { confirmation_token: 'valid' }
+    await view.confirmFullReset()
+    await view.confirmFullReset()
+    assert.equal(view.fullResetConfirmation.value, null)
+    assert.equal(view.fullResetDialog.value, false)
+    assert.match(view.actionFeedback.message, /数据已清空.*offline/)
+    assert.equal(calls.length, 2)
+  } finally { view.unmount() }
+})
+
+test('rebuild cancellation is silent and latest overview wins even after A-B-A', async () => {
+  const slow = deferred()
+  let reads = 0
+  const view = setup('Config.vue', { initialConfig: { default_profile_id: 'A' }, api: {
+    get: () => ++reads === 1 ? slow.promise : { marker: 'current' },
+    post: async () => { throw Object.assign(Error(), { code: 'ERR_CANCELED' }) },
+  } })
+  try {
+    await view.confirmClearProfile()
+    assert.equal(view.actionFeedback.show, false)
+    assert.equal(view.clearProfileLoading.value, false)
+    const first = view.loadOverview()
+    view.form.default_profile_id = 'B'
+    view.form.default_profile_id = 'A'
+    await view.loadOverview()
+    slow.resolve({ marker: 'old' })
+    await first
+    assert.equal(view.overview.value.marker, 'current')
+    view.promptEditor.open = true
+    assert.equal(view.handleBack(), true)
+    assert.equal(view.promptEditor.open, false)
+  } finally { view.unmount() }
+})
+
+test('App serializes saves, expires the old options cache and ignores obsolete completions', async () => {
+  const { sharedCacheFor } = require(path.join(frontend, 'src/components/rankCache.js'))
+  for (const change of ['save', 'instance', 'unmount']) {
+    const pending = deferred()
+    let calls = 0
+    const app = setup('AppPage.vue', { api: { put() { calls++; return pending.promise } } })
+    const cache = sharedCacheFor(app.props.api, app.props.pluginId)
+    cache.options = { config: { enabled: false } }
+    app.settingsDialog.value = true
+    const first = app.saveSettings({ enabled: true })
+    await app.saveSettings({ enabled: false })
+    if (change === 'instance') app.props.pluginId = 'other'
+    if (change === 'unmount') app.unmount()
+    pending.resolve({})
+    await first
+    assert.equal(calls, 1)
+    assert.equal(app.pageKey.value, change === 'save' ? 1 : 0)
+    assert.equal(app.snackbar.value.show, change === 'save')
+    if (change === 'save') assert.equal(cache.options, null)
+    if (change !== 'unmount') app.unmount()
+  }
 })

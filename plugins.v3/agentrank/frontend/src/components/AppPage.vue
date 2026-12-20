@@ -1,6 +1,7 @@
 <script setup>
 import { isApiRequestCancellation } from './api'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { clearRankCache } from './rankCache.js'
 import Config from './HostConfig.vue'
 import Page from './HostPage.vue'
 import { savePluginConfig } from './api'
@@ -26,6 +27,8 @@ const pageKey = ref(0)
 const snackbar = ref({ show: false, message: '', color: 'success' })
 const hostScrollLockClass = 'ar-app-page-host-lock'
 let hostScrollLocked = false
+let disposed = false
+onBeforeUnmount(() => { disposed = true })
 
 function lockHostScroll() {
   if (typeof document === 'undefined' || hostScrollLocked) return
@@ -61,26 +64,32 @@ function openSettings(config = {}) {
 }
 
 async function saveSettings(config) {
+  if (disposed || savingSettings.value) return
+  const owner = { api: props.api, pluginId: props.pluginId, sdk: props.hostSdk }
+  const current = () => !disposed && owner.api === props.api && owner.pluginId === props.pluginId && owner.sdk === props.hostSdk
   savingSettings.value = true
   try {
     await savePluginConfig(props.api, props.pluginId, config)
+    if (!current()) return
+    clearRankCache(props.api, props.pluginId)
     settingsConfig.value = { ...(config || {}) }
     settingsDialog.value = false
     pageKey.value += 1
     snackbar.value = { show: true, message: '设置已保存', color: 'success' }
   } catch (error) {
-    if (isApiRequestCancellation(error)) return
+    if (!current() || isApiRequestCancellation(error)) return
     snackbar.value = {
       show: true,
       message: error?.message || '设置保存失败',
       color: 'error',
     }
   } finally {
-    savingSettings.value = false
+    if (!disposed) savingSettings.value = false
   }
 }
 function handleBack() {
-  if (settingsDialog.value && !savingSettings.value) {
+  if (savingSettings.value) return true
+  if (settingsDialog.value) {
     settingsDialog.value = false
     return true
   }
@@ -111,10 +120,11 @@ defineExpose({ handleBack })
           :plugin-id="pluginId"
           :source-plugin-id="sourcePluginId"
           :initial-config="settingsConfig"
+          :saving="savingSettings"
           :show-switch="false"
           @layout="handleConfigLayout"
           @save="saveSettings"
-          @close="settingsDialog = false"
+          @close="!savingSettings && (settingsDialog = false)"
         />
       </VCard>
     </VDialog>

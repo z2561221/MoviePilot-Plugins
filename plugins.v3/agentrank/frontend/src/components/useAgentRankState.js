@@ -1,113 +1,12 @@
 import { computed, onScopeDispose, reactive, ref, watch } from 'vue'
 import { getPluginApi, postPluginApi, isApiRequestCancellation } from './api.js'
+import { createRankCache, sharedCacheFor, emptyBoard, emptyProfile, emptyRunProgress } from './rankCache.js'
+import { createRankFeedback } from './rankFeedback.js'
+import { createRankConversation, emptyConversation, emptyConversationStatus, emptyPendingCenter } from './rankConversation.js'
+import { createRankData, emptyAttribution } from './rankData.js'
 
-const OPTIONS_CACHE_TTL_MS = 5 * 60 * 1000
-const PROFILE_CACHE_TTL_MS = 60 * 1000
 const ACTIVITY_LIMIT = 50
 const OPERATION_CACHE_LIMIT = 128
-const ANALYSIS_CACHE_LIMIT = 32
-const EXPOSURE_CACHE_LIMIT = 128
-const cacheByApi = new WeakMap()
-const fallbackCacheByPlugin = new Map()
-
-function createSharedCache() {
-  return {
-    options: null,
-    optionsUpdatedAt: 0,
-    optionsRequest: null,
-    profiles: new Map(),
-  }
-}
-
-function sharedCacheFor(api, pluginId) {
-  api = api?.[Symbol.for('agentrank:api-cache-source')] || api
-  const instanceId = String(pluginId || '').trim()
-  if (!api || !['object', 'function'].includes(typeof api)) {
-    if (!fallbackCacheByPlugin.has(instanceId)) {
-      fallbackCacheByPlugin.set(instanceId, createSharedCache())
-    }
-    return fallbackCacheByPlugin.get(instanceId)
-  }
-  if (!cacheByApi.has(api)) cacheByApi.set(api, new Map())
-  const scopedCaches = cacheByApi.get(api)
-  if (!scopedCaches.has(instanceId)) scopedCaches.set(instanceId, createSharedCache())
-  return scopedCaches.get(instanceId)
-}
-
-function isFresh(updatedAt, ttl) {
-  return updatedAt > 0 && Date.now() - updatedAt < ttl
-}
-
-function emptyBoard(profileId, username = '') {
-  return {
-    profile_id: profileId,
-    username,
-    run_id: '',
-    status: 'idle',
-    recommendations: [],
-    generated_at: '',
-    revision: 0,
-    consumption: null,
-    message: '尚未生成榜单',
-  }
-}
-
-function emptyProfile(profileId, username = '') {
-  return {
-    profile_id: profileId,
-    username,
-    summary: '',
-    tags: [],
-    negative_tags: [],
-    playback_count: 0,
-    run_id: '',
-    generated_at: '',
-  }
-}
-
-function emptyConversation() {
-  return { thread: null, messages: [], commands: [] }
-}
-
-function emptyRunProgress(profileId, username = '') {
-  return {
-    profile_id: profileId,
-    username,
-    run_id: '',
-    status: 'idle',
-    stage: '',
-    stage_index: 0,
-    stage_total: 7,
-    message: '尚未生成榜单',
-    active: false,
-    agent_active: false,
-    revision: 0,
-  }
-}
-
-function emptyConversationStatus(profileId = '') {
-  return {
-    profile_id: profileId,
-    thread_revision: 0,
-    updated_at: '',
-    latest_assistant_message_id: '',
-    unread_count: 0,
-    has_pending: false,
-  }
-}
-
-function emptyPendingCenter(profileId = '') {
-  return {
-    profile_id: profileId,
-    items: [],
-    counts: { proposal: 0, question: 0, command: 0 },
-    total: 0,
-  }
-}
-
-function emptyAttribution(profileId = '') {
-  return { profile_id: profileId, records: [] }
-}
 
 /**
  * 统一管理 AgentRank Emby identity 选择、只读数据与变更动作。
@@ -225,6 +124,7 @@ export function useAgentRankState(api, pluginId, { boardOnly = false } = {}) {
   async function runOperation(key, task, retry, settings = {}) {
     if (disposed) return null
     const state = operationState(key)
+    if (settings.exclusive && state.loading) return null
     const sequence = state.sequence + 1
     state.sequence = sequence
     const legacyLoading = settings.legacyLoading || ''
@@ -238,18 +138,18 @@ export function useAgentRankState(api, pluginId, { boardOnly = false } = {}) {
     const isCurrent = () => !disposed && operations[key] === state && state.sequence === sequence
     try {
       const result = await task({ isCurrent, sequence })
-      if (isCurrent()) state.updatedAt = Date.now()
+      if (!isCurrent()) return null
+      state.updatedAt = Date.now()
       return result
     } catch (err) {
       if (isApiRequestCancellation(err)) {
         if (settings.throwOnError === false) return settings.fallback ?? null
         throw err
       }
-      if (isCurrent()) {
-        state.error = err
-        state.retry = typeof retry === 'function' ? retry : null
-        if (settings.globalError !== false) error.value = err
-      }
+      if (!isCurrent()) return null
+      state.error = err
+      state.retry = typeof retry === 'function' ? retry : null
+      if (settings.globalError !== false) error.value = err
       if (settings.throwOnError === false) return settings.fallback ?? null
       throw err
     } finally {
@@ -276,8 +176,10 @@ export function useAgentRankState(api, pluginId, { boardOnly = false } = {}) {
 
   function ensureSecondaryScope(profileId = selectedProfileId.value) {
     const target = String(profileId || '')
-    if (secondaryProfileId.value === target) return
+    if (disposed || secondaryProfileId.value === target) return
     secondaryProfileId.value = target
+    resetHistoryRequest()
+    progressRevision += 1
     Object.entries(operations).forEach(([key, state]) => {
       if (key === 'options') return
       state.sequence += 1
@@ -307,16 +209,7 @@ export function useAgentRankState(api, pluginId, { boardOnly = false } = {}) {
       notice: '',
       legacy_fallback: false,
     }
-    Object.keys(analyses).forEach(key => delete analyses[key])
-    activity.value = []
-    conversation.value = emptyConversation()
-    conversationStatus.value = emptyConversationStatus(target)
-    pendingCenter.value = emptyPendingCenter(target)
-    processedCenter.value = { ...emptyPendingCenter(target), view: 'resolved' }
-    attribution.value = emptyAttribution(target)
-    learningHealth.value = null
-    exportedData.value = null
-    fullResetConfirmation.value = null
+    clearLearningViews()
   }
 
   function requireCurrentProfile(profileId) {
@@ -339,195 +232,15 @@ export function useAgentRankState(api, pluginId, { boardOnly = false } = {}) {
     }
   }
 
-  function invalidateProfileCache(profileId = selectedProfileId.value) {
-    if (!profileId) return
-    for (const key of [profileId, `board:${profileId}`]) {
-      const entry = sharedCache.profiles.get(key)
-      if (entry) {
-        entry.updatedAt = 0
-        entry.generation += 1
-      }
-    }
-  }
-
-  async function refreshProfileAfterMutation(profileId = selectedProfileId.value) {
-    invalidateProfileCache(profileId)
-    if (selectedProfileId.value !== profileId) return
-    await Promise.allSettled([loadProfileData(profileId, { force: true })])
-  }
-
-  function applyOptions(value) {
-    options.value = value || options.value
-    const candidates = identities.value.map(identity => identity.profile_id)
-    if (!candidates.includes(selectedProfileId.value)) {
-      selectedProfileId.value = options.value.default_profile_id || options.value.config?.default_profile_id || candidates[0] || ''
-    }
-    ensureSecondaryScope(selectedProfileId.value)
-    return options.value
-  }
-
-  function fetchOptions() {
-    if (!sharedCache.optionsRequest) {
-      sharedCache.optionsRequest = getApi('config/options', { discover: false })
-        .then(value => {
-          sharedCache.options = value
-          sharedCache.optionsUpdatedAt = Date.now()
-          return value
-        })
-        .finally(() => { sharedCache.optionsRequest = null })
-    }
-    return sharedCache.optionsRequest
-  }
-
-  async function loadOptions({ force = false } = {}) {
-    const cached = sharedCache.options
-    if (cached) {
-      applyOptions(cached)
-      if (!force) {
-        if (!isFresh(sharedCache.optionsUpdatedAt, OPTIONS_CACHE_TTL_MS)) {
-          void runOperation(
-            'options',
-            async ({ isCurrent }) => {
-              const value = await fetchOptions()
-              return isCurrent() ? applyOptions(value) : value
-            },
-            () => loadOptions({ force: true }),
-            { globalError: false, throwOnError: false, fallback: cached },
-          )
-        }
-        return cached
-      }
-    }
-    return runOperation(
-      'options',
-      async ({ isCurrent }) => {
-        const value = await fetchOptions()
-        return isCurrent() ? applyOptions(value) : value
-      },
-      () => loadOptions({ force: true }),
-      { legacyLoading: cached ? '' : 'options' },
-    )
-  }
-
-  function profileCacheEntry(profileId) {
-    const key = boardOnly ? `board:${profileId}` : profileId
-    if (!sharedCache.profiles.has(key)) {
-      sharedCache.profiles.set(key, { value: null, updatedAt: 0, request: null, generation: 0 })
-    }
-    return sharedCache.profiles.get(key)
-  }
-
-  function applyProfileData(data, profileId) {
-    const username = selectedIdentity.value?.username || ''
-    if (boardOnly) {
-      board.value = data || emptyBoard(profileId, username)
-      return board.value
-    }
-    const overviewData = data || { profile_id: profileId, username }
-    const recentHistory = Array.isArray(overviewData.history)
-      ? overviewData.history
-      : overviewData.latest_run ? [overviewData.latest_run] : []
-    overview.value = overviewData
-    board.value = overviewData.board || emptyBoard(profileId, username)
-    profile.value = overviewData.profile || emptyProfile(profileId, username)
-    learningHealth.value = overviewData.learning_health || null
-    history.value = recentHistory
-    historyMeta.value = {
-      total: Number(overviewData.history_total ?? recentHistory.length),
-      page: 1,
-      page_size: 15,
-    }
-    return overviewData
-  }
-
-  function fetchProfileData(profileId, entry) {
-    if (!entry.request) {
-      const generation = entry.generation
-      const request = getApi(boardOnly ? 'board' : 'overview', { profile_id: profileId })
-        .then(value => {
-          if (generation !== entry.generation) {
-            if (entry.request === request) entry.request = null
-            return fetchProfileData(profileId, entry)
-          }
-          entry.value = value
-          entry.updatedAt = Date.now()
-          return value
-        })
-        .finally(() => {
-          if (entry.request === request) entry.request = null
-        })
-      entry.request = request
-    }
-    return entry.request
-  }
-
-  async function loadProfileData(profileId = selectedProfileId.value, { force = false } = {}) {
-    if (!profileId) return null
-    requireCurrentProfile(profileId)
-    ensureSecondaryScope(profileId)
-    const entry = profileCacheEntry(profileId)
-    const cached = entry.value
-    if (cached) {
-      applyProfileData(cached, profileId)
-      if (!force) {
-        if (!isFresh(entry.updatedAt, PROFILE_CACHE_TTL_MS)) {
-          void runOperation(
-            'profile',
-            async ({ isCurrent }) => {
-              const value = await fetchProfileData(profileId, entry)
-              if (isCurrent() && selectedProfileId.value === profileId) applyProfileData(value, profileId)
-              return value
-            },
-            retryForProfile(profileId, () => loadProfileData(profileId, { force: true })),
-            { globalError: false, throwOnError: false, fallback: cached },
-          )
-        }
-        return cached
-      }
-    }
-    return runOperation(
-      'profile',
-      async ({ isCurrent }) => {
-        const value = await fetchProfileData(profileId, entry)
-        if (!isCurrent() || selectedProfileId.value !== profileId) return value
-        return applyProfileData(value, profileId)
-      },
-      retryForProfile(profileId, () => loadProfileData(profileId, { force: true })),
-      { legacyLoading: cached ? '' : 'data' },
-    )
-  }
-
-  async function loadHistory(page = 1, pageSize = 15) {
-    const targetProfile = activeProfileScope()
-    if (!targetProfile) return []
-    return runOperation(
-      'history',
-      async ({ isCurrent }) => {
-        const result = await getApi('run-history', {
-          profile_id: targetProfile,
-          page,
-          page_size: pageSize,
-        })
-        if (!isCurrent() || selectedProfileId.value !== targetProfile) return result?.items || []
-        history.value = result?.items || []
-        historyMeta.value = {
-          total: result?.total || 0,
-          page: result?.page || page,
-          page_size: result?.page_size || pageSize,
-        }
-        return history.value
-      },
-      retryForProfile(targetProfile, () => loadHistory(page, pageSize)),
-      { globalError: false },
-    )
-  }
-
+  let progressRevision = 0
   async function loadRunProgress(profileId = selectedProfileId.value) {
+    if (disposed) return null
     if (!profileId) return emptyRunProgress('')
     requireCurrentProfile(profileId)
     ensureSecondaryScope(profileId)
+    const revision = ++progressRevision
     const result = await getApi('run-progress', { profile_id: profileId })
-    if (selectedProfileId.value !== profileId) return result
+    if (disposed || revision !== progressRevision || selectedProfileId.value !== profileId) return null
     runProgress.value = {
       ...emptyRunProgress(profileId, selectedIdentity.value?.username || ''),
       ...(result || {}),
@@ -536,7 +249,7 @@ export function useAgentRankState(api, pluginId, { boardOnly = false } = {}) {
   }
 
   async function runAction(path, payload, label, loadingKey = path) {
-    if (loading.action) return null
+    if (disposed || loading.action) return null
     feedback.value = null
     const execute = async ({ isCurrent }) => {
       const result = await postApi(path, payload)
@@ -552,7 +265,7 @@ export function useAgentRankState(api, pluginId, { boardOnly = false } = {}) {
         { actionKey: loadingKey },
       )
     } catch (err) {
-      if (operationState(loadingKey).error === err) {
+      if (operations[loadingKey]?.error === err) {
         feedback.value = { ok: false, message: err?.message || `${label}失败` }
       }
       throw err
@@ -561,8 +274,10 @@ export function useAgentRankState(api, pluginId, { boardOnly = false } = {}) {
 
   async function refresh() {
     const targetProfile = activeProfileScope()
+    if (!targetProfile || isRunning.value) return null
     const result = await runAction('refresh', { profile_id: targetProfile }, '刷新')
     if (result && selectedProfileId.value === targetProfile) {
+      progressRevision += 1
       runProgress.value = {
         ...emptyRunProgress(targetProfile, selectedIdentity.value?.username || ''),
         ...result,
@@ -571,514 +286,14 @@ export function useAgentRankState(api, pluginId, { boardOnly = false } = {}) {
     return result
   }
 
-  async function archive(candidateId) {
-    const targetProfile = activeProfileScope()
-    const result = await runAction('archive', { profile_id: targetProfile, candidate_id: candidateId }, '忽略')
-    if (result && selectedProfileId.value === targetProfile) recordActivity('ignore', result)
-    await refreshProfileAfterMutation(targetProfile)
-    return result
-  }
-
   function requestId(prefix = 'request') {
     if (globalThis.crypto?.randomUUID) return `${prefix}:${globalThis.crypto.randomUUID()}`
     return `${prefix}:${Date.now()}:${Math.random().toString(36).slice(2)}`
   }
 
-  function feedbackRequestId() {
-    return requestId('feedback')
-  }
-
-  async function reactToRecommendation(kind, candidateId) {
-    const targetProfile = activeProfileScope()
-    const requestedAction = String(kind || '').trim().toLowerCase()
-    if (!['like', 'dislike'].includes(requestedAction)) throw new Error('未知的榜单反馈类型')
-    const currentBoard = board.value || emptyBoard(targetProfile)
-    const currentItem = currentBoard.recommendations?.find(entry => entry.candidate_id === candidateId)
-    const action = currentItem?.feedback_kind === requestedAction ? 'neutral' : requestedAction
-    const requestScope = [
-      targetProfile,
-      currentBoard.run_id || '',
-      currentBoard.revision || 0,
-      candidateId,
-      action,
-    ].join('|')
-    if (!pendingFeedbackRequests.has(requestScope)) {
-      pendingFeedbackRequests.set(requestScope, feedbackRequestId())
-    }
-    let result
-    try {
-      result = await runAction(
-        'feedback',
-        {
-          profile_id: targetProfile,
-          candidate_id: candidateId,
-          kind: action,
-          idempotency_key: pendingFeedbackRequests.get(requestScope),
-          run_id: currentBoard.run_id || '',
-          board_revision: currentBoard.revision || 1,
-        },
-        action === 'neutral' ? '取消反馈' : action === 'like' ? '点赞' : '点踩',
-        `feedback:${requestedAction}:${candidateId}`,
-      )
-    } catch (error) {
-      if (['board_run_conflict', 'board_revision_conflict'].includes(error?.code)) {
-        pendingFeedbackRequests.delete(requestScope)
-        await refreshProfileAfterMutation(targetProfile)
-      }
-      throw error
-    }
-    if (!result) return null
-    pendingFeedbackRequests.delete(requestScope)
-    if (selectedProfileId.value === targetProfile) recordActivity(action, result)
-    if (result?.board_changed) {
-      await refreshProfileAfterMutation(targetProfile)
-      return result
-    }
-    const effectiveKind = result?.event?.kind || action
-    if (currentItem) currentItem.feedback_kind = effectiveKind === 'neutral' ? '' : effectiveKind
-    currentBoard.revision = Number(result?.board_revision || currentBoard.revision || 1)
-    invalidateProfileCache(targetProfile)
-    return result
-  }
-
-  async function restore(candidateId) {
-    const targetProfile = activeProfileScope()
-    const result = await runAction('restore', { profile_id: targetProfile, candidate_id: candidateId }, '恢复')
-    await refreshProfileAfterMutation(targetProfile)
-    return result
-  }
-
-  async function deleteArchive(candidateId) {
-    const targetProfile = activeProfileScope()
-    const result = await runAction('archive/delete', { profile_id: targetProfile, candidate_id: candidateId }, '删除归档')
-    await refreshProfileAfterMutation(targetProfile)
-    return result
-  }
-
-  async function clearProfile() {
-    const targetProfile = activeProfileScope()
-    const result = await runAction('profile/clear', { profile_id: targetProfile, confirm: true }, '重建画像')
-    await refreshProfileAfterMutation(targetProfile)
-    return result
-  }
-
-  async function updateProfileTag(kind, action, tag) {
-    const targetProfile = activeProfileScope()
-    const actionLabel = action === 'remove' ? '归档标签' : action === 'restore' ? '恢复标签' : '添加标签'
-    const result = await runAction('profile/tags', { profile_id: targetProfile, kind, action, tag }, actionLabel)
-    await refreshProfileAfterMutation(targetProfile)
-    return result
-  }
-
-  async function subscribe(candidateId) {
-    const targetProfile = activeProfileScope()
-    const result = await runAction('subscribe', { profile_id: targetProfile, candidate_id: candidateId }, '订阅')
-    await refreshProfileAfterMutation(targetProfile)
-    return result
-  }
-
-  async function recordNativeDrawerOpened(candidateId) {
-    const targetProfile = activeProfileScope()
-    const result = await runAction(
-      'attribution/native-drawer-opened',
-      { profile_id: targetProfile, candidate_id: candidateId },
-      '记录原生订阅交互',
-      `attribution:native:${candidateId}`,
-    )
-    await refreshProfileAfterMutation(targetProfile)
-    return result
-  }
-
-  async function recordBoardExposure(candidateIds = []) {
-    const targetProfile = activeProfileScope()
-    const currentBoard = board.value || emptyBoard(targetProfile)
-    if (!targetProfile || !currentBoard.run_id || !currentBoard.revision) return null
-    const key = `${targetProfile}:${currentBoard.run_id}:${currentBoard.revision}`
-    if (recordedExposureKeys.has(key)) return null
-    const payload = {
-      profile_id: targetProfile,
-      run_id: currentBoard.run_id,
-      board_revision: currentBoard.revision,
-      candidate_ids: candidateIds,
-    }
-    try {
-      const result = await runOperation(
-        `consumption:exposure:${currentBoard.run_id}:${currentBoard.revision}`,
-        async ({ isCurrent }) => {
-          const response = await postApi('consumption/exposure', payload)
-          if (isCurrent() && selectedProfileId.value === targetProfile) {
-            recordedExposureKeys.add(key)
-            while (recordedExposureKeys.size > EXPOSURE_CACHE_LIMIT) {
-              recordedExposureKeys.delete(recordedExposureKeys.values().next().value)
-            }
-            board.value = { ...board.value, consumption: response?.consumption || null }
-            learningHealth.value = response?.learning_health || learningHealth.value
-          }
-          return response
-        },
-        retryForProfile(targetProfile, () => recordBoardExposure(candidateIds)),
-        { globalError: false },
-      )
-      return result
-    } catch (error) {
-      recordedExposureKeys.delete(key)
-      throw error
-    }
-  }
-
-  async function recordRecommendationDetailOpened(candidateId) {
-    const targetProfile = activeProfileScope()
-    const currentBoard = board.value || emptyBoard(targetProfile)
-    if (!targetProfile || !currentBoard.run_id || !currentBoard.revision) return null
-    return runOperation(
-      `consumption:detail:${currentBoard.run_id}:${currentBoard.revision}:${candidateId}`,
-      async ({ isCurrent }) => {
-        const response = await postApi('consumption/detail-opened', {
-          profile_id: targetProfile,
-          run_id: currentBoard.run_id,
-          board_revision: currentBoard.revision,
-          candidate_id: candidateId,
-        })
-        if (isCurrent() && selectedProfileId.value === targetProfile) {
-          board.value = { ...board.value, consumption: response?.consumption || null }
-          learningHealth.value = response?.short_term?.learning_health || learningHealth.value
-        }
-        return response
-      },
-      retryForProfile(targetProfile, () => recordRecommendationDetailOpened(candidateId)),
-      { globalError: false, throwOnError: false, fallback: null },
-    )
-  }
-
-  async function recordConsumptionInteraction(kind, candidateId, idempotencyKey = '') {
-    const targetProfile = activeProfileScope()
-    const currentBoard = board.value || emptyBoard(targetProfile)
-    if (!targetProfile || !currentBoard.run_id || !currentBoard.revision) return null
-    return runOperation(
-      `consumption:${kind}:${candidateId}`,
-      async ({ isCurrent }) => {
-        const response = await postApi('consumption/interaction', {
-          profile_id: targetProfile,
-          run_id: currentBoard.run_id,
-          board_revision: currentBoard.revision,
-          candidate_id: candidateId,
-          kind,
-          idempotency_key: idempotencyKey || requestId(`consumption:${kind}`),
-        })
-        if (isCurrent() && selectedProfileId.value === targetProfile) {
-          board.value = { ...board.value, consumption: response?.consumption || null }
-          learningHealth.value = response?.short_term?.learning_health || learningHealth.value
-        }
-        return response
-      },
-      retryForProfile(targetProfile, () => recordConsumptionInteraction(kind, candidateId, idempotencyKey)),
-      { globalError: false, throwOnError: false, fallback: null },
-    )
-  }
-
-  function currentAnalysis(candidateId) {
-    return analyses[candidateId] || null
-  }
-
-  async function loadAnalysis(candidateId, analysisId) {
-    const targetProfile = activeProfileScope()
-    const targetCandidate = String(candidateId || '').trim()
-    const targetAnalysis = String(analysisId || '').trim()
-    if (!targetProfile || !targetCandidate || !targetAnalysis) return null
-    const key = `analysis:${targetCandidate}`
-    return runOperation(
-      key,
-      async ({ isCurrent }) => {
-        const result = await getApi('analysis', {
-          profile_id: targetProfile,
-          candidate_id: targetCandidate,
-          analysis_id: targetAnalysis,
-        })
-        if (isCurrent() && selectedProfileId.value === targetProfile) {
-          delete analyses[targetCandidate]
-          analyses[targetCandidate] = result
-          const keys = Object.keys(analyses)
-          keys.slice(0, Math.max(0, keys.length - ANALYSIS_CACHE_LIMIT)).forEach(oldKey => delete analyses[oldKey])
-        }
-        return result
-      },
-      retryForProfile(targetProfile, () => loadAnalysis(targetCandidate, targetAnalysis)),
-      { globalError: false },
-    )
-  }
-
-  async function commentOnAnalysis(candidateId, comment, idempotencyKey = requestId('analysis-comment')) {
-    const targetProfile = activeProfileScope()
-    const currentBoard = board.value || emptyBoard(targetProfile)
-    const item = currentBoard.recommendations?.find(value => value.candidate_id === candidateId)
-    if (!item?.analysis_id) throw new Error('当前推荐分析不可用，请刷新榜单后重试')
-    const payload = {
-      profile_id: targetProfile,
-      candidate_id: candidateId,
-      analysis_id: item.analysis_id,
-      comment,
-      idempotency_key: idempotencyKey,
-      run_id: currentBoard.run_id || '',
-      board_revision: currentBoard.revision || 1,
-    }
-    const result = await runAction(
-      'analysis/comment',
-      payload,
-      '评论',
-      `analysis-comment:${candidateId}`,
-    )
-    if (!result) return null
-    if (selectedProfileId.value === targetProfile) recordActivity('analysis_comment', result)
-    invalidateProfileCache(targetProfile)
-    return result
-  }
-
-  async function loadConversation({ markRead = false } = {}) {
-    const targetProfile = activeProfileScope()
-    if (!targetProfile) return emptyConversation()
-    return runOperation(
-      'conversation',
-      async ({ isCurrent }) => {
-        const result = await getApi('conversation', {
-          profile_id: targetProfile,
-          mark_read: markRead,
-        }) || emptyConversation()
-        if (isCurrent() && selectedProfileId.value === targetProfile) {
-          conversation.value = result
-          if (result.status) conversationStatus.value = result.status
-        }
-        return result
-      },
-      retryForProfile(targetProfile, () => loadConversation({ markRead })),
-      { globalError: false },
-    )
-  }
-
-  async function loadBoardHistory(page = 1, pageSize = 10) {
-    const targetProfile = activeProfileScope()
-    if (!targetProfile) return []
-    return runOperation(
-      'board-history',
-      async ({ isCurrent }) => {
-        const result = await getApi('board-history', {
-          profile_id: targetProfile,
-          page,
-          page_size: pageSize,
-        })
-        if (!isCurrent() || selectedProfileId.value !== targetProfile) return result?.items || []
-        boardHistory.value = result?.items || []
-        boardHistoryMeta.value = {
-          total: result?.total || 0,
-          page: result?.page || page,
-          page_size: result?.page_size || pageSize,
-          notice: result?.notice || '',
-          legacy_fallback: Boolean(result?.legacy_fallback),
-        }
-        return boardHistory.value
-      },
-      retryForProfile(targetProfile, () => loadBoardHistory(page, pageSize)),
-      { globalError: false },
-    )
-  }
-
-  async function loadConversationStatus() {
-    const targetProfile = activeProfileScope()
-    if (!targetProfile) return emptyConversationStatus()
-    return runOperation(
-      'conversation:status',
-      async ({ isCurrent }) => {
-        const result = await getApi('conversation/status', {
-          profile_id: targetProfile,
-        }) || emptyConversationStatus(targetProfile)
-        if (isCurrent() && selectedProfileId.value === targetProfile) {
-          conversationStatus.value = result
-        }
-        return result
-      },
-      retryForProfile(targetProfile, loadConversationStatus),
-      { globalError: false, throwOnError: false, fallback: conversationStatus.value },
-    )
-  }
-
-  async function sendConversationMessage(content, idempotencyKey = requestId('conversation')) {
-    const targetProfile = activeProfileScope()
-    const payload = {
-      profile_id: targetProfile,
-      content,
-      idempotency_key: idempotencyKey,
-    }
-    return runOperation(
-      'conversation:send',
-      async ({ isCurrent }) => {
-        const result = await postApi('conversation/messages', payload) || emptyConversation()
-        if (isCurrent() && selectedProfileId.value === targetProfile) {
-          conversation.value = result
-          conversationStatus.value = {
-            ...conversationStatus.value,
-            profile_id: targetProfile,
-            has_pending: true,
-          }
-        }
-        return result
-      },
-      retryForProfile(targetProfile, () => sendConversationMessage(content, idempotencyKey)),
-      { globalError: false },
-    )
-  }
-
-  async function retryConversationMessage(messageId) {
-    const targetProfile = activeProfileScope()
-    const payload = { profile_id: targetProfile, message_id: messageId }
-    return runOperation(
-      `conversation:retry:${messageId}`,
-      async ({ isCurrent }) => {
-        const result = await postApi('conversation/messages/retry', payload) || emptyConversation()
-        if (isCurrent() && selectedProfileId.value === targetProfile) {
-          conversation.value = result
-          conversationStatus.value = {
-            ...conversationStatus.value,
-            profile_id: targetProfile,
-            has_pending: true,
-          }
-        }
-        return result
-      },
-      retryForProfile(targetProfile, () => retryConversationMessage(messageId)),
-      { globalError: false },
-    )
-  }
-
-  async function respondConversationCommand(commandId, action) {
-    const targetProfile = activeProfileScope()
-    const payload = { profile_id: targetProfile, command_id: commandId, action }
-    const result = await runOperation(
-      `conversation-command:${commandId}`,
-      () => postApi('conversation/commands/respond', payload),
-      retryForProfile(targetProfile, () => respondConversationCommand(commandId, action)),
-      { globalError: false },
-    )
-    if (selectedProfileId.value === targetProfile) {
-      await Promise.allSettled([loadConversation(), loadPendingCenter()])
-    }
-    invalidateProfileCache(targetProfile)
-    return result
-  }
-
-  async function loadPendingCenter(view = 'pending') {
-    const targetProfile = activeProfileScope()
-    if (!targetProfile) return emptyPendingCenter()
-    const scope = view === 'resolved' ? 'resolved' : 'pending'
-    return runOperation(
-      `pending:${scope}`,
-      async ({ isCurrent }) => {
-        const result = await getApi('pending', {
-          profile_id: targetProfile,
-          view: scope,
-        }) || emptyPendingCenter(targetProfile)
-        if (isCurrent() && selectedProfileId.value === targetProfile) {
-          if (scope === 'resolved') processedCenter.value = result
-          else pendingCenter.value = result
-        }
-        return result
-      },
-      retryForProfile(targetProfile, () => loadPendingCenter(scope)),
-      { globalError: false },
-    )
-  }
-
-  async function respondPending(item, action, options = {}) {
-    const targetProfile = activeProfileScope()
-    const payload = {
-      profile_id: targetProfile,
-      item_type: item?.item_type,
-      item_id: item?.item_id,
-      action,
-      option_id: options.optionId || '',
-      custom_answer: options.customAnswer || '',
-      idempotency_key: options.idempotencyKey || requestId('pending'),
-    }
-    const key = `pending:${item?.item_type || 'item'}:${item?.item_id || 'unknown'}`
-    const result = await runOperation(
-      key,
-      () => postApi('pending/respond', payload),
-      retryForProfile(targetProfile, () => respondPending(item, action, { ...options, idempotencyKey: payload.idempotency_key })),
-      { globalError: false },
-    )
-    if (selectedProfileId.value === targetProfile) {
-      await Promise.allSettled([
-        loadPendingCenter('pending'),
-        loadPendingCenter('resolved'),
-        loadConversation(),
-      ])
-    }
-    invalidateProfileCache(targetProfile)
-    return result
-  }
-
-  async function loadAttribution() {
-    const targetProfile = activeProfileScope()
-    if (!targetProfile) return emptyAttribution()
-    return runOperation(
-      'attribution',
-      async ({ isCurrent }) => {
-        const result = await getApi('attribution', {
-          profile_id: targetProfile,
-        }) || emptyAttribution(targetProfile)
-        if (isCurrent() && selectedProfileId.value === targetProfile) attribution.value = result
-        return result
-      },
-      retryForProfile(targetProfile, loadAttribution),
-      { globalError: false },
-    )
-  }
-
-  async function loadLearningHealth() {
-    const targetProfile = activeProfileScope()
-    if (!targetProfile) return null
-    return runOperation(
-      'learning-health',
-      async ({ isCurrent }) => {
-        const result = await getApi('learning-health', { profile_id: targetProfile })
-        if (isCurrent() && selectedProfileId.value === targetProfile) learningHealth.value = result
-        return result
-      },
-      retryForProfile(targetProfile, loadLearningHealth),
-      { globalError: false, throwOnError: false, fallback: learningHealth.value },
-    )
-  }
-
-  async function verifyAttribution() {
-    const targetProfile = activeProfileScope()
-    const payload = { profile_id: targetProfile }
-    const result = await runOperation(
-      'attribution:verify',
-      () => postApi('attribution/verify', payload),
-      retryForProfile(targetProfile, verifyAttribution),
-      { globalError: false },
-    )
-    if (selectedProfileId.value === targetProfile) await Promise.allSettled([loadAttribution()])
-    invalidateProfileCache(targetProfile)
-    return result
-  }
-
-  async function loadDataExport() {
-    const targetProfile = activeProfileScope()
-    if (!targetProfile) return null
-    return runOperation(
-      'data:export',
-      async ({ isCurrent }) => {
-        const result = await getApi('data/export', {
-          profile_id: targetProfile,
-        })
-        if (isCurrent() && selectedProfileId.value === targetProfile) exportedData.value = result
-        return result
-      },
-      retryForProfile(targetProfile, loadDataExport),
-      { globalError: false },
-    )
-  }
-
   function clearLearningViews() {
+    conversationStatus.value = emptyConversationStatus(selectedProfileId.value)
+    learningHealth.value = null
     Object.keys(analyses).forEach(key => delete analyses[key])
     activity.value = []
     conversation.value = emptyConversation()
@@ -1089,54 +304,36 @@ export function useAgentRankState(api, pluginId, { boardOnly = false } = {}) {
     fullResetConfirmation.value = null
   }
 
-  async function resetLearning(confirm = false) {
-    const targetProfile = activeProfileScope()
-    const payload = { profile_id: targetProfile, confirm: confirm === true }
-    const result = await runOperation(
-      'data:reset-learning',
-      () => postApi('data/reset/learning', payload),
-      retryForProfile(targetProfile, () => resetLearning(confirm)),
-      { globalError: false },
-    )
-    if (selectedProfileId.value === targetProfile) clearLearningViews()
-    sharedCache.profiles.delete(targetProfile)
-    await refreshProfileAfterMutation(targetProfile)
-    return result
-  }
-
-  async function prepareFullReset() {
-    const targetProfile = activeProfileScope()
-    const payload = { profile_id: targetProfile }
-    return runOperation(
-      'data:reset-full-prepare',
-      async ({ isCurrent }) => {
-        const result = await postApi('data/reset/full/prepare', payload)
-        if (isCurrent() && selectedProfileId.value === targetProfile) fullResetConfirmation.value = result
-        return result
-      },
-      retryForProfile(targetProfile, prepareFullReset),
-      { globalError: false },
-    )
-  }
-
-  async function resetFull(confirmationToken = '') {
-    const targetProfile = activeProfileScope()
-    const token = confirmationToken || fullResetConfirmation.value?.confirmation_token || ''
-    const payload = {
-      profile_id: targetProfile,
-      confirmation_token: token,
-    }
-    const result = await runOperation(
-      'data:reset-full',
-      () => postApi('data/reset/full', payload),
-      retryForProfile(targetProfile, () => resetFull(token)),
-      { globalError: false },
-    )
-    if (selectedProfileId.value === targetProfile) clearLearningViews()
-    sharedCache.profiles.delete(targetProfile)
-    await refreshProfileAfterMutation(targetProfile)
-    return result
-  }
+  const requests = { activeProfileScope, selectedProfileId, getApi, postApi, runOperation, retryForProfile }
+  const {
+    invalidateProfileCache, refreshProfileAfterMutation, loadOptions, loadProfileData,
+    loadHistory, loadBoardHistory, resetHistoryRequest,
+  } = createRankCache({
+    ...requests, sharedCache, boardOnly, requireCurrentProfile, isDisposed: () => disposed,
+    selectedIdentity, identities, ensureSecondaryScope, options, overview, board, profile,
+    learningHealth, history, historyMeta, boardHistory, boardHistoryMeta,
+  })
+  const {
+    archive, reactToRecommendation, restore, deleteArchive, clearProfile, updateProfileTag,
+    subscribe, recordNativeDrawerOpened, recordBoardExposure, recordRecommendationDetailOpened,
+    recordConsumptionInteraction, currentAnalysis, loadAnalysis, commentOnAnalysis,
+  } = createRankFeedback({
+    ...requests, board, learningHealth, analyses, pendingFeedbackRequests, recordedExposureKeys,
+    recordActivity, requestId, runAction, invalidateProfileCache, refreshProfileAfterMutation, loading,
+  })
+  const {
+    loadConversation, loadConversationStatus, sendConversationMessage, retryConversationMessage,
+    respondConversationCommand, loadPendingCenter, respondPending,
+  } = createRankConversation({
+    ...requests, requestId, invalidateProfileCache, conversation, conversationStatus, pendingCenter, processedCenter,
+  })
+  const {
+    loadAttribution, loadLearningHealth, verifyAttribution, loadDataExport,
+    resetLearning, prepareFullReset, resetFull,
+  } = createRankData({
+    ...requests, attribution, learningHealth, exportedData, fullResetConfirmation, sharedCache,
+    invalidateProfileCache, refreshProfileAfterMutation, clearLearningViews,
+  })
 
   watch(selectedProfileId, value => ensureSecondaryScope(value), { flush: 'sync' })
 

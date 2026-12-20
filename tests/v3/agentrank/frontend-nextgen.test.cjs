@@ -11,7 +11,9 @@ const vue = req('vue')
 const compiler = req('vue/compiler-sfc')
 const { useAgentRankState } = require(path.join(frontend, 'src/components/useAgentRankState.js'))
 const { isApiRequestCancellation } = require(path.join(frontend, 'src/components/api.js'))
-const { evidenceText, evidenceDimension } = require(path.join(frontend, 'src/components/evidenceText.js'))
+const { evidenceText, evidenceDimension, supportText } = require(path.join(frontend, 'src/components/evidenceText.js'))
+const display = require(path.join(frontend, 'src/components/rankDisplay.js'))
+const { historyWaterfall } = require(path.join(frontend, 'src/components/historyDisplay.js'))
 const read = name => fs.readFileSync(path.join(frontend, 'src/components', name), 'utf8')
 const settle = async () => { await vue.nextTick(); await new Promise(resolve => setImmediate(resolve)); await vue.nextTick() }
 function deferred() {
@@ -35,7 +37,7 @@ function setup(name, input = {}, exports = '', extra = {}) {
   const descriptor = compiler.parse(read(name), { filename: name }).descriptor
   const source = descriptor.scriptSetup.content.replace(/^import .*$/gm, '')
   const scope = vue.effectScope()
-  const ctx = vm.createContext({ ...vue, console, useAgentRankState, isApiRequestCancellation, evidenceText, evidenceDimension,
+  const ctx = vm.createContext({ ...vue, ...display, console, useAgentRankState, isApiRequestCancellation, evidenceText, evidenceDimension, supportText,
     defineProps: options => {
       for (const [key, option] of Object.entries(options)) {
         if (!(key in props) && 'default' in option) props[key] = typeof option.default === 'function' && option.type !== Function ? option.default() : option.default
@@ -49,7 +51,7 @@ function setup(name, input = {}, exports = '', extra = {}) {
   scope.run(() => vm.runInContext(source + '\nglobalThis.view = {' + exports + '}', ctx))
   return { ...ctx.view, props, mounted, events, unmount() { unmounted.forEach(callback => callback()); scope.stop() } }
 }
-const pageExports = 'state, viewMode, selectedIndex, selectedItem, heroImage, focusedAnalysis, analysisLoading, analysisError, selectItem, switchView, openWorkbench, activeTab, historyWaterfall, tasteSpectrum, openEvidenceComment, selectedAnalysisItem, selectedJudgment, commentDialog, analysisDialog, criticDialog, pendingDialog, moreMenu, criticContext, discussSelected, handleFilmstripKey, recommendationCards, observeRecommendationExposure, retryFocusedAnalysis'
+const pageExports = 'state, viewMode, selectedIndex, selectedItem, heroImage, focusedAnalysis, analysisLoading, analysisError, selectItem, switchView, openWorkbench, activeTab, recommendations, positiveTags, negativeTags, runAction, snackbar, initialize, openEvidenceComment, selectedAnalysisItem, selectedJudgment, commentDialog, analysisDialog, criticDialog, pendingDialog, moreMenu, criticContext, discussSelected, handleFilmstripKey, recommendationCards, observeRecommendationExposure, retryFocusedAnalysis'
 function page(input = {}, extra = {}) { return setup('Page.vue', input, pageExports, extra) }
 function setBoard(view, list = items(), profileId = 'profile-a') {
   view.state.selectedProfileId.value = profileId
@@ -57,7 +59,7 @@ function setBoard(view, list = items(), profileId = 'profile-a') {
 }
 
 test('all next-generation SFC scripts, templates and scoped styles compile with real Vue', () => {
-  for (const name of ['Dashboard.vue', 'AppPage.vue', 'HostPage.vue', 'Page.vue', 'RecommendationEvidence.vue', 'CriticChatDialog.vue']) {
+  for (const name of fs.readdirSync(path.join(frontend, 'src/components')).filter(name => name.endsWith('.vue'))) {
     const { descriptor, errors } = compiler.parse(read(name), { filename: name })
     assert.deepEqual(errors, [], name)
     const script = compiler.compileScript(descriptor, { id: 'nextgen-' + name })
@@ -66,7 +68,17 @@ test('all next-generation SFC scripts, templates and scoped styles compile with 
         id: 'nextgen-' + name, compilerOptions: { bindingMetadata: script.bindings } })
       assert.deepEqual(template.errors, [], name)
       assert.deepEqual(template.tips, [], name)
+      assert.deepEqual([...template.code.matchAll(/_ctx\.([\w$]+)/g)].map(match => match[1]), [], name)
+      const visit = node => {
+        const attr = key => node.props?.find(prop => prop.name === key || prop.arg?.content === key)
+        if (node.tag === 'VBtn') assert.ok(attr('variant'), name)
+        if (node.tag === 'VImg') assert.ok(!attr('eager'), name)
+        if (node.tag === 'VAlert') assert.equal(attr('density')?.value.content, 'compact', name)
+        for (const child of node.children || []) visit(child)
+      }
+      visit(descriptor.template.ast)
     }
+    for (const style of descriptor.styles) assert.doesNotMatch(style.content, /\.(?:v-|mdi-)/, name)
     for (const style of descriptor.styles) assert.deepEqual(compiler.compileStyle({ source: style.content,
       filename: name, id: 'nextgen-' + name, scoped: style.scoped }).errors, [], name)
   }
@@ -196,12 +208,12 @@ test('eight real stage times produce proportional waterfall segments and safely 
   try {
     const keys = ['probe', 'playback_snapshot', 'policy', 'profile', 'retrieval', 'candidate', 'ranking', 'save']
     const stage_ms = Object.fromEntries(keys.map((key, index) => [key, (index + 1) * 100]))
-    const waterfall = view.historyWaterfall({ metrics: { stage_order: keys, stage_ms } })
+    const waterfall = historyWaterfall({ metrics: { stage_order: keys, stage_ms } })
     assert.equal(waterfall.length, 8)
     assert.ok(Math.abs(waterfall.reduce((sum, stage) => sum + stage.proportion, 0) - 100) < 1e-9)
     assert.equal(waterfall[7].proportion, 800 / 3600 * 100)
     for (const value of [{}, { metrics: { stage_order: keys, stage_ms: {} } }, { metrics: { stage_order: keys, stage_ms: { probe: -1, policy: 'bad', save: Infinity } } }]) {
-      const stages = view.historyWaterfall(value)
+      const stages = historyWaterfall(value)
       assert.equal(stages.length, 8); assert.ok(stages.every(stage => stage.proportion === 0))
     }
   } finally { view.unmount() }
@@ -212,7 +224,12 @@ test('taste spectrum uses exact board hits, keeps unmatched boundaries at zero a
   try {
     setBoard(view)
     view.state.profile.value = { tags: ['动作', '科幻'], negative_tags: ['悬疑', '爱情'] }
-    const rows = view.tasteSpectrum.value
+    const profile = setup('ProfilePanel.vue', {
+      state: vue.markRaw(view.state), recommendations: view.recommendations.value,
+      positiveTags: view.positiveTags.value, negativeTags: view.negativeTags.value, runAction: view.runAction,
+    }, 'tasteSpectrum')
+    const rows = profile.tasteSpectrum.value
+    profile.unmount()
     assert.equal(rows.find(row => row.tag === '动作').count, 5)
     assert.equal(rows.find(row => row.tag === '悬疑').count, 3)
     assert.equal(rows.find(row => row.tag === '悬疑').width, 60)
@@ -486,4 +503,121 @@ test('compact evidence never exceeds three facts and reserves the counter case w
       assert.equal(view.groups.value[1].entries.length, counterCount)
     } finally { view.unmount() }
   }
+})
+
+test('old observer callbacks cannot disconnect a newer board or report hidden content', async () => {
+  const observers = [], events = []
+  class Observer {
+    constructor(callback) { this.callback = callback; observers.push(this) }
+    observe() {}
+    disconnect() { this.disconnected = true }
+  }
+  const view = page({}, { window: { IntersectionObserver: Observer } })
+  view.state.recordBoardExposure = async ids => { events.push(ids) }
+  try {
+    setBoard(view)
+    await settle()
+    const old = observers.at(-1)
+    view.state.board.value.revision++
+    await settle()
+    const latest = observers.at(-1)
+    assert.notEqual(old, latest)
+    old.callback([{ isIntersecting: true, intersectionRatio: 1 }])
+    assert.equal(latest.disconnected, undefined)
+    view.openWorkbench('profile')
+    latest.callback([{ isIntersecting: true, intersectionRatio: 1 }])
+    assert.equal(events.length, 0)
+  } finally { view.unmount() }
+})
+
+test('tag failures, cancellations and concurrent edits preserve the correct draft', async () => {
+  const view = page()
+  const state = vue.markRaw(view.state)
+  const profile = setup('ProfilePanel.vue', { state, runAction: view.runAction }, 'tagDrafts, addProfileTag')
+  try {
+    for (const error of [new Error('offline'), Object.assign(new Error(), { name: 'AbortError' })]) {
+      state.updateProfileTag = async () => { throw error }
+      profile.tagDrafts.positive = '保留'
+      await profile.addProfileTag('positive')
+      assert.equal(profile.tagDrafts.positive, '保留')
+    }
+    const pending = deferred()
+    state.updateProfileTag = () => pending.promise
+    const add = profile.addProfileTag('positive')
+    profile.tagDrafts.positive = '新输入'
+    pending.resolve({ changed: true })
+    await add
+    assert.equal(profile.tagDrafts.positive, '新输入')
+    await profile.addProfileTag('positive')
+    assert.equal(profile.tagDrafts.positive, '')
+  } finally { profile.unmount(); view.unmount() }
+})
+
+const dialogDisplay = { useDisplay: () => ({ smAndDown: vue.ref(false) }) }
+
+test('a pending chat poll cannot restart after close or disposal', async () => {
+  for (const close of [true, false]) {
+    const timers = new Map(), poll = deferred()
+    const host = page()
+    const state = vue.markRaw(host.state)
+    state.conversation.value = { messages: [{ status: 'queued' }] }
+    state.loadPendingCenter = async () => { throw new Error('offline') }
+    let reads = 0
+    state.loadConversation = async () => ++reads === 1 ? {} : poll.promise
+    const chat = setup('CriticChatDialog.vue', { modelValue: true, state }, '', {
+      ...dialogDisplay,
+      setTimeout(callback) { timers.set(0, callback); return 0 },
+      clearTimeout(key) { timers.delete(key) },
+    })
+    try {
+      await settle()
+      const callback = timers.get(0)
+      timers.delete(0)
+      const pending = callback()
+      if (close) chat.props.modelValue = false
+      else chat.unmount()
+      poll.resolve({})
+      await pending
+      assert.equal(reads, 2)
+      assert.equal(timers.size, 0)
+    } finally { if (close) chat.unmount(); host.unmount() }
+  }
+})
+
+test('chat ignores IME confirmation, blocks repeated Enter and keeps text typed during send', async () => {
+  const sent = deferred(), calls = []
+  const host = page({ api: { post(url, body) { calls.push(body); return sent.promise } } })
+  const state = vue.markRaw(host.state)
+  const chat = setup('CriticChatDialog.vue', { modelValue: true, state }, 'draft, send, handleEnter', dialogDisplay)
+  try {
+    chat.draft.value = '第一条'
+    chat.handleEnter({ isComposing: true })
+    assert.equal(calls.length, 0)
+    const first = chat.send()
+    await chat.send()
+    chat.draft.value = '下一条'
+    sent.resolve({ messages: [] })
+    await first
+    assert.equal(calls.length, 1)
+    assert.equal(chat.draft.value, '下一条')
+  } finally { chat.unmount(); host.unmount() }
+})
+
+test('late comment submission cannot close a new judgment or announce a duplicate success', async () => {
+  const post = deferred()
+  const host = page({ api: { get: async () => ({}), post: () => post.promise } })
+  setBoard(host)
+  const state = vue.markRaw(host.state)
+  const dialog = setup('FeedbackCommentDialog.vue', { state, modelValue: true, item: items(1)[0] }, 'comment, submit', dialogDisplay)
+  try {
+    dialog.comment.value = '第一条'
+    const first = dialog.submit()
+    await dialog.submit()
+    dialog.props.judgment = { label: '另一个判断' }
+    dialog.comment.value = '新评论'
+    post.resolve({ changed: true })
+    await first
+    assert.equal(dialog.comment.value, '新评论')
+    assert.equal(dialog.events.length, 0)
+  } finally { dialog.unmount(); host.unmount() }
 })

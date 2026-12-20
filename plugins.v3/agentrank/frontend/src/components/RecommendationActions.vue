@@ -126,7 +126,7 @@ function openTmdb() {
 
 /** 宿主拒绝或取消时停止；仅在未提供原生入口时使用插件安全链。 */
 async function handleSubscribe() {
-  if (nativeSubscribePending.value) return
+  if (!active || nativeSubscribePending.value || actionBusy.value || alreadySubscribed.value) return
   nativeSubscribeError.value = ''
   const callback = nativeSubscribe.value
   if (typeof callback !== 'function') {
@@ -148,14 +148,12 @@ async function handleSubscribe() {
     nativeSubscribeError.value = result?.message || '原生订阅未受理，请检查媒体信息后重试'
   } catch (error) {
     if (!current() || isApiRequestCancellation(error)) return
-    const cancelled = error?.__CANCEL__ || error?.code === 'ERR_CANCELED'
-      || ['AbortError', 'CanceledError'].includes(error?.name)
-    if (!cancelled) nativeSubscribeError.value = error?.message || '原生订阅暂时不可用，请重试'
+    nativeSubscribeError.value = error?.message || '原生订阅暂时不可用，请重试'
   } finally {
     if (current()) nativeSubscribePending.value = false
   }
 }
-watch(() => props.item, () => {
+watch([() => props.item, () => props.item?.candidate_id, nativeSubscribe], () => {
   requestGeneration += 1
   nativeSubscribePending.value = false
   nativeSubscribeError.value = ''

@@ -5,8 +5,28 @@ from pathlib import Path
 COMPONENT_DIR = Path(__file__).resolve().parents[3] / "plugins.v3" / "agentrank" / "frontend" / "src" / "components"
 
 
+_DOMAINS = {
+    "Page.vue": (
+        "rankDisplay.js", "ProfilePanel.vue", "ArchivePanel.vue", "RunHistoryPanel.vue",
+        "BoardHistoryPanel.vue", "historyDisplay.js",
+    ),
+    "Dashboard.vue": ("rankDisplay.js",),
+    "Config.vue": (
+        "configModel.js", "ConfigOverview.vue", "ConfigBasic.vue", "ConfigPlayback.vue",
+        "ConfigAgent.vue", "ConfigAdvanced.vue",
+    ),
+    "useAgentRankState.js": ("rankCache.js", "rankFeedback.js", "rankConversation.js", "rankData.js"),
+}
+
+
 def _read(name: str) -> str:
-    return (COMPONENT_DIR / name).read_text(encoding="utf-8")
+    parts = [name, *_DOMAINS.get(name, ())]
+    source = "\n".join((COMPONENT_DIR / part).read_text(encoding="utf-8") for part in parts)
+    for part in parts[1:]:
+        assert f"from './{part}'" in source
+        if part.endswith(".vue"):
+            assert f"<{Path(part).stem}" in source
+    return source
 
 
 def test_advanced_options_and_agent_settings_expose_prompt_subtabs():
@@ -372,9 +392,12 @@ def test_profile_rebuild_only_lives_in_playback_profile_settings():
         assert "profile/clear" not in page
         assert "mdi-account-remove-outline" not in page
     assert "重建画像" in config
-    assert '@click="requestClearProfile"' in config
+    assert "@click=\"emit('rebuild')\"" in config
+    assert '@rebuild="requestClearProfile"' in config
     assert "postApi('profile/clear'" in config
-    assert "profile_id: selectedProfileId.value, confirm: true" in config
+    rebuild = config.split("async function confirmClearProfile()", 1)[1].split("onMounted(loadRuntime)", 1)[0]
+    assert "const profileId = selectedProfileId.value" in rebuild
+    assert "postApi('profile/clear', { profile_id: profileId, confirm: true })" in rebuild
     assert 'v-model="clearProfileDialog"' in config
     assert "确认重建" in config
 
@@ -690,7 +713,8 @@ def test_mobile_page_and_config_keep_only_one_hidden_scroll_surface():
     assert '<VCardItem class="ar-config__header">' not in config
     assert "{ key: 'overview', title: '运行总览', icon: 'mdi-view-dashboard'" in config
     assert "{ key: 'agent', title: 'Agent设定', icon: 'mdi-account-voice'" in config
-    assert ".ar-config__mode-toggle { flex-direction: row; }" in config
+    assert ".ar-ui :deep(.ar-config__mode-toggle.ar-config__mode-toggle) { flex-direction: row; }" in config
+    assert ".ar-config__mode-toggle) { flex-direction: column; }" not in config
     assert ".ar-config__mode-toggle { flex-direction: column; }" not in config
 
 

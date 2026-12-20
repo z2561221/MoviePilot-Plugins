@@ -3,6 +3,7 @@ import { isPluginHostSDK } from '../sdk/moviepilot/v1/index.js'
 import { isApiRequestCancellation } from './api'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useAgentRankState } from './useAgentRankState'
+import { cleanTags, fitScoreText, formatTime, statusMetaFor } from './rankDisplay.js'
 import RecommendationActions from './RecommendationActions.vue'
 
 const props = defineProps({
@@ -45,43 +46,17 @@ const fullBoardHref = computed(() => {
 })
 const status = computed(() => state.isRunning.value ? 'running' : (state.board.value?.status || 'idle'))
 const generatedAt = computed(() => state.board.value?.generated_at || '')
-const statusMeta = computed(() => ({
-  idle: { text: '待生成', color: 'default' },
-  running: { text: '运行中', color: 'primary' },
-  success: { text: '已完成', color: 'success' },
-  sample_insufficient: { text: '样本不足', color: 'warning' },
-  candidate_insufficient: { text: '候选不足', color: 'warning' },
-  recommendation_incomplete: { text: '榜单不足', color: 'warning' },
-  recommendation_degraded: { text: '降级榜单', color: 'warning' },
-  agent_failed: { text: 'Agent失败', color: 'error' },
-  validation_failed: { text: '校验失败', color: 'error' },
-  profile_agent_failed: { text: '画像生成失败', color: 'error' },
-  profile_validation_failed: { text: '画像校验失败', color: 'error' },
-  candidate_failed: { text: '候选采集失败', color: 'error' },
-  candidate_filter_failed: { text: '候选过滤失败', color: 'error' },
-  candidate_snapshot_failed: { text: '候选快照失败', color: 'error' },
-  ranking_agent_failed: { text: '排序生成失败', color: 'error' },
-  ranking_validation_failed: { text: '排序校验失败', color: 'error' },
-  ranking_save_failed: { text: '榜单保存失败', color: 'error' },
-  runtime_exception: { text: '运行异常', color: 'error' },
-  subscription_partial_failed: { text: '部分订阅失败', color: 'warning' },
-}[status.value] || { text: '运行异常', color: 'error' }))
+const statusMeta = computed(() => statusMetaFor(status.value))
 
-function formatTime(value) {
-  if (!value) return '尚未生成'
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '时间未知' : date.toLocaleString()
-}
-
-async function initialize() {
+async function initialize(force = false) {
   try {
-    await state.loadOptions()
+    await state.loadOptions({ force })
     if (disposed) return
     if (props.config?.default_profile_id && state.identities.value.some(identity => identity.profile_id === props.config.default_profile_id)) {
       state.selectedProfileId.value = props.config.default_profile_id
     }
     if (state.selectedProfileId.value) {
-      await Promise.all([state.loadProfileData(), state.loadRunProgress()])
+      await Promise.all([state.loadProfileData(state.selectedProfileId.value, { force }), state.loadRunProgress()])
       scheduleRunProgressPoll(1000, true)
     }
   } catch (_) { /* 卡片内显示共享错误 */ }
@@ -89,20 +64,14 @@ async function initialize() {
 
 async function refreshBoard() {
   try {
-    await state.refresh()
-    scheduleRunProgressPoll(250)
+    if (disposed || state.loading.action || state.isRunning.value) return
+    const result = await state.refresh()
+    if (result && !disposed) scheduleRunProgressPoll(250)
   } catch (_) { /* 卡片内显示共享错误 */ }
 }
 
-function fitScoreText(item) {
-  const rawScore = item?.fit_score
-  if (rawScore === null || rawScore === undefined || rawScore === '') return '—'
-  const score = Number(rawScore)
-  return Number.isFinite(score) && score >= 0 && score <= 100 ? `${Math.round(score)}分` : '—'
-}
-
 function stopRunProgressPoll() {
-  if (runProgressTimer) window.clearTimeout(runProgressTimer)
+  if (runProgressTimer !== null) window.clearTimeout(runProgressTimer)
   runProgressTimer = null
 }
 
@@ -119,7 +88,7 @@ async function pollRunProgress() {
   const wasActive = Boolean(state.runProgress.value?.active)
   try {
     const progress = await state.loadRunProgress(profileId)
-    if (disposed) return
+    if (disposed || !progress) return
     if (wasActive && !progress?.active && state.selectedProfileId.value === profileId) {
       await state.loadProfileData(profileId, { force: true })
     }
@@ -133,9 +102,10 @@ async function pollRunProgress() {
 async function runItemAction(action, successMessage) {
   try {
     const result = await action()
+    if (!result || disposed) return
     snackbar.value = { show: true, message: result?.message || successMessage, color: 'success' }
   } catch (error) {
-    if (isApiRequestCancellation(error)) return
+    if (disposed || isApiRequestCancellation(error)) return
     snackbar.value = { show: true, message: error?.message || '操作失败', color: 'error' }
   }
 }
@@ -169,13 +139,16 @@ onBeforeUnmount(() => {
     <header class="ar-dashboard__header">
       <VIcon icon="mdi-brain" size="22" color="primary" />
       <strong class="ar-dashboard__heading">Agent榜单中心 · 今日策展</strong>
-      <time class="ar-dashboard__time" :title="formatTime(generatedAt)">{{ formatTime(generatedAt) }}</time>
+      <time class="ar-dashboard__time" :title="formatTime(generatedAt, '尚未生成')">{{ formatTime(generatedAt, '尚未生成') }}</time>
       <VBtn icon="mdi-refresh" variant="text" size="40" class="ar-dashboard__icon-btn" :disabled="!allowRefresh || state.isRunning.value" :loading="state.loading.action === 'refresh' || state.loading.data" aria-label="刷新仪表板" @click="refreshBoard" />
     </header>
     <VDivider />
     <VCardText class="ar-dashboard__content">
       <VSkeletonLoader v-if="state.loading.data && !topItems.length" type="image, list-item-two-line" />
-      <VAlert v-if="state.error.value" type="error" variant="tonal" density="compact">{{ state.error.value.message }}</VAlert>
+      <VAlert v-if="state.error.value" type="error" variant="tonal" density="compact">
+        {{ state.error.value.message }}
+        <template #append><VBtn size="small" variant="text" @click="initialize(true)">重试读取</VBtn></template>
+      </VAlert>
       <VEmptyState v-if="!state.loading.data && !topItems.length" icon="mdi-format-list-numbered" title="推荐榜单尚未生成" text="打开完整榜单或点击刷新开始生成。" />
       <template v-if="selectedItem">
         <section class="ar-dashboard__hero" aria-label="今日策展焦点">
@@ -201,7 +174,7 @@ onBeforeUnmount(() => {
                   <VChip class="ar-dashboard__glass-chip" v-if="selectedItem.watch_status === 'unwatched'" size="x-small" variant="tonal">未观看</VChip>
                 </div>
               </div>
-              <div class="ar-dashboard__meta">{{ selectedItem.year || '年份未知' }} · {{ ({ movie: '电影', tv: '剧集', anime: '动漫' })[selectedItem.media_type] || '其他类型' }}<span v-for="tag in selectedItem.match_tags || []" :key="tag"> · {{ tag }}</span></div>
+              <div class="ar-dashboard__meta">{{ selectedItem.year || '年份未知' }} · {{ ({ movie: '电影', tv: '剧集', anime: '动漫' })[selectedItem.media_type] || '其他类型' }}<span v-for="tag in cleanTags(selectedItem.match_tags)" :key="tag"> · {{ tag }}</span></div>
               <div class="ar-dashboard__curator">
                 <div class="ar-dashboard__curator-copy">
                   <strong>{{ agentName }} · 策展评语</strong>
@@ -269,7 +242,7 @@ onBeforeUnmount(() => {
 .ar-dashboard__poster-rank { position: absolute; top: 8px; left: 8px; padding: 3px 7px; border: 1px solid rgba(255, 255, 255, .22); border-radius: 6px; background: rgba(14, 10, 26, .75); font-size: 11px; font-variant-numeric: tabular-nums; }
 .ar-dashboard__hero-body { flex: 1 1 auto; min-width: 0; max-width: 680px; }
 .ar-dashboard__hero-body h2 { font-size: clamp(22px, 3cqw, 32px); line-height: 1.2; overflow-wrap: anywhere; text-shadow: 0 2px 14px rgba(0, 0, 0, .45); }
-.ar-dashboard__meta { margin-top: 6px; color: rgba(255, 255, 255, .8); font-size: 12px; text-shadow: 0 1px 6px rgba(0, 0, 0, .45); }
+.ar-dashboard__meta { overflow-wrap: anywhere; margin-top: 6px; color: rgba(255, 255, 255, .8); font-size: 12px; text-shadow: 0 1px 6px rgba(0, 0, 0, .45); }
 .ar-dashboard__curator { display: flex; align-items: flex-start; gap: 10px; max-width: 600px; margin-top: 10px; padding: 2px 0 2px 12px; border: 0; border-left: 3px solid rgb(var(--v-theme-primary)); border-radius: 0; background: transparent; }
 .ar-dashboard__curator-copy { min-width: 0; }
 .ar-dashboard__curator-copy strong { display: block; margin-bottom: 3px; font-size: 11px; color: rgba(255, 255, 255, .74); }
@@ -312,6 +285,6 @@ onBeforeUnmount(() => {
   .ar-dashboard__time { max-width: 86px; overflow: hidden; text-overflow: ellipsis; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .ar-dashboard__film { transition: none; transform: none; }
+  .ar-dashboard__film, .ar-dashboard__film:hover { transition: none; transform: none; }
 }
 </style>

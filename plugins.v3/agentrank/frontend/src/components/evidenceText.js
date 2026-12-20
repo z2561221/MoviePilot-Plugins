@@ -23,3 +23,9 @@ export function evidenceText(evidence, counter = evidence?.direction === 'counte
   if (same) return `${dimension} · ${counter ? `你对「${candidate}」曾有弃看或负向记录` : `命中你常看的「${candidate}」偏好`}`
   return `${dimension} · 偏好「${user}」与本片「${candidate}」${counter ? '存在分歧' : '相符'}`
 }
+
+export function supportText(raw) {
+  if (!['number', 'string'].includes(typeof raw) || !String(raw).trim()) return '—'
+  const value = Number(raw)
+  return Number.isFinite(value) ? value + '%' : '—'
+}

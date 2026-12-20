@@ -1,6 +1,6 @@
 <script setup>
 import { computed } from 'vue'
-import { evidenceText } from './evidenceText.js'
+import { evidenceText, supportText } from './evidenceText.js'
 
 const props = defineProps({
   analysis: { type: Object, default: null },
@@ -17,6 +17,7 @@ const confidence = computed(() => props.analysis
   : '尚无分析')
 const scoreRatio = computed(() => {
   const raw = props.item.fit_score
+  if (!['string', 'number'].includes(typeof raw)) return 0
   const score = Number(raw)
   return raw !== null && raw !== undefined && raw !== '' && Number.isFinite(score) && score >= 0 && score <= 100 ? score : 0
 })
@@ -31,11 +32,7 @@ const preview = computed(() => {
   const positiveCount = Math.min(positive.length, counter.length ? 2 : 3)
   return [...positive.slice(0, positiveCount), ...counter.slice(0, 3 - positiveCount)]
 })
-const support = computed(() => {
-  const raw = props.analysis?.support_percentage
-  const value = Number(raw)
-  return raw !== null && raw !== undefined && raw !== '' && Number.isFinite(value) ? value + '%' : '—'
-})
+const support = computed(() => supportText(props.analysis?.support_percentage))
 function project(value, index, counter) {
   const label = (counter ? '反向证据 ' : '匹配证据 ') + (index + 1)
   const content = evidenceText(value, counter)
@@ -118,7 +115,7 @@ function project(value, index, counter) {
 .ar-evidence__direction { flex: 0 0 auto; font-size: 10px; opacity: .8; }
 .ar-evidence__group { display: grid; gap: 7px; }
 .ar-evidence__group h4, .ar-evidence__section-title { font-size: 12px; font-weight: 600; }
-.ar-evidence__provenance { display: flex; flex-wrap: wrap; gap: 5px 14px; font-size: 10px; opacity: .7; }
+.ar-evidence__provenance { overflow-wrap: anywhere; display: flex; flex-wrap: wrap; gap: 5px 14px; font-size: 10px; opacity: .7; }
 .ar-evidence .ar-evidence__detail.ar-evidence__detail { margin-top: auto; justify-self: end; align-self: flex-end; color: rgb(var(--v-theme-primary)); }
 .ar-evidence .ar-evidence__skeleton { background: transparent; }
 @media (max-width: 760px) {

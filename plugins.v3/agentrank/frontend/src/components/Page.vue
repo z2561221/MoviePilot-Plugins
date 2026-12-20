@@ -1,6 +1,6 @@
 <script setup>
 import { isApiRequestCancellation } from './api'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useAgentRankState } from './useAgentRankState'
 import AgentAnalysisDialog from './AgentAnalysisDialog.vue'
 import CriticChatDialog from './CriticChatDialog.vue'
@@ -8,6 +8,11 @@ import FeedbackCommentDialog from './FeedbackCommentDialog.vue'
 import PendingConfirmations from './PendingConfirmations.vue'
 import RecommendationActions from './RecommendationActions.vue'
 import RecommendationEvidence from './RecommendationEvidence.vue'
+import ProfilePanel from './ProfilePanel.vue'
+import ArchivePanel from './ArchivePanel.vue'
+import RunHistoryPanel from './RunHistoryPanel.vue'
+import BoardHistoryPanel from './BoardHistoryPanel.vue'
+import { cleanTags, fitScoreText, mediaTypeLabel } from './rankDisplay.js'
 
 const props = defineProps({
   hostSdk: { type: Object, default: null },
@@ -38,9 +43,6 @@ const historyPage = ref(1)
 const boardHistoryPage = ref(1)
 const initialized = ref(false)
 const pageRefreshing = ref(false)
-const expandedHistoryKeys = ref(new Set())
-const expandedBoardHistoryKeys = ref(new Set())
-const tagDrafts = reactive({ positive: '', negative: '' })
 const analysisDialog = ref(false)
 const commentDialog = ref(false)
 const criticDialog = ref(false)
@@ -54,6 +56,11 @@ let conversationStatusTimer = null
 let runProgressTimer = null
 let exposureObserver = null
 let pageUnmounted = false
+let profileRevision = 0
+function captureProfile() {
+  const revision = profileRevision
+  return () => !pageUnmounted && profileRevision === revision
+}
 
 const recommendations = computed(() => state.board.value?.recommendations?.slice(0, 5) || [])
 const selectedItem = computed(() => recommendations.value[selectedIndex.value] || null)
@@ -61,44 +68,8 @@ const heroImage = computed(() => selectedItem.value?.backdrop_path || selectedIt
 const agentName = computed(() => state.agentDisplayName.value || '克里斯蒂娜')
 const criticUnreadCount = computed(() => Number(state.conversationStatus.value?.unread_count || 0))
 const archiveEntries = computed(() => state.overview.value?.archive?.entries || [])
-const historyPages = computed(() => Math.max(1, Math.ceil((state.historyMeta.value.total || 0) / historyPageSize)))
-const boardHistoryPages = computed(() => Math.max(1, Math.ceil((state.boardHistoryMeta.value.total || 0) / boardHistoryPageSize)))
-const positiveTags = computed(() => state.profile.value?.tags || [])
-const negativeTags = computed(() => state.profile.value?.negative_tags || [])
-const archivedProfileTags = computed(() => state.profile.value?.archived_profile_tags || [])
-const questioningStateMeta = computed(() => ({
-  exploring: { text: '探索中', color: 'info', icon: 'mdi-compass-outline' },
-  stabilizing: { text: '趋于稳定', color: 'primary', icon: 'mdi-chart-timeline-variant-shimmer' },
-  low_interruption: { text: '低打扰', color: 'success', icon: 'mdi-bell-sleep-outline' },
-}[state.profile.value?.questioning_state] || { text: '探索中', color: 'info', icon: 'mdi-compass-outline' }))
-const profileStats = computed(() => [
-  { label: '播放样本', value: state.profile.value?.playback_count || 0, suffix: '条', icon: 'mdi-database-check-outline' },
-  { label: '偏好标签', value: positiveTags.value.length, suffix: '个', icon: 'mdi-heart-outline' },
-  { label: '避雷标签', value: negativeTags.value.length, suffix: '个', icon: 'mdi-shield-alert-outline' },
-])
-const boardMatchTags = computed(() => {
-  const counts = new Map()
-  recommendations.value.forEach(item => {
-    const tags = item.match_tags || []
-    tags.forEach(tag => counts.set(tag, (counts.get(tag) || 0) + 1))
-  })
-  return [...counts.entries()]
-    .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0], 'zh-CN'))
-    .slice(0, 10)
-    .map(([tag, count]) => ({ tag, count }))
-})
-const profileRunId = computed(() => String(state.profile.value?.run_id || '').slice(0, 8) || '—')
-const tasteSpectrum = computed(() => {
-  const hits = new Map(boardMatchTags.value.map(item => [item.tag, item.count]))
-  const tags = [...new Set([...positiveTags.value, ...negativeTags.value, ...hits.keys()])]
-  const maxCount = Math.max(1, ...hits.values())
-  return tags.map(tag => ({
-    tag, count: hits.get(tag) || 0,
-    width: (hits.get(tag) || 0) / maxCount * 100,
-    negative: negativeTags.value.includes(tag),
-    positive: positiveTags.value.includes(tag),
-  }))
-})
+const positiveTags = computed(() => cleanTags(state.profile.value?.tags))
+const negativeTags = computed(() => cleanTags(state.profile.value?.negative_tags))
 
 function selectItem(index) {
   selectedIndex.value = Math.max(0, Math.min(index, recommendations.value.length - 1))
@@ -129,174 +100,23 @@ function discussSelected() {
 function handleFilmstripKey(event) {
   if (viewMode.value !== 'discovery' || !recommendations.value.length || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
   if ([analysisDialog, commentDialog, criticDialog, pendingDialog, moreMenu].some(dialog => dialog.value)) return
-  if (event.target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="dialog"], [role="menu"]')) return
+  if (event.isComposing || event.target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="dialog"], [role="menu"], [role="combobox"], [role="slider"], [role="listbox"], [role="spinbutton"]')) return
   if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return
   event.preventDefault()
   selectItem((selectedIndex.value + (event.key === 'ArrowRight' ? 1 : -1) + recommendations.value.length) % recommendations.value.length)
   void nextTick(() => {
     const card = recommendationCards.value[selectedIndex.value]
+    if (pageUnmounted) return
+    if (event.target?.closest?.('.ar-filmstrip')) card?.querySelector?.('button')?.focus({ preventScroll: true })
     if (card?.scrollIntoView) card.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   })
 }
 
-function historyWaterfall(run) {
-  const stages = historyStages(run)
-  const durations = stages.map(stage => {
-    const ms = Number(run?.metrics?.stage_ms?.[stage.key])
-    return Number.isFinite(ms) && ms > 0 ? ms : 0
-  })
-  const total = durations.reduce((sum, ms) => sum + ms, 0)
-  return stages.map((stage, index) => ({ ...stage, proportion: total > 0 ? durations[index] / total * 100 : 0, index }))
-}
 const detailStats = computed(() => [
   { label: '榜单条目', value: recommendations.value.length, suffix: '部', icon: 'mdi-format-list-numbered' },
   { label: '画像样本', value: state.profile.value?.playback_count || 0, suffix: '条', icon: 'mdi-account-heart-outline' },
   { label: '忽略归档', value: archiveEntries.value.length, suffix: '部', icon: 'mdi-archive-outline' },
 ])
-function healthCoverageText(health) {
-  return ({ none: '尚无归因样本', partial: '部分阶段已覆盖', complete: '链路已覆盖' }[health?.attribution_coverage] || '归因状态未评估')
-}
-
-const statusMetaFor = status => ({
-  idle: { text: '待生成', color: 'default' },
-  running: { text: '运行中', color: 'primary' },
-  success: { text: '已完成', color: 'success' },
-  sample_insufficient: { text: '样本不足', color: 'warning' },
-  candidate_insufficient: { text: '候选不足', color: 'warning' },
-  recommendation_incomplete: { text: '榜单不足', color: 'warning' },
-  recommendation_degraded: { text: '降级榜单', color: 'warning' },
-  agent_failed: { text: 'Agent失败', color: 'error' },
-  validation_failed: { text: '校验失败', color: 'error' },
-  subscription_partial_failed: { text: '部分订阅失败', color: 'warning' },
-  profile_agent_failed: { text: '画像生成失败', color: 'error' },
-  profile_validation_failed: { text: '画像校验失败', color: 'error' },
-  policy_failed: { text: '策略生成失败', color: 'error' },
-  policy_superseded: { text: '策略已过期', color: 'warning' },
-  candidate_failed: { text: '候选采集失败', color: 'error' },
-  candidate_filter_failed: { text: '候选过滤失败', color: 'error' },
-  candidate_snapshot_failed: { text: '候选快照失败', color: 'error' },
-  ranking_agent_failed: { text: '排序生成失败', color: 'error' },
-  ranking_validation_failed: { text: '排序校验失败', color: 'error' },
-  ranking_save_failed: { text: '榜单保存失败', color: 'error' },
-  runtime_exception: { text: '运行异常', color: 'error' },
-  }[status] || { text: '运行异常', color: 'error' })
-
-const historyStageLabels = {
-  probe: '依赖探测',
-  playback_snapshot: '冻结播放',
-  policy: '确定策略',
-  profile: '生成画像',
-  retrieval: 'Agent策划检索',
-  candidate: '冻结候选',
-  ranking: 'Agent排序',
-  save: '保存榜单',
-}
-const historyStageStatusLabels = {
-  ready: '完成', generated: '已生成', reused: '复用', cached: '使用缓存', saved: '已保存',
-  success: '成功', pending: '等待', running: '进行中', stopped: '停止', failed: '失败',
-  sample_insufficient: '样本不足', candidate_insufficient: '候选不足',
-  recommendation_incomplete: '榜单不足', agent_failed: 'Agent失败',
-  recommendation_degraded: '降级榜单',
-  validation_failed: '校验失败', subscription_partial_failed: '部分订阅失败',
-  profile_agent_failed: '画像生成失败', profile_validation_failed: '画像校验失败',
-  policy_failed: '策略生成失败',
-  policy_superseded: '偏好已更新，请重新生成',
-  candidate_failed: '候选采集失败', candidate_filter_failed: '候选过滤失败',
-  candidate_snapshot_failed: '候选快照失败', ranking_agent_failed: '排序生成失败',
-  ranking_validation_failed: '排序校验失败', ranking_save_failed: '榜单保存失败', runtime_exception: '运行异常',
-}
-const historySourceLabels = {
-  douban: '豆瓣', tmdb: 'TMDB', tmdb_movies: 'TMDB电影', tmdb_tv: 'TMDB剧集',
-  tmdb_recommend: 'TMDB相关', bangumi: 'Bangumi', anilist: 'AniList',
-}
-const historyExclusionLabels = {
-  invalid_or_unrecognized: '未识别', watched: '已观看', watched_completed: '已看完', library: '已入库',
-  subscribed: '已订阅', disliked: '已点踩', archived: '已忽略', negative_keyword: '排除词',
-  ambiguous_playback_count: '播放次数误写为看完次数',
-  unsupported_playback_claim: '观看经历无法回溯',
-}
-const profileCacheReasonLabels = {
-  disabled: '缓存已关闭',
-  forced_rebuild: '本轮强制重建',
-  missing: '没有可复用画像',
-  profile_schema_changed: '画像结构已升级',
-  retrieval_resolution_changed: '检索规则已升级',
-  playback_changed: '播放记录已变化',
-}
-const rankingFallbackReasonLabels = {
-  ranking_agent_failed: '排序调用失败',
-  ranking_validation_failed: '排序格式失败',
-  refill_agent_failed: '补选调用失败',
-  refill_validation_failed: '补选格式失败',
-  refill_insufficient: '补选数量不足',
-  ranking_insufficient: '排序数量不足',
-}
-const historyValidationDropLabels = {
-  unknown_candidate: '候选不在冻结池',
-  duplicate_candidate: '候选重复',
-  disliked_candidate: '已点踩',
-  archived_candidate: '已忽略',
-  subscribed_candidate: '已订阅',
-  legacy_evidence_schema: '仍使用旧支持度字段',
-  invalid_confidence: '支持度无效',
-  summary_too_long: '简介超过30字',
-  reason_too_long: '推荐理由超过30字',
-  invalid_summary: '简介语义不完整',
-  invalid_reason: '推荐理由不可信',
-  ambiguous_playback_count: '播放次数误写为看完次数',
-  unsupported_playback_claim: '观看经历无法回溯',
-  unsupported_candidate_claim: '作品信息无法回溯',
-  insufficient_match_evidence: '具体匹配证据不足',
-  insufficient_verified_evidence: '可验证正向证据不足',
-  missing_counter_evidence: '遗漏已存在的主要反证',
-  process_or_generic_reason: '理由仍是过程描述或宽泛分类',
-}
-const historyAgentStageLabels = {
-  profile: '画像',
-  retrieval: '检索策划',
-  ranking: '排序',
-  refill: '补选',
-}
-const historyAgentStatusLabels = {
-  completed: '完成',
-  validation_failed: '校验失败',
-  failed: '调用失败',
-  pending: '未完成',
-}
-const historyAgentFailureClassLabels = {
-  upstream_reasoning: '上游思考回传',
-  upstream_http_not_found: '上游接口404',
-  tool_choice_unsupported: '工具选择不兼容',
-  repeated_context_read: '重复读取上下文',
-  schema_validation: '结构校验',
-  submission_required: '缺少提交',
-  agent_output_missing: '缺少有效输出',
-  host_lifecycle: '宿主生命周期',
-  agent_execution: 'Agent执行',
-}
-const historyAgentRepairKindLabels = {
-  transport: '传输修正',
-  protocol: '协议修正',
-  schema: '结构修正',
-  submission: '提交修正',
-  output: '输出修正',
-}
-const historyAgentSourceLabels = {
-  agent_tokens: 'Agent Tokens',
-  moviepilot_system: 'MoviePilot 系统',
-  mixed: '混合来源',
-  unknown: '来源未返回',
-}
-const historyTriggerLabels = {
-  manual: '手动刷新',
-  schedule: '周期运行',
-  startup: '启动补偿',
-  feedback: '反馈变化',
-  exposure: '曝光后轮换',
-  unknown: '未记录',
-  legacy_snapshot: '历史兼容快照',
-}
-
 const tabs = [
   { key: 'board', title: '推荐榜单', icon: 'mdi-format-list-numbered' },
   { key: 'profile', title: '用户画像', icon: 'mdi-account-heart-outline' },
@@ -305,288 +125,12 @@ const tabs = [
   { key: 'board-history', title: '历史榜单', icon: 'mdi-view-list-outline' },
 ]
 
-function formatTime(value) {
-  if (!value) return '—'
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '时间未知' : date.toLocaleString()
-}
-
-function mediaTypeLabel(value) {
-  return ({ movie: '电影', tv: '剧集', anime: '动漫' })[value] || '其他类型'
-}
-
-function fitScoreValue(item) {
-  const rawScore = item?.fit_score
-  if (rawScore === null || rawScore === undefined || rawScore === '') return null
-  const score = Number(rawScore)
-  return Number.isFinite(score) && score >= 0 && score <= 100 ? Math.round(score) : null
-}
-
-function fitScoreText(item) {
-  const score = fitScoreValue(item)
-  return score === null ? '—' : `${score}分`
-}
-
-function fitScoreColor(item) {
-  const score = fitScoreValue(item)
-  if (score === null) return 'default'
-  if (score >= 85) return 'success'
-  if (score >= 70) return 'primary'
-  return 'warning'
-}
-
-function historyKey(run) { return `${run?.run_id || ''}:${run?.finished_at || run?.started_at || ''}` }
-function isHistoryExpanded(run) { return expandedHistoryKeys.value.has(historyKey(run)) }
-function toggleHistory(run) {
-  const key = historyKey(run)
-  const next = new Set(expandedHistoryKeys.value)
-  if (next.has(key)) next.delete(key)
-  else next.add(key)
-  expandedHistoryKeys.value = next
-}
-function boardHistoryKey(item) {
-  const board = item?.board || {}
-  return `${board.run_id || ''}:${board.generated_at || ''}`
-}
-function boardHistoryBoard(item) { return item?.board || {} }
-function boardHistoryRun(item) { return item?.run || {} }
-function isBoardHistoryExpanded(item) { return expandedBoardHistoryKeys.value.has(boardHistoryKey(item)) }
-function toggleBoardHistory(item) {
-  const key = boardHistoryKey(item)
-  const next = new Set(expandedBoardHistoryKeys.value)
-  if (next.has(key)) next.delete(key)
-  else next.add(key)
-  expandedBoardHistoryKeys.value = next
-}
-function formatDuration(value) {
-  const ms = Number(value)
-  if (!Number.isFinite(ms) || ms < 0) return '—'
-  if (ms < 1000) return `${Math.round(ms)}毫秒`
-  const totalSeconds = Math.round(ms / 1000)
-  if (totalSeconds < 60) return `${totalSeconds}秒`
-  const minutes = Math.floor(totalSeconds / 60)
-  const seconds = totalSeconds % 60
-  return seconds ? `${minutes}分${seconds}秒` : `${minutes}分钟`
-}
-function historyStages(run) {
-  const metrics = run?.metrics || {}
-  return (Array.isArray(metrics.stage_order) && metrics.stage_order.length ? metrics.stage_order : Object.keys(historyStageLabels)).map(key => ({
-    key,
-    title: historyStageLabels[key] || '其他阶段',
-    status: historyStageStatusLabels[metrics.stage_status?.[key]] || '未记录',
-    duration: formatDuration(metrics.stage_ms?.[key]),
-    failed: /failed|error|insufficient|validation/i.test(String(metrics.stage_status?.[key] || '')),
-  }))
-}
-function translateHistoryError(value) {
-  let text = String(value || '')
-  text = text
-    .replace(/^playback probe:/i, '播放探测：')
-    .replace(/^playback:/i, '播放快照：')
-    .replace(/^profile:/i, '画像阶段：')
-    .replace(/^candidate:/i, '候选阶段：')
-    .replace(/^ranking:/i, '排序阶段：')
-    .replace(/^refill:/i, '补选阶段：')
-    .replace(/Agent output must be one JSON object:\s*Expecting value/gi, 'Agent 输出不是有效的 JSON 对象：内容为空或格式错误')
-    .replace(/Agent output must be one JSON object/gi, 'Agent 输出不是有效的 JSON 对象')
-    .replace(/Agent output must be text/gi, 'Agent 输出不是文本')
-    .replace(/Expecting value/gi, '内容为空或格式错误')
-    .replace(/Extra data/gi, '存在多余内容')
-    .replace(/Invalid control character/gi, '包含无效控制字符')
-    .replace(/Unterminated string/gi, '字符串未闭合')
-    .replace(/profile_validation_failed/gi, '画像校验失败')
-    .replace(/policy_superseded/gi, '偏好已更新，请重新生成')
-    .replace(/ranking_validation_failed/gi, '排序校验失败')
-    .replace(/candidate_insufficient/gi, '候选不足')
-    .replace(/recommendation_incomplete/gi, '榜单不足')
-    .replace(/ambiguous_playback_count/gi, '播放次数误写为看完次数')
-    .replace(/unsupported_playback_claim/gi, '观看经历无法回溯')
-    .replace(/Agent did not produce a JSON object/gi, 'Agent 输出不是有效的 JSON 对象')
-    .replace(/Agent did not produce text output/gi, 'Agent 输出不是文本')
-  return text
-}
-function historyErrorText(run) {
-  const errors = Array.isArray(run?.errors) ? run.errors : []
-  if (errors.length) {
-    return errors.map(error => translateHistoryError(String(error)
-      .replace(/^profile attempt\s+(\d+):/i, '画像第 $1 次：')
-      .replace(/^refill attempt\s+(\d+):/i, '补选第 $1 次：')
-      .replace(/^attempt\s+(\d+):/i, '排序第 $1 次：')
-      .replace(/^profile:/i, '画像阶段：')
-      .replace(/^candidate:/i, '候选阶段：')
-      .replace(/^ranking:/i, '排序阶段：')
-      .replace(/^refill:/i, '补选阶段：'))).join('；')
-  }
-  return translateHistoryError(run?.message || '本轮没有错误')
-}
-function historySourceText(run) {
-  const sources = run?.metrics?.candidate_source_counts || run?.metrics?.fetched_source_counts || {}
-  return Object.entries(sources).map(([key, value]) => `${historySourceLabels[key] || '其他来源'} ${value}`).join('、') || '无来源统计'
-}
-function historyExclusionText(run) {
-  const exclusions = run?.metrics?.candidate_exclusion_counts || {}
-  return Object.entries(exclusions).map(([key, value]) => `${historyExclusionLabels[key] || '其他排除原因'} ${value}`).join('、') || '无'
-}
-function historyPlaybackStatus(value) {
-  return ({ ready: '已就绪', cached: '使用缓存', disabled: '已停用', error: '失败', transient_error: '临时错误' })[value] || '状态未知'
-}
-function historyCandidateTimingText(run) {
-  const metrics = run?.metrics || {}
-  const parts = [
-    ['召回', metrics.candidate_recall_ms],
-    ['标准化', metrics.candidate_normalize_ms],
-    ['识别', metrics.candidate_recognition_ms],
-    ['筛选', metrics.candidate_filter_ms],
-    ['快照', metrics.candidate_snapshot_ms],
-  ].filter(([, value]) => Number.isFinite(Number(value)))
-  return parts.length ? parts.map(([label, value]) => `${label} ${formatDuration(value)}`).join('；') : '未记录'
-}
-function historyCandidateProcessingText(run) {
-  const counts = run?.metrics?.candidate_processing_counts || {}
-  const parts = [
-    ['召回', counts.raw],
-    ['识别输入', counts.recognition_input],
-    ['识别成功', counts.recognized],
-    ['最终入选', counts.accepted],
-  ].filter(([, value]) => Number.isFinite(Number(value)))
-  return parts.length ? parts.map(([label, value]) => `${label} ${value} 条`).join('；') : '未记录'
-}
-function historyProfileCacheText(run) {
-  const metrics = run?.metrics || {}
-  if (metrics.profile_cache_status === 'hit') return '命中，复用现有画像'
-  const reason = profileCacheReasonLabels[metrics.profile_cache_miss_reason]
-  if (reason) return `未命中，${reason}`
-  return metrics.profile_cache_status ? '未命中，原因未记录' : '未记录'
-}
-function historyPolicyText(run) {
-  const metrics = run?.metrics || {}
-  const version = String(metrics.policy_version || '').trim()
-  if (!version) return '未记录'
-  return `${version}；记忆版本 ${Number(metrics.policy_memory_revision || 0)}；证据 ${Number(metrics.policy_evidence_count || 0)} 项`
-}
-function historyAgentCalls(run) {
-  const calls = Array.isArray(run?.metrics?.agent_provenance) ? run.metrics.agent_provenance : []
-  return calls.map((item, index) => {
-    const provider = String(item?.selected_provider_name || item?.provider || '').trim()
-    const model = String(item?.model || '').trim()
-    const source = String(item?.source || 'unknown').trim()
-    const status = String(item?.status || 'pending').trim()
-    const failureClass = String(item?.failure_class || '').trim()
-    const repairKind = String(item?.repair_kind || '').trim()
-    const attempt = Number(item?.attempt || 1)
-    const modelCalls = Number(item?.model_call_count || 0)
-    return {
-      key: `${item?.stage || item?.role || 'agent'}:${item?.attempt || index + 1}:${index}`,
-      stage: historyAgentStageLabels[item?.stage] || historyAgentStageLabels[item?.role] || 'Agent',
-      attempt: Number.isFinite(attempt) ? Math.max(1, attempt) : 1,
-      provider: provider || (source === 'moviepilot_system' ? 'MoviePilot 系统' : source === 'agent_tokens' ? 'Agent Tokens' : '供应商未返回'),
-      model: model && model !== 'unknown' ? model : '模型来源未返回',
-      source: historyAgentSourceLabels[source] || '来源未返回',
-      duration: formatDuration(item?.duration_ms),
-      modelCalls: Number.isFinite(modelCalls) ? Math.max(0, modelCalls) : 0,
-      status: historyAgentStatusLabels[status] || '状态未返回',
-      failed: status === 'failed' || status === 'validation_failed',
-      failure: item?.failure_reason ? translateHistoryError(item.failure_reason) : '',
-      failureClass: historyAgentFailureClassLabels[failureClass] || failureClass,
-      repairKind: historyAgentRepairKindLabels[repairKind] || repairKind,
-      repairRecovered: item?.repair_recovered === true,
-    }
-  })
-}
-function historyModelText(run) {
-  const callLabels = historyAgentCalls(run)
-    .filter(item => item.model !== '模型来源未返回')
-    .map(item => `${item.provider} · ${item.model}`)
-  const uniqueCallLabels = [...new Set(callLabels)]
-  if (uniqueCallLabels.length) return uniqueCallLabels.join(' / ')
-  const provider = String(run?.metrics?.agent_provider || '').trim()
-  const model = String(run?.metrics?.agent_model || '').trim()
-  if (model && model !== 'unknown') return provider ? `${provider} · ${model}` : model
-  return '模型来源未返回'
-}
-function historyRankingText(run) {
-  const metrics = run?.metrics || {}
-  const valid = Number(metrics.ranking_valid_count)
-  const reserve = Number(metrics.ranking_reserve_count)
-  const refill = Number(metrics.refill_agent_calls || 0)
-  const fallback = Number(metrics.ranking_fallback_count || 0)
-  const fallbackReason = rankingFallbackReasonLabels[metrics.ranking_fallback_reason] || '安全候选补位'
-  if (!Number.isFinite(valid)) return '未记录'
-  return `校验通过 ${valid} 条；备用 ${Number.isFinite(reserve) ? reserve : 0} 条；补选 ${refill} 次${fallback ? `；保底 ${fallback} 条（${fallbackReason}）` : ''}`
-}
-function historyValidationDropText(run) {
-  const summarize = values => {
-    if (!Array.isArray(values) || !values.length) return ''
-    const counts = new Map()
-    values.forEach(value => {
-      const code = String(value || '').trim()
-      if (code) counts.set(code, (counts.get(code) || 0) + 1)
-    })
-    return [...counts.entries()]
-      .map(([code, count]) => `${historyValidationDropLabels[code] || '其他校验原因'} ${count}`)
-      .join('、')
-  }
-  const initial = summarize(run?.metrics?.validation_drops)
-  const refill = summarize(run?.metrics?.refill_drops)
-  const parts = []
-  if (initial) parts.push(`首轮：${initial}`)
-  if (refill) parts.push(`补选：${refill}`)
-  return parts.join('；') || '无'
-}
-function historySelectionSourceText(run) {
-  const metrics = run?.metrics || {}
-  const counts = metrics.selection_source_counts || {}
-  const agent = Number(metrics.agent_selected_count ?? counts.agent ?? 0)
-  const fallback = Number(metrics.safe_fallback_selected_count ?? counts.safe_fallback ?? 0)
-  return `Agent 选择 ${agent} 条；安全补位 ${fallback} 条`
-}
-function historyTriggerText(entry) {
-  const value = String(entry?.trigger_reason || '').trim()
-  return historyTriggerLabels[value] || value || '未记录'
-}
-function historyTournamentText(run) {
-  const metrics = run?.metrics || {}
-  const batches = Number(metrics.preliminary_batch_count || 0)
-  const cacheHits = Number(metrics.judgment_card_cache_hit_count ?? metrics.preliminary_cache_hit_count ?? 0)
-  const failed = Number(metrics.preliminary_failed_count || 0)
-  return `初赛 ${batches} 批；缓存命中 ${cacheHits} 批；失败 ${failed} 批`
-}
-function historyTournamentTimingText(run) {
-  const metrics = run?.metrics || {}
-  return `初赛 ${formatDuration(metrics.preliminary_ms)}；决赛 ${formatDuration(metrics.final_ms)}`
-}
-function historyRepairText(run) {
-  const metrics = run?.metrics || {}
-  const repairs = Number(metrics.agent_repair_count || 0)
-  const finalRetries = Number(metrics.final_retry_count || 0)
-  return `结构修正 ${repairs} 次；决赛重试 ${finalRetries} 次`
-}
-function historyAgentOutcomeText(run) {
-  const metrics = run?.metrics || {}
-  const firstPass = Number(metrics.agent_first_pass_success_count || 0)
-  const repaired = Number(metrics.agent_repair_success_count || 0)
-  const failed = Number(metrics.agent_terminal_failure_count || 0)
-  return `首轮成功 ${firstPass} 次；修正成功 ${repaired} 次；终止失败 ${failed} 次`
-}
-function historyDegradeSourceText(run) {
-  const metrics = run?.metrics || {}
-  const fallbackCount = Number(metrics.ranking_fallback_count || 0)
-  const failedBatches = Number(metrics.preliminary_failed_count || 0)
-  const safeFillCount = Number(metrics.preliminary_safe_fill_count || 0)
-  if (fallbackCount > 0 || run?.status === 'recommendation_degraded') {
-    const reason = rankingFallbackReasonLabels[metrics.ranking_fallback_reason] || '安全候选补位'
-    return `安全降级：${reason}`
-  }
-  if (failedBatches > 0 || safeFillCount > 0) {
-    return `部分成功：失败批次补位 ${safeFillCount} 条`
-  }
-  const inputSource = metrics.final_input_source === 'cached_judgments' ? '复用判断卡' : '本轮判断卡'
-  return `完整成功：${inputSource}`
-}
-
 async function initialize() {
   try {
     await state.loadOptions()
+    if (pageUnmounted) return
+    initialized.value = true
+    const current = captureProfile()
     if (state.selectedProfileId.value) {
       await Promise.all([
         state.loadProfileData(),
@@ -594,6 +138,7 @@ async function initialize() {
         state.loadPendingCenter(),
         state.loadConversationStatus(),
       ])
+      if (!current()) return
       const progress = state.runProgress.value
       if (!progress?.active && progress?.run_id && state.board.value?.run_id !== progress.run_id) {
         await state.loadProfileData(state.selectedProfileId.value, { force: true })
@@ -602,14 +147,14 @@ async function initialize() {
   } catch (_) {
     // 共享状态承载错误。
   } finally {
-    initialized.value = true
+    if (!pageUnmounted) initialized.value = true
     scheduleConversationStatusPoll()
     scheduleRunProgressPoll(1000, true)
   }
 }
 
 function stopConversationStatusPoll() {
-  if (conversationStatusTimer) window.clearTimeout(conversationStatusTimer)
+  if (conversationStatusTimer !== null) window.clearTimeout(conversationStatusTimer)
   conversationStatusTimer = null
 }
 
@@ -622,12 +167,13 @@ function scheduleConversationStatusPoll() {
 
 async function pollConversationStatus() {
   stopConversationStatusPoll()
+  const current = captureProfile()
   try { await state.loadConversationStatus() } catch (_) { /* 轻量状态错误不打断主页面。 */ }
-  scheduleConversationStatusPoll()
+  if (current()) scheduleConversationStatusPoll()
 }
 
 function stopRunProgressPoll() {
-  if (runProgressTimer) window.clearTimeout(runProgressTimer)
+  if (runProgressTimer !== null) window.clearTimeout(runProgressTimer)
   runProgressTimer = null
 }
 
@@ -645,13 +191,17 @@ function scheduleRunProgressPoll(delay = 1000, force = false) {
 async function pollRunProgress() {
   stopRunProgressPoll()
   const profileId = state.selectedProfileId.value
+  const current = captureProfile()
   const wasActive = Boolean(state.runProgress.value?.active)
   try {
     const progress = await state.loadRunProgress(profileId)
+    if (!current() || !progress) return
     if (wasActive && !progress?.active && state.selectedProfileId.value === profileId) {
       await state.loadProfileData(profileId, { force: true })
+      if (!current()) return
       if (activeTab.value === 'history') await state.loadHistory(historyPage.value, historyPageSize)
       if (activeTab.value === 'board-history') await state.loadBoardHistory(boardHistoryPage.value, boardHistoryPageSize)
+      if (!current()) return
       const completed = ['success', 'recommendation_incomplete', 'recommendation_degraded'].includes(progress?.status)
       snackbar.value = {
         show: true,
@@ -660,7 +210,7 @@ async function pollRunProgress() {
       }
     }
   } catch (_) {
-    scheduleRunProgressPoll(2000, true)
+    if (current()) scheduleRunProgressPoll(2000, true)
     return
   }
   scheduleRunProgressPoll()
@@ -668,11 +218,12 @@ async function pollRunProgress() {
 
 async function refreshPageData() {
   if (pageRefreshing.value) return
+  const current = captureProfile()
   pageRefreshing.value = true
   const profileId = state.selectedProfileId.value
   try {
     await state.loadOptions({ force: true })
-    if (pageUnmounted || state.selectedProfileId.value !== profileId) return
+    if (!current() || state.selectedProfileId.value !== profileId) return
     if (profileId) {
       await Promise.all([
         state.loadProfileData(profileId, { force: true }),
@@ -680,15 +231,15 @@ async function refreshPageData() {
         state.loadPendingCenter(),
         state.loadConversationStatus(),
       ])
-      if (pageUnmounted || state.selectedProfileId.value !== profileId) return
+      if (!current() || state.selectedProfileId.value !== profileId) return
       if (activeTab.value === 'history') await state.loadHistory(historyPage.value, historyPageSize)
       if (activeTab.value === 'board-history') await state.loadBoardHistory(boardHistoryPage.value, boardHistoryPageSize)
     }
-    if (pageUnmounted || state.selectedProfileId.value !== profileId) return
+    if (!current() || state.selectedProfileId.value !== profileId) return
     snackbar.value = { show: true, message: '页面数据已刷新', color: 'success' }
     scheduleRunProgressPoll()
   } catch (error) {
-    if (isApiRequestCancellation(error) || pageUnmounted || state.selectedProfileId.value !== profileId) return
+    if (isApiRequestCancellation(error) || !current() || state.selectedProfileId.value !== profileId) return
     snackbar.value = { show: true, message: error?.message || '页面数据刷新失败', color: 'error' }
   } finally {
     pageRefreshing.value = false
@@ -698,9 +249,10 @@ async function refreshPageData() {
 async function handleRefresh() {
   if (state.isRunning.value || state.loading.action || !state.selectedProfileId.value) return
   const profileId = state.selectedProfileId.value
+  const current = captureProfile()
   try {
     const result = await state.refresh()
-    if (!result || pageUnmounted || state.selectedProfileId.value !== profileId) return
+    if (!result || !current() || state.selectedProfileId.value !== profileId) return
     snackbar.value = {
       show: true,
       message: result?.message || '榜单生成已开始',
@@ -708,17 +260,21 @@ async function handleRefresh() {
     }
     scheduleRunProgressPoll(250)
   } catch (error) {
-    if (isApiRequestCancellation(error) || pageUnmounted || state.selectedProfileId.value !== profileId) return
+    if (isApiRequestCancellation(error) || !current() || state.selectedProfileId.value !== profileId) return
     snackbar.value = { show: true, message: error?.message || '榜单生成启动失败', color: 'error' }
   }
 }
 
 async function runAction(action, successMessage) {
+  if (pageUnmounted || state.loading.action) return false
+  const current = captureProfile()
   try {
     const result = await action()
+    if (!result || !current()) return false
     snackbar.value = { show: true, message: result?.message || successMessage, color: 'success' }
+    return true
   } catch (error) {
-    if (isApiRequestCancellation(error)) return
+    if (!current() || isApiRequestCancellation(error)) return false
     snackbar.value = { show: true, message: error?.message || '操作失败', color: 'error' }
   }
 }
@@ -731,30 +287,6 @@ async function changeHistoryPage(page) {
 async function changeBoardHistoryPage(page) {
   boardHistoryPage.value = page
   try { await state.loadBoardHistory(page, boardHistoryPageSize) } catch (_) { /* 错误已保存 */ }
-}
-
-async function addProfileTag(kind) {
-  const tag = String(tagDrafts[kind] || '').trim()
-  if (!tag) return
-  await runAction(
-    () => state.updateProfileTag(kind, 'add', tag),
-    kind === 'positive' ? '偏好标签已添加' : '避雷标签已添加',
-  )
-  tagDrafts[kind] = ''
-}
-
-async function removeProfileTag(kind, tag) {
-  await runAction(
-    () => state.updateProfileTag(kind, 'remove', tag),
-    kind === 'positive' ? '偏好标签已归档' : '避雷标签已归档',
-  )
-}
-
-async function restoreProfileTag(item) {
-  await runAction(
-    () => state.updateProfileTag(item.kind, 'restore', item.tag),
-    item.kind === 'positive' ? '偏好标签已恢复' : '避雷标签已恢复',
-  )
 }
 
 function openAnalysis(item) {
@@ -773,23 +305,37 @@ async function observeRecommendationExposure() {
   await nextTick()
   stopExposureObserver()
   if (pageUnmounted || (viewMode.value !== 'discovery' && activeTab.value !== 'board') || !recommendations.value.length) return
+  const current = captureProfile()
+  const runId = state.board.value?.run_id
+  const revision = state.board.value?.revision
   const candidateIds = recommendations.value.map(item => item.candidate_id).filter(Boolean)
   if (!candidateIds.length) return
+  function reportExposure() {
+    if (!current() || state.board.value?.run_id !== runId || state.board.value?.revision !== revision) return
+    if (viewMode.value !== 'discovery' && activeTab.value !== 'board') return
+    void state.recordBoardExposure(candidateIds).catch(() => { /* 共享状态记录曝光失败，浏览不受影响。 */ })
+  }
   if (typeof window === 'undefined' || typeof window.IntersectionObserver !== 'function') {
-    void state.recordBoardExposure(candidateIds)
+    reportExposure()
     return
   }
-  exposureObserver = new window.IntersectionObserver(entries => {
+  const observer = new window.IntersectionObserver(entries => {
+    if (observer !== exposureObserver) return
     if (!entries.some(entry => entry.isIntersecting && entry.intersectionRatio >= 0.25)) return
     stopExposureObserver()
-    void state.recordBoardExposure(candidateIds)
+    reportExposure()
   }, { threshold: [0.25] })
-  recommendationCards.value.filter(Boolean).forEach(element => exposureObserver.observe(element))
+  exposureObserver = observer
+  recommendationCards.value.filter(Boolean).forEach(element => observer.observe(element))
 }
 
 function openAnalysisComment(judgment) {
   selectedJudgment.value = judgment
   commentDialog.value = true
+}
+
+async function refreshPending() {
+  try { await state.loadPendingCenter() } catch (_) { /* 待处理面板提供重试。 */ }
 }
 
 function showFeedbackResult(message) {
@@ -798,19 +344,12 @@ function showFeedbackResult(message) {
 
 watch(state.selectedProfileId, async (value, oldValue) => {
   if (!initialized.value || !value || value === oldValue) return
-  historyPage.value = 1
-  stopConversationStatusPoll()
-  stopRunProgressPoll()
-  try {
-    await Promise.all([
-      state.loadProfileData(value),
-      state.loadRunProgress(value),
-      state.loadPendingCenter(),
-      state.loadConversationStatus(),
-    ])
-  } catch (_) { /* 错误已保存 */ }
-  boardHistoryPage.value = 1
-  expandedBoardHistoryKeys.value = new Set()
+  const current = captureProfile()
+  const reads = [state.loadProfileData(value), state.loadRunProgress(value), state.loadPendingCenter(), state.loadConversationStatus()]
+  if (activeTab.value === 'history') reads.push(changeHistoryPage(1))
+  if (activeTab.value === 'board-history') reads.push(changeBoardHistoryPage(1))
+  await Promise.allSettled(reads)
+  if (!current()) return
   scheduleConversationStatusPoll()
   scheduleRunProgressPoll(1000, true)
 })
@@ -831,6 +370,13 @@ watch(() => recommendations.value.length, length => {
   selectedIndex.value = Math.max(0, Math.min(selectedIndex.value, length - 1))
 }, { flush: 'sync' })
 watch(state.selectedProfileId, () => {
+  profileRevision += 1
+  stopExposureObserver()
+  stopRunProgressPoll()
+  stopConversationStatusPoll()
+  historyPage.value = 1
+  boardHistoryPage.value = 1
+  snackbar.value.show = false
   selectedIndex.value = 0
   analysisRequests.clear()
   focusedAnalysis.value = null
@@ -997,7 +543,10 @@ defineExpose({ handleBack })
     </nav>
 
     <div ref="contentPane" class="ar-page__content">
-      <VAlert density="compact" v-if="state.error.value" type="error" variant="tonal" class="mb-3">{{ state.error.value.message }}</VAlert>
+      <VAlert density="compact" v-if="state.error.value" type="error" variant="tonal" class="mb-3">
+        {{ state.error.value.message }}
+        <template #append><VBtn size="small" variant="text" :loading="pageRefreshing" @click="refreshPageData">重试读取</VBtn></template>
+      </VAlert>
       <VSkeletonLoader class="ar-page__skeleton" v-if="state.loading.data && !recommendations.length" type="list-item-avatar-three-line@5" />
 
       <template v-else>
@@ -1050,7 +599,7 @@ defineExpose({ handleBack })
                   </div>
                   <div class="ar-page__hero-head">
                     <h2>{{ selectedItem.title }}</h2>
-                    <div class="ar-page__hero-meta">{{ selectedItem.year || '年份未知' }} · {{ mediaTypeLabel(selectedItem.media_type) }}<span v-for="tag in selectedItem.match_tags || []" :key="tag"> · {{ tag }}</span></div>
+                    <div class="ar-page__hero-meta">{{ selectedItem.year || '年份未知' }} · {{ mediaTypeLabel(selectedItem.media_type) }}<span v-for="tag in cleanTags(selectedItem.match_tags)" :key="tag"> · {{ tag }}</span></div>
                     <div class="ar-page__hero-badges">
                       <VChip class="ar-page__glass-chip" v-if="selectedItem.in_library" size="x-small" variant="tonal">已入库</VChip>
                       <VChip class="ar-page__glass-chip" v-if="selectedItem.in_library == null" size="x-small" variant="tonal">库状态未知</VChip>
@@ -1097,7 +646,7 @@ defineExpose({ handleBack })
                     <VImg width="100%" height="100%" v-if="item.backdrop_path || item.poster_path" :src="item.backdrop_path || item.poster_path" :alt="item.title + ' 剧照'" position="50% 22%" cover class="ar-filmstrip__image"><template #error><div class="ar-page__image-fallback" /></template></VImg>
                     <span class="ar-filmstrip__rank">{{ String(index + 1).padStart(2, '0') }}</span><span class="ar-filmstrip__score">{{ fitScoreText(item) }}</span>
                   </span>
-                  <span class="ar-filmstrip__info"><strong>{{ item.title }}</strong><small>{{ (item.match_tags || []).slice(0, 2).join(' · ') || mediaTypeLabel(item.media_type) }}</small></span>
+                  <span class="ar-filmstrip__info"><strong>{{ item.title }}</strong><small>{{ cleanTags(item.match_tags || []).slice(0, 2).join(' · ') || mediaTypeLabel(item.media_type) }}</small></span>
                 </button>
               </article>
             </div>
@@ -1108,327 +657,23 @@ defineExpose({ handleBack })
             <VBtn variant="tonal" size="small" append-icon="mdi-arrow-right" @click="openWorkbench('profile')">调整画像标签</VBtn>
           </div>
         </section>
-        <section v-show="viewMode === 'detail' && activeTab === 'profile'" class="ar-page__pane">
-          <div class="ar-page__section-head">
-            <div>
-              <div class="ar-page__section-title">用户画像</div>
-              <div class="ar-page__section-desc">用播放样本描述偏好、避雷方向与本轮榜单命中。</div>
-            </div>
-            <div class="d-flex align-center ga-2 flex-wrap justify-end">
-              <VChip :color="questioningStateMeta.color" size="small" variant="tonal" :prepend-icon="questioningStateMeta.icon">{{ questioningStateMeta.text }}</VChip>
-              <VChip size="small" variant="tonal" prepend-icon="mdi-clock-outline">{{ formatTime(state.profile.value?.generated_at) }}</VChip>
-            </div>
-          </div>
-
-          <VCard variant="outlined" class="ar-page__section-card">
-            <VCardItem class="ar-page__profile-head">
-              <template #prepend>
-                <VAvatar color="primary" variant="tonal" size="44"><VIcon icon="mdi-account-heart-outline" /></VAvatar>
-              </template>
-              <VCardTitle class="text-subtitle-1 font-weight-bold">画像摘要</VCardTitle>
-              <VCardSubtitle>Emby 用户 {{ state.selectedUsername.value || '—' }} · 运行 {{ profileRunId }}</VCardSubtitle>
-            </VCardItem>
-            <VDivider />
-            <VCardText class="ar-page__profile-body">
-              <section class="ar-page__dna">
-                <h3>口味 DNA 权重分布</h3>
-                <p>条长按本轮命中次数相对最多标签绘制，标签保留真实偏好与避雷方向。</p>
-                <div v-for="item in tasteSpectrum" :key="item.tag" class="ar-page__spectrum-row" :class="{ 'ar-page__spectrum-row--negative': item.negative }">
-                  <span>{{ item.tag }}<small>{{ item.negative ? '避雷' : item.positive ? '偏好' : '本轮命中' }}</small></span>
-                  <div class="ar-page__spectrum-track" role="img" :aria-label="item.tag + '，本轮命中 ' + item.count + ' 部'"><span :style="{ width: item.width + '%' }" /></div>
-                  <strong>{{ item.count }} 部</strong>
-                </div>
-                <span v-if="!tasteSpectrum.length" class="text-caption text-medium-emphasis">尚无画像标签或本轮命中</span>
-              </section>
-              <div class="ar-page__profile-summary-panel">
-                <div class="ar-page__profile-label"><VIcon icon="mdi-text-box-search-outline" size="18" />口味摘要</div>
-                <div class="ar-page__profile-summary">{{ state.profile.value?.summary || '尚未生成用户画像' }}</div>
-              </div>
-
-              <div class="ar-page__profile-metrics">
-                <div v-for="stat in profileStats" :key="stat.label" class="ar-page__profile-metric">
-                  <VIcon :icon="stat.icon" color="primary" size="19" />
-                  <div><strong>{{ stat.value }}<span>{{ stat.suffix }}</span></strong><small>{{ stat.label }}</small></div>
-                </div>
-              </div>
-
-              <div class="ar-page__learning-health">
-                <div class="ar-page__profile-label"><VIcon icon="mdi-chart-timeline-variant" size="18" />学习健康度</div>
-                <div class="ar-page__health-grid">
-                  <div><strong>{{ state.learningHealth.value?.short_term_signal_count || 0 }}</strong><small>短期信号</small></div>
-                  <div><strong>{{ state.learningHealth.value?.confirmed_memory_count || 0 }}</strong><small>确认记忆</small></div>
-                  <div><strong>{{ state.learningHealth.value?.pending_count || 0 }}</strong><small>待确认</small></div>
-                  <div><strong>{{ state.learningHealth.value?.processed_count || 0 }}</strong><small>已处理</small></div>
-                  <div><strong>{{ state.learningHealth.value?.exposure_count || 0 }}</strong><small>有效曝光</small></div>
-                </div>
-                <div class="ar-page__health-footer">
-                  <span>{{ healthCoverageText(state.learningHealth.value) }}</span>
-                  <span v-if="state.learningHealth.value?.last_effective_feedback_at">最近有效反馈 {{ formatTime(state.learningHealth.value.last_effective_feedback_at) }}</span>
-                  <VChip v-if="state.learningHealth.value?.attention_required" size="x-small" color="warning" variant="tonal">{{ state.learningHealth.value.attention_reason || '建议检查反馈归因' }}</VChip>
-                </div>
-              </div>
-
-              <div class="ar-page__profile-groups">
-                <div class="ar-page__profile-group">
-                  <div class="ar-page__profile-label"><VIcon icon="mdi-heart-outline" size="18" />偏好标签</div>
-                  <div class="ar-page__chips">
-                    <VChip v-for="tag in positiveTags" :key="tag" color="primary" variant="tonal" size="small" closable @click:close="removeProfileTag('positive', tag)">{{ tag }}</VChip>
-                    <span v-if="!positiveTags.length" class="text-caption text-medium-emphasis">暂无偏好标签</span>
-                  </div>
-                  <div class="ar-page__tag-editor">
-                    <VTextField v-model="tagDrafts.positive" label="添加偏好标签" density="compact" variant="outlined" hide-details maxlength="20" @keyup.enter="addProfileTag('positive')" />
-                    <VBtn color="primary" variant="tonal" size="small" :loading="state.loading.action === 'profile/tags'" @click="addProfileTag('positive')">添加</VBtn>
-                  </div>
-                </div>
-                <div class="ar-page__profile-group">
-                  <div class="ar-page__profile-label ar-page__profile-label--negative"><VIcon icon="mdi-shield-alert-outline" size="18" />避雷标签</div>
-                  <div class="ar-page__chips">
-                    <VChip v-for="tag in negativeTags" :key="tag" color="error" variant="tonal" size="small" closable @click:close="removeProfileTag('negative', tag)">{{ tag }}</VChip>
-                    <span v-if="!negativeTags.length" class="text-caption text-medium-emphasis">暂无避雷标签</span>
-                  </div>
-                  <div class="ar-page__tag-editor">
-                    <VTextField v-model="tagDrafts.negative" label="添加避雷标签" density="compact" variant="outlined" hide-details maxlength="20" @keyup.enter="addProfileTag('negative')" />
-                    <VBtn color="error" variant="tonal" size="small" :loading="state.loading.action === 'profile/tags'" @click="addProfileTag('negative')">添加</VBtn>
-                  </div>
-                </div>
-                <div class="ar-page__profile-group">
-                  <div class="ar-page__profile-label"><VIcon icon="mdi-target-account" size="18" />本轮命中</div>
-                  <div class="ar-page__chips">
-                    <VChip v-for="item in boardMatchTags" :key="item.tag" color="info" variant="tonal" size="small">
-                      {{ item.tag }}<span v-if="item.count > 1" class="ar-page__tag-count">×{{ item.count }}</span>
-                    </VChip>
-                    <span v-if="!boardMatchTags.length" class="text-caption text-medium-emphasis">暂无命中标签</span>
-                  </div>
-                </div>
-                <div class="ar-page__profile-group ar-page__profile-group--archived">
-                  <div class="ar-page__profile-label ar-page__profile-label--archived"><VIcon icon="mdi-archive-outline" size="18" />归档标签</div>
-                  <div class="ar-page__chips">
-                    <div v-for="item in archivedProfileTags" :key="`${item.kind}:${item.tag}`" class="ar-page__archived-tag">
-                      <VChip :color="item.kind === 'negative' ? 'error' : 'primary'" variant="outlined" size="small">
-                        {{ item.tag }} · {{ item.kind === 'negative' ? '避雷' : '偏好' }}
-                      </VChip>
-                      <VTooltip text="恢复标签">
-                        <template #activator="{ props: tooltipProps }">
-                          <VBtn v-bind="tooltipProps" icon="mdi-restore" variant="text" size="x-small" aria-label="恢复标签" :loading="state.loading.action === 'profile/tags'" @click="restoreProfileTag(item)" />
-                        </template>
-                      </VTooltip>
-                    </div>
-                    <span v-if="!archivedProfileTags.length" class="text-caption text-medium-emphasis">暂无归档标签</span>
-                  </div>
-                </div>
-              </div>
-            </VCardText>
-          </VCard>
-        </section>
-
-        <section v-show="viewMode === 'detail' && activeTab === 'archive'" class="ar-page__pane">
-          <div class="ar-page__section-head">
-            <div>
-              <div class="ar-page__section-title">忽略归档</div>
-              <div class="ar-page__section-desc">保留被忽略条目的原排名，可随时恢复推荐。</div>
-            </div>
-            <VChip size="small" variant="tonal">{{ archiveEntries.length }} 部</VChip>
-          </div>
-
-          <VEmptyState class="ar-page__empty" v-if="!archiveEntries.length" icon="mdi-archive-outline" title="暂无忽略记录" text="榜单中点击忽略后，条目会出现在这里。" />
-          <div v-else class="ar-page__archive-list">
-            <VCard v-for="entry in archiveEntries" :key="entry.candidate_id" variant="outlined" class="ar-page__archive-card">
-              <VCardItem>
-                <template #prepend>
-                  <div class="ar-page__archive-rank">#{{ entry.original_rank }}</div>
-                </template>
-                <VCardTitle class="text-subtitle-2 font-weight-bold">{{ entry.recommendation?.title || entry.candidate_id }}</VCardTitle>
-                <VCardSubtitle>忽略于 {{ formatTime(entry.archived_at) }}</VCardSubtitle>
-                <template #append>
-                  <VBtn size="small" variant="tonal" color="primary" class="mr-1" prepend-icon="mdi-backup-restore" @click="runAction(() => state.restore(entry.candidate_id), '推荐已恢复')">恢复</VBtn>
-                  <VBtn icon="mdi-delete-outline" size="small" variant="text" color="error" :aria-label="`删除归档 ${entry.candidate_id}`" @click="runAction(() => state.deleteArchive(entry.candidate_id), '归档记录已删除')" />
-                </template>
-              </VCardItem>
-              <VCardText v-if="entry.recommendation?.summary" class="ar-page__archive-summary">{{ entry.recommendation.summary }}</VCardText>
-            </VCard>
-          </div>
-        </section>
-
-        <section v-show="viewMode === 'detail' && activeTab === 'history'" class="ar-page__pane">
-          <div class="ar-page__section-head">
-            <div>
-              <div class="ar-page__section-title">运行历史</div>
-              <div class="ar-page__section-desc">按结果、耗时、阶段和候选统计查看每次运行。</div>
-            </div>
-            <VChip size="small" variant="tonal">{{ state.historyMeta.value.total || 0 }} 次</VChip>
-          </div>
-
-          <VEmptyState class="ar-page__empty" v-if="!state.history.value.length" icon="mdi-history" title="暂无运行记录" text="榜单生成后，这里会记录每次执行结果。" />
-          <template v-else>
-            <div class="ar-page__history-list">
-              <article v-for="run in state.history.value" :key="historyKey(run)" class="ar-page__history-item">
-                <div class="ar-page__history-head">
-                  <div class="ar-page__history-time">
-                    <VIcon icon="mdi-clock-outline" size="17" color="primary" />
-                    <strong>{{ formatTime(run.finished_at || run.started_at) }}</strong>
-                    <span v-if="run.metrics?.elapsed_ms">耗时 {{ formatDuration(run.metrics.elapsed_ms) }}</span>
-                  </div>
-                  <VChip size="small" :color="statusMetaFor(run.status).color" variant="tonal">
-                    {{ statusMetaFor(run.status).text }}
-                  </VChip>
-                </div>
-                <div class="ar-page__history-message"><span class="ar-page__history-message-label">结果：</span>{{ translateHistoryError(run.message || '本轮运行已记录') }}</div>
-                <div class="ar-page__history-metrics">
-                  <div><strong>{{ run.metrics?.candidate_count ?? 0 }}</strong><span>候选条目</span></div>
-                  <div><strong>{{ run.metrics?.final_count ?? 0 }}</strong><span>安全推荐</span></div>
-                  <div><strong class="ar-page__history-model">{{ historyModelText(run) }}</strong><span>供应商 / 模型</span></div>
-                  <div><strong>{{ run.metrics?.subscription_success_count ?? 0 }}</strong><span>自动订阅</span></div>
-                </div>
-                <div v-if="historyStages(run).length" class="ar-page__waterfall" role="img" aria-label="各阶段实际耗时占比">
-                  <span v-for="stage in historyWaterfall(run)" :key="stage.key" :style="{ width: stage.proportion + '%', '--ar-stage-index': stage.index }" :title="stage.title + ' · ' + stage.duration + ' · ' + stage.proportion.toFixed(1) + '%'" />
-                </div>
-                <div v-if="historyStages(run).length" class="ar-page__history-pipeline">
-                  <div v-for="stage in historyStages(run)" :key="stage.key" class="ar-page__history-stage" :class="{ 'ar-page__history-stage--failed': stage.failed }">
-                    <VIcon :icon="stage.failed ? 'mdi-alert-circle-outline' : 'mdi-check-circle-outline'" :color="stage.failed ? 'error' : 'success'" size="17" />
-                    <div><strong>{{ stage.title }}</strong><small>{{ stage.status }} · {{ stage.duration }}</small></div>
-                  </div>
-                </div>
-                <div class="ar-page__history-error" :class="{ 'ar-page__history-error--ok': !run.errors?.length && run.status === 'success' }">
-                  <VIcon :icon="run.errors?.length ? 'mdi-alert-outline' : 'mdi-information-outline'" size="16" />
-                  <span>{{ historyErrorText(run) }}</span>
-                </div>
-                <div class="ar-page__history-footer">
-                  <span>来源：{{ historySourceText(run) }}</span>
-                  <VBtn size="x-small" variant="text" :append-icon="isHistoryExpanded(run) ? 'mdi-chevron-up' : 'mdi-chevron-down'" @click="toggleHistory(run)">
-                    {{ isHistoryExpanded(run) ? '收起细节' : '查看细节' }}
-                  </VBtn>
-                </div>
-                <div v-if="isHistoryExpanded(run)" class="ar-page__history-details">
-                  <div><span>运行编号</span><code>{{ run.run_id || '—' }}</code></div>
-                  <div><span>模型调用</span><span>{{ run.metrics?.model_call_count ?? run.metrics?.agent_calls ?? 0 }} 次；画像任务 {{ run.metrics?.profile_agent_calls ?? 0 }} 次；排序任务 {{ run.metrics?.ranking_agent_calls ?? 0 }} 次</span></div>
-                  <div v-if="historyAgentCalls(run).length" class="ar-page__history-call-row">
-                    <span>调用明细</span>
-                    <div class="ar-page__history-agent-calls">
-                      <div v-for="call in historyAgentCalls(run)" :key="call.key" class="ar-page__history-agent-call" :class="{ 'ar-page__history-agent-call--failed': call.failed }">
-                        <div class="ar-page__history-agent-head">
-                          <strong>{{ call.stage }} · 第 {{ call.attempt }} 次</strong>
-                          <span>{{ call.status }}</span>
-                        </div>
-                        <div>{{ call.provider }} · {{ call.model }}</div>
-                        <small>{{ call.source }} · {{ call.duration }} · 模型调用 {{ call.modelCalls }} 次</small>
-                        <small v-if="call.failureClass || call.repairKind || call.repairRecovered">
-                          {{ call.failureClass ? `原因：${call.failureClass}` : '' }}{{ call.repairKind ? `；${call.repairKind}` : '' }}{{ call.repairRecovered ? '；已恢复' : '' }}
-                        </small>
-                        <small v-if="call.failure" class="ar-page__history-agent-error">{{ call.failure }}</small>
-                      </div>
-                    </div>
-                  </div>
-                  <div><span>画像缓存</span><span>{{ historyProfileCacheText(run) }}</span></div>
-                  <div><span>排序策略</span><code>{{ historyPolicyText(run) }}</code></div>
-                  <div><span>播放快照</span><span>{{ run.metrics?.playback_count ?? 0 }} 条，{{ historyPlaybackStatus(run.metrics?.playback_status) }}</span></div>
-                  <div><span>候选耗时</span><span>{{ historyCandidateTimingText(run) }}</span></div>
-                  <div><span>候选处理</span><span>{{ historyCandidateProcessingText(run) }}</span></div>
-                  <div><span>初赛批次</span><span>{{ historyTournamentText(run) }}</span></div>
-                  <div><span>阶段耗时</span><span>{{ historyTournamentTimingText(run) }}</span></div>
-                  <div><span>修正次数</span><span>{{ historyRepairText(run) }}</span></div>
-                  <div><span>Agent结果</span><span>{{ historyAgentOutcomeText(run) }}</span></div>
-                  <div><span>降级来源</span><span>{{ historyDegradeSourceText(run) }}</span></div>
-                  <div><span>排序校验</span><span>{{ historyRankingText(run) }}</span></div>
-                  <div><span>校验丢弃</span><span>{{ historyValidationDropText(run) }}</span></div>
-                  <div><span>选择来源</span><span>{{ historySelectionSourceText(run) }}</span></div>
-                  <div><span>候选排除</span><span>{{ historyExclusionText(run) }}</span></div>
-                </div>
-              </article>
-            </div>
-            <VPagination v-model="historyPage" :length="historyPages" density="compact" total-visible="7" class="mt-3" @update:model-value="changeHistoryPage" />
-          </template>
-          <span class="d-none">page_size={{ historyPageSize }}</span>
-        </section>
-
-        <section v-show="viewMode === 'detail' && activeTab === 'board-history'" class="ar-page__pane">
-          <div class="ar-page__section-head">
-            <div>
-              <div class="ar-page__section-title">历史榜单</div>
-              <div class="ar-page__section-desc">只读查看每一轮生成时的完整前5名，保留当时的理由与评分。</div>
-            </div>
-            <VChip size="small" variant="tonal">{{ state.boardHistoryMeta.value.total || 0 }} 轮</VChip>
-          </div>
-
-          <VAlert density="compact" v-if="state.boardHistoryMeta.value.notice" type="info" variant="tonal" class="mb-3">
-            {{ state.boardHistoryMeta.value.notice }}
-          </VAlert>
-          <VEmptyState class="ar-page__empty"
-            v-if="!state.boardHistory.value.length"
-            icon="mdi-view-list-outline"
-            title="暂无历史榜单"
-            text="榜单生成后，这里会保存每一轮的完整内容。"
-          />
-          <template v-else>
-            <div class="ar-page__board-history-list">
-              <article
-                v-for="entry in state.boardHistory.value"
-                :key="boardHistoryKey(entry)"
-                class="ar-page__board-history-item"
-              >
-                <div class="ar-page__board-history-head">
-                  <div class="ar-page__history-time">
-                    <VIcon icon="mdi-clock-outline" size="17" color="primary" />
-                    <strong>{{ formatTime(boardHistoryRun(entry).finished_at || boardHistoryBoard(entry).generated_at) }}</strong>
-                    <span>新推荐 {{ entry.new_count ?? 0 }} 条</span>
-                    <span>上轮重合 {{ entry.overlap_count ?? 0 }} 条</span>
-                    <span>回归 {{ entry.return_count ?? entry.returning_count ?? 0 }} 条</span>
-                  </div>
-                  <VChip size="small" :color="statusMetaFor(boardHistoryBoard(entry).status || boardHistoryRun(entry).status).color" variant="tonal">
-                    {{ statusMetaFor(boardHistoryBoard(entry).status || boardHistoryRun(entry).status).text }}
-                  </VChip>
-                </div>
-                <div class="ar-page__board-history-summary">
-                  <span>{{ boardHistoryBoard(entry).recommendations?.length || 0 }} 条推荐</span>
-                  <span v-if="boardHistoryBoard(entry).message">{{ boardHistoryBoard(entry).message }}</span>
-                  <VBtn class="ar-page__history-toggle" size="x-small" variant="text" :append-icon="isBoardHistoryExpanded(entry) ? 'mdi-chevron-up' : 'mdi-chevron-down'" @click="toggleBoardHistory(entry)">
-                    {{ isBoardHistoryExpanded(entry) ? '收起榜单' : '展开榜单' }}
-                  </VBtn>
-                </div>
-                <div class="ar-page__board-history-metrics">
-                  <span>触发：{{ historyTriggerText(entry) }}</span>
-                  <span>重合率 {{ Math.round(Number(entry.previous_overlap_rate || 0) * 100) }}%</span>
-                  <span>近五轮均值 {{ Math.round(Number(entry.recent_average_overlap_rate || 0) * 100) }}%</span>
-                  <span v-if="entry.exposed">已曝光 {{ entry.exposure_count || 0 }} 次{{ entry.interacted ? ' · 有操作' : ' · 无操作' }}</span>
-                  <span v-else>未确认曝光</span>
-                </div>
-                <div v-if="isBoardHistoryExpanded(entry)" class="ar-page__board-history-detail">
-                  <div
-                    v-for="item in (boardHistoryBoard(entry).recommendations || []).slice(0, 5)"
-                    :key="`${boardHistoryKey(entry)}:${item.candidate_id}`"
-                    class="ar-page__board-history-rank"
-                  >
-                    <div class="ar-page__rank" :class="{ 'ar-page__rank--top': item.rank <= 3 }">{{ item.rank }}</div>
-                    <div class="ar-page__poster ar-page__poster--history">
-                      <VImg width="100%" height="100%" v-if="item.poster_path" :src="item.poster_path" :alt="`${item.title} 海报`" cover>
-                        <template #error><div class="ar-page__poster-error"><VIcon icon="mdi-image-off-outline" size="22" /></div></template>
-                      </VImg>
-                      <VIcon v-else icon="mdi-image-off-outline" size="22" />
-                    </div>
-                    <div class="ar-page__board-history-copy">
-                      <div class="ar-page__title-row">
-                        <div class="ar-page__media-title">{{ item.title || '未命名作品' }}</div>
-                        <VChip size="x-small" variant="tonal">{{ mediaTypeLabel(item.media_type) }}</VChip>
-                        <VChip v-if="item.history_state === 'new'" size="x-small" color="success" variant="tonal">本轮新入榜</VChip>
-                        <VChip v-else size="x-small" variant="outlined">历史再推荐</VChip>
-                        <VChip v-if="item.selection_source === 'returning'" size="x-small" color="info" variant="tonal">回归推荐</VChip>
-                      </div>
-                      <div class="ar-page__meta-row"><span>{{ item.year || '年份未知' }}</span></div>
-                      <div class="ar-page__rank-copy">
-                        <span class="ar-page__copy-label">推荐：</span>
-                        <span class="ar-page__copy-text">{{ item.reason || item.summary || '暂无推荐理由' }}</span>
-                      </div>
-                      <div class="ar-page__rank-copy ar-page__rank-copy--muted">
-                        <span class="ar-page__copy-text">{{ fitScoreText(item) }}</span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </article>
-            </div>
-            <VPagination v-model="boardHistoryPage" :length="boardHistoryPages" density="compact" total-visible="7" class="mt-3" @update:model-value="changeBoardHistoryPage" />
-          </template>
-          <span class="d-none">page_size={{ boardHistoryPageSize }}</span>
-        </section>
+        <ProfilePanel
+          v-show="viewMode === 'detail' && activeTab === 'profile'" :key="state.selectedProfileId.value"
+          :state="state" :recommendations="recommendations" :positive-tags="positiveTags"
+          :negative-tags="negativeTags" :run-action="runAction"
+        />
+        <ArchivePanel
+          v-show="viewMode === 'detail' && activeTab === 'archive'"
+          :state="state" :archive-entries="archiveEntries" :run-action="runAction"
+        />
+        <RunHistoryPanel
+          v-show="viewMode === 'detail' && activeTab === 'history'" :key="'runs:' + state.selectedProfileId.value"
+          :state="state" :page="historyPage" :page-size="historyPageSize" @change="changeHistoryPage"
+        />
+        <BoardHistoryPanel
+          v-show="viewMode === 'detail' && activeTab === 'board-history'" :key="'boards:' + state.selectedProfileId.value"
+          :state="state" :page="boardHistoryPage" :page-size="boardHistoryPageSize" @change="changeBoardHistoryPage"
+        />
       </template>
     </div>
 
@@ -1442,8 +687,8 @@ defineExpose({ handleBack })
       :judgment="selectedJudgment"
       @submitted="showFeedbackResult('评论已记录，Agent 将异步重新理解')"
     />
-    <CriticChatDialog v-model="criticDialog" :state="state" :initial-message="criticContext" @pending-change="state.loadPendingCenter" />
-    <PendingConfirmations v-model="pendingDialog" :state="state" @changed="showFeedbackResult('待处理项目已更新')" />
+    <CriticChatDialog :key="'chat:' + state.selectedProfileId.value" v-model="criticDialog" :state="state" :initial-message="criticContext" @pending-change="refreshPending" />
+    <PendingConfirmations :key="'pending:' + state.selectedProfileId.value" v-model="pendingDialog" :state="state" @changed="showFeedbackResult('待处理项目已更新')" />
 
     <VSnackbar v-model="snackbar.show" :color="snackbar.color">{{ snackbar.message }}</VSnackbar>
   </div>
@@ -1480,11 +725,12 @@ defineExpose({ handleBack })
 .ar-page__content { min-width: 0; min-height: 0; overflow-y: auto; padding: 16px; background: transparent; scrollbar-width: none; overscroll-behavior: contain; }
 .ar-page__content::-webkit-scrollbar { display: none; }
 .ar-page__pane { min-height: 100%; }
-.ar-page__section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
-.ar-page__section-title { font-size: 15px; font-weight: 600; }
-.ar-page__section-desc { margin-top: 3px; font-size: 12px; line-height: 1.5; opacity: .65; }
+.ar-page :deep(.ar-page__empty.ar-page__empty) { background: transparent; }
+:deep(.ar-page__section-head) { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+:deep(.ar-page__section-title) { font-size: 15px; font-weight: 600; }
+:deep(.ar-page__section-desc) { margin-top: 3px; font-size: 12px; line-height: 1.5; opacity: .65; }
 .ar-master-detail { display: grid; grid-template-columns: minmax(0, .38fr) minmax(0, .62fr); align-items: start; gap: 16px; }
-.ar-page__ranking, .ar-page__archive-list { display: flex; flex-direction: column; gap: 8px; }
+.ar-page__ranking, :deep(.ar-page__archive-list) { display: flex; flex-direction: column; gap: 8px; }
 .ar-page__rank-item { min-width: 0; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 12px; background: rgba(var(--v-theme-on-surface), .035); backdrop-filter: blur(12px); transition: border-color .18s, background .18s, box-shadow .18s; }
 .ar-page__rank-item:hover, .ar-page__rank-item--selected { border-color: rgba(var(--v-theme-primary), .58); background: rgba(var(--v-theme-primary), .09); box-shadow: 0 4px 16px rgba(var(--v-theme-primary), .14); }
 .ar-page__pick { display: grid; grid-template-columns: 50px minmax(0, 1fr) auto; gap: 10px; align-items: center; width: 100%; padding: 10px; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: inherit; }
@@ -1492,8 +738,6 @@ defineExpose({ handleBack })
 .ar-page__poster { position: relative; width: 50px; height: 75px; display: grid; place-items: center; overflow: hidden; border-radius: 7px; background: rgba(var(--v-theme-on-surface), .05); }
 .ar-page__poster-error { width: 100%; height: 100%; display: grid; place-items: center; }
 .ar-page__poster-rank { position: absolute; top: 3px; left: 3px; padding: 1px 5px; font-size: 10px; color: #fff; background: rgba(15, 12, 24, .85); border-radius: 4px; }
-.ar-page__rank { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; font-size: 12px; background: rgba(var(--v-theme-on-surface), .06); }
-.ar-page__rank--top { color: rgb(var(--v-theme-primary)); background: rgba(var(--v-theme-primary), .1); }
 .ar-page__rank-main { min-width: 0; }
 .ar-page__media-title { display: block; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
 .ar-page__meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 5px; font-size: 11px; }
@@ -1507,10 +751,7 @@ defineExpose({ handleBack })
 .ar-page__hero-head, .ar-page__hero-content { position: relative; min-width: 0; }
 .ar-page__hero-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 9px; }
 .ar-page__hero h2 { font-size: clamp(24px, 3vw, 38px); font-weight: 800; line-height: 1.25; overflow-wrap: anywhere; text-shadow: 0 2px 12px rgba(0, 0, 0, .5); }
-.ar-page__hero-meta { margin-top: 7px; color: rgba(255, 255, 255, .82); font-size: 12px; text-shadow: 0 1px 8px rgba(0, 0, 0, .5); }
-.ar-page__title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.ar-page__rank-copy { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 5px; margin-top: 10px; font-size: 13px; line-height: 1.65; }
-.ar-page__rank-copy--muted { color: inherit; opacity: .82; }
+.ar-page__hero-meta { overflow-wrap: anywhere; margin-top: 7px; color: rgba(255, 255, 255, .82); font-size: 12px; text-shadow: 0 1px 8px rgba(0, 0, 0, .5); }
 .ar-page__copy-label { flex: 0 0 auto; white-space: nowrap; font-size: 11px; font-weight: 600; color: rgba(255, 255, 255, .74); }
 .ar-page__copy-text,
 .ar-page__copy-text--reason,
@@ -1550,100 +791,9 @@ defineExpose({ handleBack })
 .ar-filmstrip__info small { margin-top: 4px; font-size: 11px; opacity: .65; }
 .ar-taste-ribbon { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 16px; padding: 12px 14px; border-radius: 12px; background: rgba(var(--v-theme-on-surface), .04); backdrop-filter: blur(12px); border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); font-size: 12px; }
 .ar-taste-ribbon__tags { display: flex; flex: 1 1 240px; flex-wrap: wrap; gap: 6px; }
-.ar-page__dna { grid-column: 1 / -1; display: grid; gap: 10px; padding: 16px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 12px; }
-.ar-page__dna h3 { font-size: 14px; }
-.ar-page__dna p { font-size: 11px; opacity: .65; }
-.ar-page__spectrum-row { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(0, 2fr) 40px; align-items: center; gap: 12px; font-size: 12px; }
-.ar-page__spectrum-row > span { overflow-wrap: anywhere; }
-.ar-page__spectrum-row small { margin-left: 5px; font-size: 10px; opacity: .6; }
-.ar-page__spectrum-row strong { font-size: 11px; font-variant-numeric: tabular-nums; text-align: right; }
-.ar-page__spectrum-track { height: 8px; border-radius: 10px; overflow: hidden; background: rgba(var(--v-theme-on-surface), .06); }
-.ar-page__spectrum-track span { display: block; height: 100%; border-radius: inherit; background: rgba(var(--v-theme-primary), .65); }
-.ar-page__spectrum-row--negative .ar-page__spectrum-track span { background: rgba(var(--v-theme-error), .65); }
-.ar-page__waterfall { display: flex; height: 12px; margin-top: 12px; overflow: hidden; border-radius: 8px; background: rgba(var(--v-theme-on-surface), .05); }
-.ar-page__waterfall > span { flex: 0 0 auto; background: hsl(calc(170 + var(--ar-stage-index) * 23) 42% 58%); }
-.ar-page__board-history-item::before { content: ''; position: absolute; top: 22px; left: -23px; width: 8px; height: 8px; border-radius: 50%; background: rgb(var(--v-theme-primary)); box-shadow: 0 0 0 4px rgba(var(--v-theme-primary), .08); }
-.ar-page .ar-page__section-card, .ar-page .ar-page__archive-card { border-radius: 10px; background: transparent; }
-.ar-page .ar-page__profile-head { padding: 14px 16px; }
-.ar-page .ar-page__profile-body { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(270px, .65fr); gap: 12px; padding: 14px; }
-.ar-page__profile-summary-panel, .ar-page__profile-metrics, .ar-page__profile-group { border: 1px solid rgba(var(--v-border-color), calc(var(--v-border-opacity) * .72)); border-radius: 9px; background: transparent; }
-.ar-page__profile-summary-panel { min-height: 118px; padding: 12px 14px; }
-.ar-page__profile-summary { margin-top: 8px; font-size: 14px; line-height: 1.7; }
-.ar-page__profile-label { display: flex; align-items: center; gap: 6px; color: rgb(var(--v-theme-primary)); font-size: 12px; font-weight: 700; }
-.ar-page__profile-label--negative { color: rgb(var(--v-theme-error)); }
-.ar-page__profile-label--archived { color: rgba(var(--v-theme-on-surface), .62); }
-.ar-page__profile-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; overflow: hidden; }
-.ar-page__profile-metric { min-width: 0; display: flex; align-items: center; gap: 8px; padding: 10px; border-right: 1px solid rgba(var(--v-border-color), calc(var(--v-border-opacity) * .62)); }
-.ar-page__profile-metric:last-child { border-right: 0; }
-.ar-page__profile-metric strong { display: block; font-size: 17px; line-height: 1.2; }
-.ar-page__profile-metric strong span { margin-left: 2px; color: rgba(var(--v-theme-on-surface), .48); font-size: 10px; font-weight: 500; }
-.ar-page__profile-metric small { display: block; margin-top: 2px; color: rgba(var(--v-theme-on-surface), .55); font-size: 10px; white-space: nowrap; }
-.ar-page__learning-health { grid-column: 1 / -1; padding: 10px 12px; border: 1px solid rgba(var(--v-border-color), calc(var(--v-border-opacity) * .7)); border-radius: 9px; background: rgba(var(--v-theme-primary), .025); }
-.ar-page__health-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
-.ar-page__health-grid > div { min-width: 0; display: grid; gap: 2px; }
-.ar-page__health-grid strong { font-size: 16px; }
-.ar-page__health-grid small, .ar-page__health-footer { color: rgba(var(--v-theme-on-surface), .58); font-size: 11px; }
-.ar-page__health-footer { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin-top: 8px; }
-.ar-page__profile-groups { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
-.ar-page__profile-group { min-height: 108px; padding: 11px 12px; }
-.ar-page__profile-group--archived { grid-column: 1 / -1; min-height: 74px; }
-.ar-page__chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
-.ar-page__archived-tag { display: inline-flex; align-items: center; gap: 2px; }
-.ar-page__tag-editor { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; margin-top: 10px; }
-.ar-page__tag-count { margin-left: 3px; opacity: .66; font-size: 10px; }
-.ar-page__archive-rank { min-width: 38px; height: 32px; display: grid; place-items: center; border-radius: 8px; color: rgb(var(--v-theme-primary)); background: rgba(var(--v-theme-primary), .1); font-size: 12px; font-weight: 700; }
-.ar-page .ar-page__archive-summary { padding-top: 0; color: rgba(var(--v-theme-on-surface), .62); font-size: 12px; }
-.ar-page__history-list { display: flex; flex-direction: column; gap: 10px; }
-.ar-page__history-item { padding: 12px 14px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 10px; background: transparent; }
-.ar-page__history-head, .ar-page__history-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.ar-page__history-time { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
-.ar-page__history-time strong { font-size: 13px; }
-.ar-page__history-time span, .ar-page__history-footer { color: rgba(var(--v-theme-on-surface), .55); font-size: 11px; }
-.ar-page__history-message { margin-top: 5px; color: rgba(var(--v-theme-on-surface), .78); font-size: 12px; line-height: 1.55; }
-.ar-page__history-message-label { color: rgb(var(--v-theme-primary)); font-weight: 600; }
-.ar-page__history-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 10px; overflow: hidden; border: 1px solid rgba(var(--v-border-color), calc(var(--v-border-opacity) * .68)); border-radius: 8px; }
-.ar-page__history-metrics > div { min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: 4px; padding: 8px; border-right: 1px solid rgba(var(--v-border-color), calc(var(--v-border-opacity) * .58)); }
-.ar-page__history-metrics > div:last-child { border-right: 0; }
-.ar-page__history-metrics strong { font-size: 15px; }
-.ar-page__history-metrics .ar-page__history-model { max-width: 100%; overflow-wrap: anywhere; text-align: center; font-size: 12px; }
-.ar-page__history-metrics span { color: rgba(var(--v-theme-on-surface), .6); font-size: 11px; }
-.ar-page__history-pipeline { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 10px; overflow-x: auto; }
-.ar-page__history-stage { min-width: 0; display: flex; align-items: center; gap: 6px; padding: 7px 8px; border-radius: 8px; background: rgba(var(--v-theme-success), .055); }
-.ar-page__history-stage--failed { background: rgba(var(--v-theme-error), .07); }
-.ar-page__history-stage strong, .ar-page__history-stage small { display: block; white-space: nowrap; }
-.ar-page__history-stage strong { font-size: 11px; }
-.ar-page__history-stage small { margin-top: 2px; color: rgba(var(--v-theme-on-surface), .58); font-size: 10px; }
-.ar-page__history-error { display: flex; align-items: flex-start; gap: 6px; margin-top: 9px; padding: 7px 9px; border-radius: 8px; color: rgb(var(--v-theme-error)); background: rgba(var(--v-theme-error), .065); font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
-.ar-page__history-error--ok { color: rgba(var(--v-theme-on-surface), .62); background: rgba(var(--v-theme-on-surface), .035); }
-.ar-page__history-footer { margin-top: 6px; }
-.ar-page__history-footer > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ar-page__history-details { display: grid; gap: 6px; margin-top: 7px; padding-top: 8px; border-top: 1px solid rgba(var(--v-border-color), calc(var(--v-border-opacity) * .62)); font-size: 11px; }
-.ar-page__history-details > div { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 8px; }
-.ar-page__history-details > div > span:first-child { color: rgba(var(--v-theme-on-surface), .55); }
-.ar-page__history-details code { overflow-wrap: anywhere; white-space: normal; }
-.ar-page__history-call-row { align-items: start; }
-.ar-page__history-agent-calls { display: grid; gap: 6px; }
-.ar-page__history-agent-call { min-width: 0; padding: 7px 8px; border: 1px solid rgba(var(--v-border-color), calc(var(--v-border-opacity) * .58)); border-radius: 8px; background: rgba(var(--v-theme-success), .035); line-height: 1.45; overflow-wrap: anywhere; }
-.ar-page__history-agent-call--failed { background: rgba(var(--v-theme-error), .045); }
-.ar-page__history-agent-head { display: flex; justify-content: space-between; gap: 8px; }
-.ar-page__history-agent-head span, .ar-page__history-agent-call small { color: rgba(var(--v-theme-on-surface), .58); }
-.ar-page__history-agent-call small { display: block; margin-top: 2px; }
-.ar-page__history-agent-error { color: rgb(var(--v-theme-error)) !important; }
-.ar-page__board-history-list { display: flex; flex-direction: column; gap: 16px; padding-left: 18px; border-left: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); }
-.ar-page__board-history-item { position: relative; padding: 12px 14px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 10px; background: transparent; }
-.ar-page__board-history-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.ar-page__board-history-summary { display: flex; align-items: center; gap: 10px; margin-top: 7px; color: rgba(var(--v-theme-on-surface), .6); font-size: 11px; }
-.ar-page__board-history-summary > span:nth-child(2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ar-page .ar-page__history-toggle.ar-page__history-toggle { margin-left: auto; }
-.ar-page__board-history-metrics { display: flex; flex-wrap: wrap; gap: 5px 12px; margin-top: 7px; color: rgba(var(--v-theme-on-surface), .58); font-size: 11px; line-height: 1.45; }
-.ar-page__board-history-metrics span { overflow-wrap: anywhere; }
-.ar-page__board-history-detail { display: grid; gap: 7px; margin-top: 8px; padding-top: 9px; border-top: 1px solid rgba(var(--v-border-color), calc(var(--v-border-opacity) * .62)); }
-.ar-page__board-history-rank { display: grid; grid-template-columns: 30px 44px minmax(0, 1fr); gap: 9px; align-items: center; min-width: 0; padding: 7px 8px; border: 1px solid rgba(var(--v-border-color), calc(var(--v-border-opacity) * .68)); border-radius: 8px; background: transparent; }
-.ar-page__poster--history { width: 44px; height: 66px; }
-.ar-page__board-history-copy { min-width: 0; }
-.ar-page__board-history-copy .ar-page__title-row { flex-wrap: wrap; }
-.ar-page__board-history-copy .ar-page__media-title { font-size: 13px; }
-.ar-page__board-history-copy .ar-page__rank-copy { margin-top: 4px; }
+:deep(.ar-page__history-time) { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
+:deep(.ar-page__history-time strong) { font-size: 13px; }
+:deep(.ar-page__history-time span) { color: rgba(var(--v-theme-on-surface), .55); font-size: 11px; }
 
 @media (min-width: 761px) {
   .ar-page.ar-page--app { height: auto; min-height: 0; overflow: visible; }
@@ -1652,8 +802,8 @@ defineExpose({ handleBack })
   .ar-page--app .ar-page__pane { min-height: 0; }
 }
 .ar-page--app .ar-page__toolbar.ar-page__toolbar,
-.ar-page--app .ar-page__section-head { background: transparent; border: 0; border-radius: 0; }
-.ar-page--app .ar-page__section-head { padding: 0 2px; }
+.ar-page--app :deep(.ar-page__section-head) { background: transparent; border: 0; border-radius: 0; }
+.ar-page--app :deep(.ar-page__section-head) { padding: 0 2px; }
 .ar-page__hero-feature { display: grid; grid-template-columns: 132px minmax(0, 1fr); align-items: end; column-gap: 20px; row-gap: 4px; width: 100%; min-width: 0; }
 .ar-page__feature-poster { position: relative; grid-column: 1; grid-row: 1 / 3; width: 100%; aspect-ratio: 2 / 3; display: grid; place-items: center; overflow: hidden; border-radius: 11px; border: 1px solid rgba(255, 255, 255, .24); background: #191326; box-shadow: 0 18px 32px rgba(0, 0, 0, .5), 0 2px 8px rgba(0, 0, 0, .35); }
 .ar-page__hero-head { grid-column: 2; grid-row: 1; }
@@ -1701,8 +851,6 @@ defineExpose({ handleBack })
   .ar-filmstrip { grid-template-columns: repeat(5, minmax(132px, 1fr)); gap: 8px; }
   .ar-filmstrip__info { padding: 7px 8px; }
   .ar-page__icon { display: none; }
-  .ar-page .ar-page__profile-body { grid-template-columns: minmax(0, 1fr); }
-  .ar-page__profile-groups { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 760px) {
   .ar-page { height: min(900px, calc(100dvh - 12px)); }
@@ -1720,26 +868,11 @@ defineExpose({ handleBack })
   .ar-cinema { padding: 0; gap: 18px; }
   .ar-page__inspector--cinema .ar-page__hero { padding: 20px 16px; }
   .ar-page__curator-body { flex-wrap: wrap; }
-  .ar-page__rank-copy { grid-template-columns: 34px minmax(0, 1fr); }
   .ar-page__analysis-score { order: 1; }
   .ar-page__rank-actions :deep(.ar-actions) { order: 2; flex: 1 0 100%; justify-content: flex-start; }
-  .ar-page .ar-page__profile-body { padding: 12px; }
-  .ar-page__profile-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .ar-page__profile-metric { justify-content: center; padding: 9px 6px; }
-  .ar-page__profile-group--archived { grid-column: auto; }
-  .ar-page__history-item { padding: 10px; }
-  .ar-page__history-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ar-page__history-metrics > div:nth-child(2) { border-right: 0; }
-  .ar-page__history-metrics > div:nth-child(-n + 2) { border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); }
-  .ar-page__history-pipeline { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ar-page__history-stage strong, .ar-page__history-stage small { white-space: normal; overflow-wrap: anywhere; }
-  .ar-page__history-footer, .ar-page__board-history-head, .ar-page__board-history-summary { align-items: flex-start; }
-  .ar-page__board-history-item { padding: 10px; }
-  .ar-page__health-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .ar-page__spectrum-row { gap: 7px; grid-template-columns: minmax(75px, 1fr) minmax(0, 1.2fr) 35px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .ar-page__rank-item, .ar-filmstrip__card { transition: none; transform: none; }
+  .ar-page__rank-item, .ar-filmstrip__card, .ar-filmstrip__card:hover { transition: none; transform: none; }
   .ar-page .ar-filmstrip__image.ar-filmstrip__image, .ar-page .ar-filmstrip__card:hover .ar-filmstrip__image.ar-filmstrip__image { transition: none; transform: none; }
 }
 </style>

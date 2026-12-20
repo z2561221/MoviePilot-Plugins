@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-
 _NODE_CHECK = r"""
 import fs from 'node:fs';
 import path from 'node:path';

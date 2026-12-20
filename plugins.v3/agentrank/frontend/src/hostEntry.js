@@ -17,17 +17,21 @@ export function createHostEntry(Component, { closeContainer = false } = {}) {
       watch(() => [host.sdk, host.api, host.pluginId, host.active], () => {
         const owner = host.capture()
         identity.value += 1
-        // Reject a late result before business state or chained requests can use it.
+        const checkOwner = () => {
+          if (!owner.current()) throw Object.assign(new Error('页面已退出'), { code: 'HOST_DISPOSED' })
+        }
         client.value = owner.api && new Proxy(owner.api, {
           get(target, key) {
-            if (key === Symbol.for('agentrank:api-cache-source')) return target
+            if (key === Symbol.for('agentrank:api-cache-source')) return target[key] || target
             const method = Reflect.get(target, key)
             if (typeof method !== 'function') return method
             return async (...args) => {
-              if (!owner.current()) throw Object.assign(new Error('页面已退出'), {code:'HOST_DISPOSED'})
-              const result = await method.apply(target, args)
-              if (!owner.current()) throw Object.assign(new Error('页面已退出'), {code:'HOST_DISPOSED'})
-              return result
+              checkOwner()
+              try {
+                return await method.apply(target, args)
+              } finally {
+                checkOwner()
+              }
             }
           },
         })
