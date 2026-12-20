@@ -98,7 +98,7 @@ def test_accepted_target_recovers_without_duplicate_submission(monkeypatch, fail
     assert data[IYUU_PENDING_KEY] == {}
     assert data["iyuu_mother"] == [{"downloader": "QB", "torrents": [TARGET_HASH]}]
     assert f"QB::{TARGET_HASH}" in data[SEED_RECHECK_QUEUE_KEY]
-    assert restored._iyuu_success_caches == [TARGET_HASH]
+    assert restored._iyuu_success_caches == [iyuu.success_cache_key("QB", TARGET_HASH)]
     assert restored._iyuu_success == 1
     iyuu._resume_iyuu_postprocess(restored, 1)
     assert restored._iyuu_success == 1

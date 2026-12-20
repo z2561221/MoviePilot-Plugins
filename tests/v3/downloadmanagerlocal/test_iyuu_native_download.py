@@ -135,6 +135,25 @@ def runtime_case(monkeypatch, kind, error=""):
     return plugin, service, config, downloads, additions
 
 
+@pytest.mark.parametrize(("cached_downloader", "expected_candidates"), [("TR", 0), ("QB", 1)])
+def test_success_cache_is_scoped_to_the_target_downloader(monkeypatch, cached_downloader, expected_candidates):
+    plugin, service, config, _, _ = runtime_case(monkeypatch, "piggo")
+    plugin._iyuu_auto_downloader = ""
+    plugin._iyuu_success_caches = [f"{cached_downloader}::{TARGET_HASH}"]
+    seed = {"sid": 1, "torrent_id": 29664, "info_hash": TARGET_HASH}
+    plugin.iyuu_helper.get_seed_info = lambda _: ({"mother": {"torrent": [seed]}}, "")
+    plugin.iyuu_helper.get_torrent_url = lambda _: (config["url"], "download.php?id={}&passkey={passkey}")
+    monkeypatch.setattr(iyuu, "load_iyuu_site_directory", lambda: lambda _: (config, ""))
+    candidates = []
+
+    iyuu.iyuu_seed_torrents(
+        plugin, [{"hash": "mother", "save_path": "/seed"}], service,
+        candidate_handler=lambda candidate, *_: candidates.append(candidate),
+    )
+
+    assert candidates == ([seed] if expected_candidates else [])
+
+
 @pytest.mark.parametrize("kind", ["piggo", "hxpt"])
 def test_native_seeding_downloads_once_without_cookie_or_https_suffix(monkeypatch, kind):
     plugin, service, config, downloads, additions = runtime_case(monkeypatch, kind)

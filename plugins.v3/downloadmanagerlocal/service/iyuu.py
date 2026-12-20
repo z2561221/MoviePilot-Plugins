@@ -484,7 +484,9 @@ def iyuu_seed_torrents(plugin, hash_strs: list, service: ServiceInfo, stop_gener
                 if execution:
                     execution.filtered("unselected", site_info['id'])
                 continue
-            if seed.get("info_hash") in plugin._iyuu_success_caches:
+            target_downloader = getattr(plugin, "_iyuu_auto_downloader", "") or service.name
+            cache_key = success_cache_key(target_downloader, seed["info_hash"])
+            if cache_key in plugin._iyuu_success_caches:
                 if execution:
                     execution.filtered("success_cache")
                 continue
@@ -894,7 +896,7 @@ def _finish_iyuu_pending(plugin, key, item, service, generation) -> bool:
         pending = _load_iyuu_pending(plugin)
         pending.pop(key, None)
         plugin.save_data(IYUU_PENDING_KEY, pending)
-        append_iyuu_cache(plugin._iyuu_success_caches, item["expected_hash"])
+        append_iyuu_cache(plugin._iyuu_success_caches, item["expected_hash"], item.get("downloader"))
         if item.get("provider") == "pieces":
             count_pieces_result(plugin, success=True)
         else:
@@ -1177,10 +1179,18 @@ def iyuu_save_history(plugin, current_hash: str, downloader: str, success_torren
         return False
 
 
-def append_iyuu_cache(cache_list: list, info_hash: str):
-    """追加 IYUU 辅种缓存"""
-    if info_hash not in cache_list:
-        cache_list.append(info_hash)
+def success_cache_key(downloader: str, info_hash: str) -> str:
+    """构造目标下载器和目标 hash 共同限定的成功缓存键。"""
+    target = str(downloader or "").strip()
+    identity = str(info_hash or "").strip().lower()
+    return f"{target}::{identity}" if target and identity else ""
+
+
+def append_iyuu_cache(cache_list: list, info_hash: str, downloader: str | None = None):
+    """追加目标级 IYUU 成功缓存；两参数调用保留旧扩展入口。"""
+    key = success_cache_key(downloader, info_hash) if downloader else str(info_hash or "")
+    if key and key not in cache_list:
+        cache_list.append(key)
 
 
 def trim_seed_cache(cache_list: list):
