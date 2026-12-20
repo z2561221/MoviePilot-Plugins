@@ -153,6 +153,24 @@ def _bounded_number(
     return value
 
 
+def _boolean(
+    raw: Any, default: bool, field_name: str, errors: List[str]
+) -> bool:
+    """严格读取布尔值，兼容 JSON 布尔值及常见字符串/整数编码。"""
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, int) and raw in (0, 1):
+        return bool(raw)
+    if isinstance(raw, str):
+        normalized = raw.strip().casefold()
+        if normalized in {"true", "1"}:
+            return True
+        if normalized in {"false", "0"}:
+            return False
+    errors.append(f"{field_name} must be a boolean")
+    return default
+
+
 def _bounded_integer(
     raw: Any,
     default: int,
@@ -287,7 +305,7 @@ def _coerce_config(value: Mapping[str, Any] = None) -> Tuple[AgentRankConfig, Li
     default_profile_id = str(raw.get("default_profile_id") or "").strip()
     if default_profile_id and default_profile_id not in profile_ids:
         errors.append("default_profile_id must belong to emby_identities")
-    enabled = bool(raw.get("enabled", False))
+    enabled = _boolean(raw.get("enabled", False), False, "enabled", errors)
     if enabled and not identities:
         errors.append("emby_identities must select at least one identity when enabled")
     if enabled and identities and not default_profile_id:
@@ -350,10 +368,14 @@ def _coerce_config(value: Mapping[str, Any] = None) -> Tuple[AgentRankConfig, Li
 
     config = AgentRankConfig(
         enabled=enabled,
-        discovery_page_enabled=bool(raw.get("discovery_page_enabled", True)),
+        discovery_page_enabled=_boolean(
+            raw.get("discovery_page_enabled", True), True, "discovery_page_enabled", errors
+        ),
         strategy_version=AGENT_STRATEGY_VERSION,
-        onlyonce=bool(raw.get("onlyonce", False)),
-        schedule_enabled=bool(raw.get("schedule_enabled", True)),
+        onlyonce=_boolean(raw.get("onlyonce", False), False, "onlyonce", errors),
+        schedule_enabled=_boolean(
+            raw.get("schedule_enabled", True), True, "schedule_enabled", errors
+        ),
         cron=str(raw.get("cron") or "5 18 * * *").strip(),
         emby_identities=identities,
         default_profile_id=default_profile_id,
@@ -381,7 +403,7 @@ def _coerce_config(value: Mapping[str, Any] = None) -> Tuple[AgentRankConfig, Li
         agent_display_name=agent_display_name,
         persona_preset=persona_preset,
         interaction_mode=interaction_mode,
-        notify=bool(raw.get("notify", True)),
+        notify=_boolean(raw.get("notify", True), True, "notify", errors),
         notification_type=notification_type,
         auto_subscribe_top_n=auto_top_n,
         auto_subscribe_limit=auto_limit,
@@ -436,9 +458,15 @@ def _coerce_config(value: Mapping[str, Any] = None) -> Tuple[AgentRankConfig, Li
             "analysis_record_limit",
             errors,
         ),
-        profile_cache_enabled=bool(raw.get("profile_cache_enabled", True)),
-        rebuild_profile_each_run=bool(raw.get("rebuild_profile_each_run", False)),
-        playback_enabled=bool(raw.get("playback_enabled", True)),
+        profile_cache_enabled=_boolean(
+            raw.get("profile_cache_enabled", True), True, "profile_cache_enabled", errors
+        ),
+        rebuild_profile_each_run=_boolean(
+            raw.get("rebuild_profile_each_run", False), False, "rebuild_profile_each_run", errors
+        ),
+        playback_enabled=_boolean(
+            raw.get("playback_enabled", True), True, "playback_enabled", errors
+        ),
         playback_recent_days=_bounded_integer(
             raw.get("playback_recent_days", 90), 90, 1, 3650, "playback_recent_days", errors
         ),

@@ -2,6 +2,7 @@
 
 import inspect
 import json
+import logging
 import re
 from typing import Any, Callable, Dict, List, Mapping, Type
 
@@ -39,6 +40,8 @@ from ..agent_tools.registry import (
     tool_classes_for_role,
     tool_names_for_role,
 )
+
+logger = logging.getLogger(__name__)
 
 
 AGENTRANK_SYSTEM_PROMPTS = {
@@ -717,7 +720,10 @@ class AgentRankAgentAdapter:
                 except Exception:
                     pass
             for target_session_id in dict.fromkeys(cleanup_session_ids):
-                await self._clear_memory(target_session_id)
+                try:
+                    await self._clear_memory(target_session_id)
+                except Exception:
+                    logger.exception("AgentRank Agent 会话记忆清理失败")
 
     async def run_profile(
         self, prompt: str, trusted_context: AgentRankTrustedContext

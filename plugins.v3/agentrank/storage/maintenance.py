@@ -381,7 +381,7 @@ class RepositoryMaintenance:
 
     def reset_learning_data(self, profile_id: str) -> List[str]:
         """清空学习事实和确认记忆，保留画像、榜单、归档与人工偏好。"""
-        with self._feedback_lock(profile_id):
+        with self._feedback_lock(profile_id), self._telegram_pending_lock:
             keys = self.learning_storage_keys(profile_id)
             index_key = self._feedback_index_key(profile_id)
             memory_key = self._profile_key("preference_memory", profile_id)
@@ -407,7 +407,12 @@ class RepositoryMaintenance:
 
     def reset_all_profile_data(self, profile_id: str) -> List[str]:
         """删除 AgentRank 自有 profile 数据，并保留插件配置和宿主数据。"""
-        with self._board_archive_lock, self._feedback_lock(profile_id), self._telegram_retry_lock:
+        with (
+            self._board_archive_lock,
+            self._feedback_lock(profile_id),
+            self._telegram_retry_lock,
+            self._telegram_pending_lock,
+        ):
             keys = self.full_profile_storage_keys(profile_id)
             updates: Dict[str, Any] = {}
             retry_sessions = self._plugin.get_data(key=self.telegram_retry_sessions_key)

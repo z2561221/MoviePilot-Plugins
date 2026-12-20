@@ -554,3 +554,22 @@ def test_stop_is_idempotent_cancels_active_task_and_blocks_refresh():
             await runtime.refresh(HOME_PROFILE)
 
     asyncio.run(scenario())
+
+
+def test_post_action_failure_finishes_run_progress():
+    runtime = AgentRankRuntime(
+        FakePlugin(), _config(), FakeOrchestrator(), lambda cron: cron
+    )
+
+    def fail_post_action(*args, **kwargs):
+        raise RuntimeError("notification hook failed")
+
+    runtime._apply_post_action = fail_post_action
+
+    with pytest.raises(RuntimeError, match="notification hook failed"):
+        asyncio.run(runtime._execute_refresh(HOME_PROFILE, source="manual"))
+
+    progress = runtime.run_progress(HOME_PROFILE)
+    assert progress["active"] is False
+    assert progress["status"] == "post_action_failed"
+    assert progress["message"] == "榜单已生成，后续处理失败"

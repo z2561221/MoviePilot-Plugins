@@ -5,6 +5,7 @@ from typing import Any, Dict, List
 
 from ..model.config import configured_identities
 from .prompt import effective_persona_prompt
+from .recommendation_support import _safe_agent_failure_reason
 
 
 logger = logging.getLogger(__name__)
@@ -47,7 +48,7 @@ class RuntimeActions:
         result.subscription_result = batch
         repository = getattr(self.plugin, "_repository", None)
         failures = [
-            f"{item_index}: {item.message}"
+            f"{item_index}: {_safe_agent_failure_reason(item.message)}"
             for item_index, item in (
                 (
                     getattr(board.recommendations[index], "candidate_id", str(index + 1))

@@ -2,7 +2,6 @@
 
 import logging
 import asyncio
-import json
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -316,7 +315,10 @@ async def run_candidate_stage(self, context, config, inputs, retrieval):
     )
     metrics["library_excluded_count"] = len(library_excluded)
     metrics["candidate_rejected_count"] = candidate_result.rejected_count
-    metrics["source_errors"] = dict(candidate_result.source_errors)
+    metrics["source_errors"] = {
+        str(source): _safe_agent_failure_reason(error)
+        for source, error in dict(candidate_result.source_errors or {}).items()
+    }
     metrics["fetched_source_counts"] = dict(
         getattr(candidate_result, "fetched_source_counts", {}) or {}
     )

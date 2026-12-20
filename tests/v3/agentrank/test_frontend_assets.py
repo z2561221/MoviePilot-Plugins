@@ -65,6 +65,14 @@ def test_missing_directory_or_asset_does_not_publish_partial_build(tmp_path):
     manifest = build(tmp_path)
     (tmp_path / manifest["path"] / "nested/image.png").unlink()
     assert federation_assets_path(tmp_path) == LEGACY_ASSETS_PATH
+
+
+def test_asset_content_must_match_its_declared_hash(tmp_path):
+    manifest = build(tmp_path)
+    asset = tmp_path / manifest["path"] / "nested/image.png"
+    asset.write_bytes(b"replaced after manifest creation")
+
+    assert federation_assets_path(tmp_path) == LEGACY_ASSETS_PATH
     manifest["path"] = f"dist/assets/r{'a' * 64}"
     manifest["revision"] = "a" * 64
     save(tmp_path, manifest)

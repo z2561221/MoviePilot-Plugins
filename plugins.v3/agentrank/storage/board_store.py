@@ -164,16 +164,17 @@ def record_board_exposure(
 ) -> BoardConsumption:
     """记录一次真实页面曝光；同一榜单 revision 重复上报保持幂等。"""
     target = str(profile_id or "").strip()
-    current = self.load_board_consumption(target, run_id, board_revision)
-    if current is None:
-        current = BoardConsumption(
-            profile_id=target,
-            run_id=str(run_id or "").strip(),
-            board_revision=board_revision,
+    with self._feedback_lock(target):
+        current = self.load_board_consumption(target, run_id, board_revision)
+        if current is None:
+            current = BoardConsumption(
+                profile_id=target,
+                run_id=str(run_id or "").strip(),
+                board_revision=board_revision,
+            )
+        return self.save_board_consumption(
+            current.with_exposure(candidate_ids, observed_at)
         )
-    return self.save_board_consumption(
-        current.with_exposure(candidate_ids, observed_at)
-    )
 
 def record_board_detail_opened(
     self,
@@ -185,16 +186,17 @@ def record_board_detail_opened(
 ) -> BoardConsumption:
     """幂等记录当前榜单某个候选的详情打开。"""
     target = str(profile_id or "").strip()
-    current = self.load_board_consumption(target, run_id, board_revision)
-    if current is None:
-        current = BoardConsumption(
-            profile_id=target,
-            run_id=str(run_id or "").strip(),
-            board_revision=board_revision,
+    with self._feedback_lock(target):
+        current = self.load_board_consumption(target, run_id, board_revision)
+        if current is None:
+            current = BoardConsumption(
+                profile_id=target,
+                run_id=str(run_id or "").strip(),
+                board_revision=board_revision,
+            )
+        return self.save_board_consumption(
+            current.with_detail_opened(candidate_id, observed_at)
         )
-    return self.save_board_consumption(
-        current.with_detail_opened(candidate_id, observed_at)
-    )
 
 def record_board_interaction(
     self,
@@ -206,16 +208,17 @@ def record_board_interaction(
 ) -> BoardConsumption:
     """记录榜单上的结果交互状态，不改变反馈事件语义。"""
     target = str(profile_id or "").strip()
-    current = self.load_board_consumption(target, run_id, board_revision)
-    if current is None:
-        current = BoardConsumption(
-            profile_id=target,
-            run_id=str(run_id or "").strip(),
-            board_revision=board_revision,
+    with self._feedback_lock(target):
+        current = self.load_board_consumption(target, run_id, board_revision)
+        if current is None:
+            current = BoardConsumption(
+                profile_id=target,
+                run_id=str(run_id or "").strip(),
+                board_revision=board_revision,
+            )
+        return self.save_board_consumption(
+            current.with_interaction(kind, observed_at)
         )
-    return self.save_board_consumption(
-        current.with_interaction(kind, observed_at)
-    )
 
 def save_board(self, board: RecommendationBoard) -> None:
     """保存当前用户榜单。"""
@@ -535,12 +538,13 @@ def clear_profile_and_board(self, profile_id: str) -> None:
     """原子删除当前用户画像和榜单，失败时恢复原始数据。"""
     profile_key = self._profile_key("profile_snapshot", profile_id)
     board_key = self._profile_key("recommendation_board", profile_id)
-    old_profile = self._plugin.get_data(key=profile_key)
-    old_board = self._plugin.get_data(key=board_key)
-    try:
-        self._plugin.del_data(key=profile_key)
-        self._plugin.del_data(key=board_key)
-    except Exception:
-        self._restore_raw(profile_key, old_profile)
-        self._restore_raw(board_key, old_board)
-        raise
+    with self._board_archive_lock, self._feedback_lock(profile_id):
+        old_profile = self._plugin.get_data(key=profile_key)
+        old_board = self._plugin.get_data(key=board_key)
+        try:
+            self._plugin.del_data(key=profile_key)
+            self._plugin.del_data(key=board_key)
+        except Exception:
+            self._restore_raw(profile_key, old_profile)
+            self._restore_raw(board_key, old_board)
+            raise

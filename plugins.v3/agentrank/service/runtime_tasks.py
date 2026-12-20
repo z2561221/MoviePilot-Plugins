@@ -39,11 +39,11 @@ class RuntimeTasks:
     async def _execute_refresh(self, profile_id: str, *, source: str) -> Any:
         """执行一次推荐并确保所有出口都收束实时进度。"""
         self._run_progress.begin(profile_id)
-        repository = getattr(self.plugin, "_repository", None)
-        first_profile_run = bool(
-            repository is not None and repository.load_profile(profile_id) is None
-        )
         try:
+            repository = getattr(self.plugin, "_repository", None)
+            first_profile_run = bool(
+                repository is not None and repository.load_profile(profile_id) is None
+            )
             result = await self.orchestrator.run(
                 profile_id,
                 self.config,
@@ -67,9 +67,22 @@ class RuntimeTasks:
 
         if str(getattr(result, "status", "") or "") == "running":
             return result
-        if first_profile_run:
-            self._create_playback_calibration(profile_id)
-        self._apply_post_action(profile_id, result, source=source)
+        try:
+            if first_profile_run:
+                self._create_playback_calibration(profile_id)
+            self._apply_post_action(profile_id, result, source=source)
+        except Exception:
+            self._run_progress.finish(
+                profile_id,
+                status="post_action_failed",
+                run_id=str(getattr(result, "run_id", "") or ""),
+                message="榜单已生成，后续处理失败",
+                final_count=int(getattr(result, "final_count", 0) or 0),
+            )
+            logger.exception(
+                "AgentRank %s后处理异常 profile_id=%s", source, profile_id
+            )
+            raise
         self._run_progress.finish(
             profile_id,
             status=str(getattr(result, "status", "failed") or "failed"),

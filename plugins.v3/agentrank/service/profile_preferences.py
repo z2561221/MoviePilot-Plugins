@@ -67,35 +67,36 @@ class ProfilePreferenceService:
         )
         if action not in {"add", "remove", "restore"}:
             raise ValueError("标签操作必须是 add、remove 或 restore")
-        preferences = self._repository.load_profile_preferences(profile_id)
-        before = preferences.to_dict()
-        custom = getattr(preferences, custom_field)
-        archived = getattr(preferences, archived_field)
-        opposite = getattr(preferences, opposite_custom)
-        opposite_archive = getattr(preferences, opposite_archived)
-        if action in {"add", "restore"}:
-            if tag not in custom and len(custom) >= self.max_tags_per_kind:
-                raise ValueError("每类人工标签最多二十个")
-            if tag not in custom:
-                custom.append(tag)
-            if tag in archived:
-                archived.remove(tag)
-            if tag in opposite:
-                opposite.remove(tag)
-            if tag in opposite_archive:
-                opposite_archive.remove(tag)
-        else:
-            if tag in custom:
-                custom.remove(tag)
-            if tag not in archived:
-                archived.append(tag)
-        changed = before != preferences.to_dict()
-        if changed:
-            self._repository.save_profile_preferences(preferences)
-        return ProfilePreferenceActionResult(
-            changed=changed,
-            action=action,
-            kind=kind,
-            tag=tag,
-            preferences=preferences,
-        )
+        with self._repository.profile_data_guard(profile_id):
+            preferences = self._repository.load_profile_preferences(profile_id)
+            before = preferences.to_dict()
+            custom = getattr(preferences, custom_field)
+            archived = getattr(preferences, archived_field)
+            opposite = getattr(preferences, opposite_custom)
+            opposite_archive = getattr(preferences, opposite_archived)
+            if action in {"add", "restore"}:
+                if tag not in custom and len(custom) >= self.max_tags_per_kind:
+                    raise ValueError("每类人工标签最多二十个")
+                if tag not in custom:
+                    custom.append(tag)
+                if tag in archived:
+                    archived.remove(tag)
+                if tag in opposite:
+                    opposite.remove(tag)
+                if tag in opposite_archive:
+                    opposite_archive.remove(tag)
+            else:
+                if tag in custom:
+                    custom.remove(tag)
+                if tag not in archived:
+                    archived.append(tag)
+            changed = before != preferences.to_dict()
+            if changed:
+                self._repository.save_profile_preferences(preferences)
+            return ProfilePreferenceActionResult(
+                changed=changed,
+                action=action,
+                kind=kind,
+                tag=tag,
+                preferences=preferences,
+            )

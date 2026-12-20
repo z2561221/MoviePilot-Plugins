@@ -2,6 +2,7 @@
 
 import importlib
 import sys
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -527,6 +528,91 @@ def test_pending_independent_keys_follow_profile_reset_boundaries():
     assert repository.load_telegram_pending_session("token-bob") is None
 
 
+@pytest.mark.parametrize(
+    "reset_method",
+    [
+        "reset_learning_data",
+        "reset_all_profile_data",
+    ],
+)
+def test_profile_reset_serializes_pending_session_creation(monkeypatch, reset_method):
+    """Reset holds the pending-session lock through its atomic delete window."""
+    response = SimpleNamespace(
+        success=True,
+        message_id=908,
+        chat_id="1001",
+        source="Telegram",
+    )
+    plugin, repository, _, service, _ = _service(direct_result=response)
+    notice = _question_notice()
+    assert service.start_pending(username="alice", notice=notice) is True
+    old_session = repository.load_telegram_pending_session("token123")
+    racing_session = TelegramPendingSession.from_dict(
+        {**old_session.to_dict(), "token": "token-racing"}
+    )
+    atomic_entered = threading.Event()
+    release_atomic = threading.Event()
+    atomic_finished = threading.Event()
+    writer_started = threading.Event()
+    writer_finished = threading.Event()
+    save_after_atomic = []
+    original_atomic = repository._data_store.atomic_update
+    original_save_data = plugin.save_data
+
+    def pause_reset_atomic(*args, **kwargs):
+        if threading.current_thread().name == "pending-resetter":
+            atomic_entered.set()
+            if not release_atomic.wait(timeout=5):
+                raise TimeoutError("reset atomic update was not released")
+            result = original_atomic(*args, **kwargs)
+            atomic_finished.set()
+            return result
+        return original_atomic(*args, **kwargs)
+
+    def record_pending_save(key=None, value=None):
+        if key == repository._telegram_pending_session_key("token-racing"):
+            save_after_atomic.append(atomic_finished.is_set())
+        return original_save_data(key=key, value=value)
+
+    monkeypatch.setattr(repository._data_store, "atomic_update", pause_reset_atomic)
+    monkeypatch.setattr(plugin, "save_data", record_pending_save)
+    reset_errors = []
+
+    def reset_profile():
+        try:
+            getattr(repository, reset_method)("alice")
+        except BaseException as error:
+            reset_errors.append(error)
+
+    def save_racing_session():
+        writer_started.set()
+        try:
+            repository.save_telegram_pending_session(racing_session)
+        finally:
+            writer_finished.set()
+
+    resetter = threading.Thread(target=reset_profile, name="pending-resetter")
+    resetter.start()
+    if not atomic_entered.wait(timeout=5):
+        resetter.join(timeout=1)
+        pytest.fail(f"reset did not enter atomic persistence: {reset_errors!r}")
+    writer = threading.Thread(target=save_racing_session)
+    writer.start()
+    assert writer_started.wait(timeout=5)
+    completed_while_reset_locked = writer_finished.wait(timeout=0.05)
+    release_atomic.set()
+    resetter.join(timeout=5)
+    writer.join(timeout=5)
+
+    assert not resetter.is_alive()
+    assert not writer.is_alive()
+    assert completed_while_reset_locked is False
+    assert reset_errors == []
+    assert save_after_atomic == [True]
+    assert repository.load_telegram_pending_session("token123") is None
+    assert repository.load_telegram_pending_session("token-racing") is not None
+
+
 def test_pending_direct_message_pins_plugin_source_when_agent_config_is_first():
     """定向消息不能因智能体配置排在前面而绕过插件来源。"""
     previous = list(NOTIFICATION_CONFIGS)
@@ -953,6 +1039,40 @@ def test_resolved_pending_session_is_not_resent_after_service_recreation():
     )
     assert recreated.start_pending(username="alice", notice=notice) is True
     assert len(plugin.chain.direct_calls) == sent_count
+
+
+def test_reopened_pending_item_sends_a_new_actionable_card():
+    response = SimpleNamespace(
+        success=True,
+        message_id=907,
+        chat_id="1001",
+        source="Telegram",
+    )
+    plugin, repository, subscription, service, _ = _service(
+        direct_result=response
+    )
+    notice = _question_notice()
+    assert service.start_pending(username="alice", notice=notice) is True
+    assert service.resolve_pending_item(notice.item) == 1
+    sent_count = len(plugin.chain.direct_calls)
+
+    reopened_notice = PendingNotice(
+        item=notice.item,
+        actor_id=notice.actor_id,
+        reopened=True,
+    )
+    reopened = TelegramSelectionService(
+        plugin=plugin,
+        repository=repository,
+        subscription_service=subscription,
+        config={},
+        target_adapter=FakeTargetAdapter(),
+        token_factory=lambda: "token-reopened",
+    )
+
+    assert reopened.start_pending(username="alice", notice=reopened_notice) is True
+    assert len(plugin.chain.direct_calls) == sent_count + 1
+    assert repository.load_telegram_pending_session("token-reopened").status == "open"
 
 
 def test_target_adapter_resolves_direct_moviepilot_user_mapping():

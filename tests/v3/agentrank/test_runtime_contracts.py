@@ -404,9 +404,11 @@ def test_runtime_injects_controlled_tmdb_keyword_resolution():
 def test_discovery_provider_contract_has_global_raw_cap_and_recipe_boundary():
     """发现 Provider 必须保留 45 原始上限与 recipe 观测边界。"""
     source = _source("adapter/discovery.py")
-    assert "DEFAULT_RAW_FETCH_LIMIT = 45" in source
-    assert "class ProviderRequest" in source
-    assert "class MoviePilotProvider" in source
+    request = _source("adapter/discovery_request.py")
+    providers = _source("adapter/discovery_providers.py")
+    assert "DEFAULT_RAW_FETCH_LIMIT = 45" in request
+    assert "class ProviderRequest" in request
+    assert "class MoviePilotProvider" in providers
     assert "request_recipes" in source
     assert "fetch_recommendations" in source
     assert "BeautifulSoup" not in source

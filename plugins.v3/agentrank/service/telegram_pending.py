@@ -201,7 +201,8 @@ def start_pending(
         status="",
     )
     if existing:
-        return True
+        if any(session.status == "open" for session in existing) or not notice.reopened:
+            return True
     now = self._now_factory()
     token = str(self._token_factory() or "").strip()
     if not token or ":" in token:

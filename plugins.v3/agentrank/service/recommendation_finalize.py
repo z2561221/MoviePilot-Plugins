@@ -231,7 +231,7 @@ def commit_ranked_board(
     subscribed_ids = ranked.subscribed_ids
     self._candidate_service.enrich_recommendation_sources(accepted)
     try:
-        with self._repository.board_archive_guard(target):
+        with self._repository.feedback_action_guard(target):
             latest_memory = self._repository.load_preference_memory(target)
             if latest_memory.memory_revision != policy_snapshot.memory_revision:
                 errors.append(

@@ -40,6 +40,8 @@ def federation_assets_path(plugin_root: Path) -> str:
             if (asset.is_symlink() or not asset.is_file() or not asset.is_relative_to(folder)
                     or asset.resolve() != asset):
                 return LEGACY_ASSETS_PATH
+            if hashlib.sha256(asset.read_bytes()).hexdigest() != digest:
+                return LEGACY_ASSETS_PATH
         hashes = sorted(files.items(), key=lambda item: item[0].encode("utf-8"))
         encoded = json.dumps(hashes, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if hashlib.sha256(encoded).hexdigest() != revision:
