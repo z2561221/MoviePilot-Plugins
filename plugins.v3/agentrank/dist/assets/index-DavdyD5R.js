@@ -1,5 +1,5 @@
 import { importShared } from './__federation_fn_import-JrT3xvdd.js';
-import { C as Component } from './AppPage-84FgW-aZ.js';
+import { C as Component } from './AppPage-A28n45cG.js';
 
 true&&(function polyfill() {
   const relList = document.createElement("link").relList;

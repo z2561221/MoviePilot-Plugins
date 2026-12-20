@@ -1048,7 +1048,7 @@ defineExpose({ handleBack })
                     <VIcon v-else icon="mdi-movie-open-outline" size="32" />
                     <span class="ar-page__poster-rank">#{{ String(selectedItem.rank || selectedIndex + 1).padStart(2, '0') }}</span>
                   </div>
-                  <div class="ar-page__hero-content">
+                  <div class="ar-page__hero-head">
                     <h2>{{ selectedItem.title }}</h2>
                     <div class="ar-page__hero-meta">{{ selectedItem.year || '年份未知' }} · {{ mediaTypeLabel(selectedItem.media_type) }}<span v-for="tag in selectedItem.match_tags || []" :key="tag"> · {{ tag }}</span></div>
                     <div class="ar-page__hero-badges">
@@ -1058,6 +1058,8 @@ defineExpose({ handleBack })
                       <VChip class="ar-page__glass-chip" v-if="selectedItem.watch_status === 'partial'" size="x-small" variant="tonal">部分观看</VChip>
                       <VChip class="ar-page__glass-chip" v-if="selectedItem.watch_status === 'unwatched'" size="x-small" variant="tonal">未观看</VChip>
                     </div>
+                  </div>
+                  <div class="ar-page__hero-content">
                     <div class="ar-page__curator">
                       <div class="ar-page__curator-body">
                         <div class="ar-page__curator-head"><strong>{{ agentName }} · 本轮策展评语</strong><VBtn variant="text" size="small" class="ar-page__discuss" @click="discussSelected">聊聊这部</VBtn></div>
@@ -1500,18 +1502,18 @@ defineExpose({ handleBack })
 .ar-page__preview { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 5px; font-size: 11px; line-height: 1.5; opacity: .7; }
 .ar-page__pick-score { font-size: 16px; color: rgb(var(--v-theme-primary)); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ar-page__inspector { min-width: 0; overflow: hidden; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 16px; background: rgba(var(--v-theme-on-surface), .035); backdrop-filter: blur(12px); }
-.ar-page__hero { position: relative; isolation: isolate; min-height: 360px; display: flex; align-items: flex-end; padding: 24px; border-radius: 16px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16); color: #fff; background: radial-gradient(ellipse at 80% 15%, #482d6c, #171325 70%); }
-.ar-page .ar-page__hero-backdrop.ar-page__hero-backdrop, .ar-page .ar-cinema__backdrop.ar-cinema__backdrop { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -2; border-radius: inherit; }
+.ar-page__hero { position: relative; isolation: isolate; overflow: hidden; min-height: 360px; display: flex; align-items: flex-end; padding: 24px; border-radius: 16px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16); color: #fff; background: #141020; }
+.ar-page .ar-page__hero-backdrop.ar-page__hero-backdrop, .ar-page .ar-cinema__backdrop.ar-cinema__backdrop { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 100%; z-index: -2; border-radius: inherit; }
 .ar-page__image-fallback { width: 100%; height: 100%; background: radial-gradient(ellipse at 80% 15%, #482d6c, #171325 70%); }
-.ar-page__hero-scrim, .ar-cinema__scrim { position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: linear-gradient(180deg, rgba(12, 10, 22, .08) 0%, rgba(12, 10, 22, .25) 42%, rgba(12, 10, 22, .88) 78%, rgba(12, 10, 22, .96) 100%), linear-gradient(90deg, rgba(12, 10, 22, .3), transparent 68%); }
-.ar-page__hero-content { position: relative; flex: 1 1 auto; min-width: 0; }
+.ar-page__hero-scrim, .ar-cinema__scrim { position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: linear-gradient(180deg, rgba(16, 12, 26, .16) 0%, rgba(16, 12, 26, .42) 44%, rgba(20, 16, 32, .92) 76%, #141020 100%), linear-gradient(90deg, rgba(16, 12, 26, .34), transparent 68%); }
+.ar-page__hero-head, .ar-page__hero-content { position: relative; min-width: 0; }
 .ar-page__hero-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 9px; }
-.ar-page__hero h2 { font-size: clamp(24px, 3vw, 38px); font-weight: 800; line-height: 1.25; overflow-wrap: anywhere; }
-.ar-page__hero-meta { margin-top: 7px; color: rgba(255, 255, 255, .78); font-size: 12px; }
+.ar-page__hero h2 { font-size: clamp(24px, 3vw, 38px); font-weight: 800; line-height: 1.25; overflow-wrap: anywhere; text-shadow: 0 2px 12px rgba(0, 0, 0, .5); }
+.ar-page__hero-meta { margin-top: 7px; color: rgba(255, 255, 255, .82); font-size: 12px; text-shadow: 0 1px 8px rgba(0, 0, 0, .5); }
 .ar-page__title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .ar-page__rank-copy { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 5px; margin-top: 10px; font-size: 13px; line-height: 1.65; }
 .ar-page__rank-copy--muted { color: inherit; opacity: .82; }
-.ar-page__copy-label { font-size: 11px; font-weight: 600; }
+.ar-page__copy-label { flex: 0 0 auto; white-space: nowrap; font-size: 11px; font-weight: 600; color: rgba(255, 255, 255, .74); }
 .ar-page__copy-text,
 .ar-page__copy-text--reason,
 .ar-page__copy-text--intro { display: block; overflow: visible; -webkit-line-clamp: initial; min-width: 0; overflow-wrap: anywhere; white-space: pre-line; }
@@ -1654,18 +1656,35 @@ defineExpose({ handleBack })
 .ar-page--app .ar-page__toolbar.ar-page__toolbar,
 .ar-page--app .ar-page__section-head { background: transparent; border: 0; border-radius: 0; }
 .ar-page--app .ar-page__section-head { padding: 0 2px; }
-.ar-page__hero-feature { display: flex; align-items: flex-end; gap: 20px; width: 100%; min-width: 0; }
-.ar-page__feature-poster { position: relative; flex: 0 0 132px; aspect-ratio: 2 / 3; display: grid; place-items: center; overflow: hidden; border-radius: 11px; border: 1px solid rgba(255, 255, 255, .24); background: #191326; box-shadow: 0 18px 32px rgba(0, 0, 0, .5), 0 2px 8px rgba(0, 0, 0, .35); }
+.ar-page__hero-feature { display: grid; grid-template-columns: 132px minmax(0, 1fr); align-items: end; column-gap: 20px; row-gap: 4px; width: 100%; min-width: 0; }
+.ar-page__feature-poster { position: relative; grid-column: 1; grid-row: 1 / 3; width: 100%; aspect-ratio: 2 / 3; display: grid; place-items: center; overflow: hidden; border-radius: 11px; border: 1px solid rgba(255, 255, 255, .24); background: #191326; box-shadow: 0 18px 32px rgba(0, 0, 0, .5), 0 2px 8px rgba(0, 0, 0, .35); }
+.ar-page__hero-head { grid-column: 2; grid-row: 1; }
+.ar-page__hero-content { grid-column: 2; grid-row: 2; }
 .ar-page .ar-page__feature-image.ar-page__feature-image { position: absolute; inset: 0; width: 100%; height: 100%; }
 .ar-page .ar-page__fit-score.ar-page__fit-score { color: #eee7ff; background: rgba(var(--v-theme-primary), .32); border: 1px solid rgba(var(--v-theme-primary), .6); box-shadow: 0 0 18px rgba(var(--v-theme-primary), .2); }
 .ar-page .ar-filmstrip__card:hover .ar-filmstrip__image.ar-filmstrip__image { transform: scale(1.03); }
 @container ar-page (max-width: 1050px) {
-  .ar-page__feature-poster { flex-basis: 120px; }
+  .ar-page__hero-feature { grid-template-columns: 116px minmax(0, 1fr); }
 }
-@container ar-page (max-width: 520px) {
-  .ar-page__hero-feature { gap: 12px; align-items: flex-start; flex-wrap: wrap; }
-  .ar-page__feature-poster { flex-basis: 82px; }
-  .ar-page__hero-content { flex-basis: 190px; }
+@container ar-page (max-width: 600px) {
+  .ar-page__hero-feature { grid-template-columns: 78px minmax(0, 1fr); column-gap: 12px; row-gap: 12px; align-items: end; }
+  .ar-page__feature-poster { grid-row: 1; }
+  .ar-page__hero-head { grid-column: 2; grid-row: 1; align-self: end; }
+  .ar-page__hero-content { grid-column: 1 / -1; grid-row: 2; }
+  .ar-page__hero h2 { font-size: 22px; }
+  .ar-page__hero { min-height: 0; padding: 16px; }
+  .ar-page .ar-page__hero-backdrop.ar-page__hero-backdrop, .ar-page .ar-cinema__backdrop.ar-cinema__backdrop { height: 220px; min-height: 0; bottom: auto; }
+  .ar-page__hero-scrim, .ar-cinema__scrim { background: linear-gradient(180deg, rgba(16, 12, 26, .28) 0%, rgba(16, 12, 26, .66) 140px, #141020 218px, #141020 100%); }
+}
+@container ar-page (max-width: 760px) {
+  .ar-page__ranking { flex-direction: row; overflow-x: auto; gap: 8px; padding-bottom: 2px; scrollbar-width: none; scroll-snap-type: x proximity; }
+  .ar-page__ranking::-webkit-scrollbar { display: none; }
+  .ar-page__rank-item { flex: 0 0 168px; scroll-snap-align: start; }
+  .ar-page__pick { grid-template-columns: 38px minmax(0, 1fr); column-gap: 8px; row-gap: 2px; padding: 7px 8px; }
+  .ar-page__poster { width: 38px; height: 56px; grid-row: 1 / 3; }
+  .ar-page__meta-row, .ar-page__preview { display: none; }
+  .ar-page__media-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+  .ar-page__pick-score { grid-column: 2; justify-self: start; font-size: 12px; }
 }
 
 @container ar-page (max-width: 1050px) {
