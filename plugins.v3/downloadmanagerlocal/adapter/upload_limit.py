@@ -63,10 +63,26 @@ def read_global_upload_settings(instance: Any, downloader_type: str) -> GlobalUp
         "speedLimitUpEnabled",
         default=limit_kib > 0,
     ))
+    alternate_limit_kib = _nonnegative_int(_read(
+        session,
+        "alt_speed_up",
+        "alt-speed-up",
+        "altSpeedUp",
+        default=0,
+    ))
+    alternate_enabled = bool(_read(
+        session,
+        "alt_speed_enabled",
+        "alt-speed-enabled",
+        "altSpeedEnabled",
+        default=alternate_limit_kib > 0,
+    ))
     return GlobalUploadSettings(
         downloader_type=normalized,
         upload_limit_bps=limit_kib * 1024,
         upload_enabled=enabled,
+        alternate_upload_limit_bps=alternate_limit_kib * 1024,
+        alternate_upload_enabled=alternate_enabled,
     )
 
 
@@ -94,11 +110,15 @@ def write_global_upload_limit(
     client.set_session(
         speed_limit_up=normalized_limit,
         speed_limit_up_enabled=True,
+        alt_speed_up=normalized_limit,
+        alt_speed_enabled=True,
     )
     return GlobalUploadSettings(
         downloader_type=normalized,
         upload_limit_bps=limit_bps,
         upload_enabled=True,
+        alternate_upload_limit_bps=limit_bps,
+        alternate_upload_enabled=True,
     )
 
 
@@ -114,8 +134,8 @@ def expected_global_upload_settings(
         downloader_type=normalized,
         upload_limit_bps=limit_bps,
         upload_enabled=True,
-        alternate_upload_limit_bps=(limit_bps if normalized == "qbittorrent" else None),
-        alternate_upload_enabled=(True if normalized == "qbittorrent" else None),
+        alternate_upload_limit_bps=limit_bps,
+        alternate_upload_enabled=True,
     )
 
 
@@ -144,11 +164,15 @@ def restore_global_upload_settings(
     client.set_session(
         speed_limit_up=limit_kib,
         speed_limit_up_enabled=bool(settings.upload_enabled),
+        alt_speed_up=_bps_to_kib(settings.alternate_upload_limit_bps),
+        alt_speed_enabled=bool(settings.alternate_upload_enabled),
     )
     return GlobalUploadSettings(
         downloader_type=normalized,
         upload_limit_bps=limit_kib * 1024,
         upload_enabled=bool(settings.upload_enabled),
+        alternate_upload_limit_bps=_bps_to_kib(settings.alternate_upload_limit_bps) * 1024,
+        alternate_upload_enabled=bool(settings.alternate_upload_enabled),
     )
 
 

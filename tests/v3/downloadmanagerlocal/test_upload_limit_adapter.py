@@ -57,6 +57,8 @@ class FakeTransmissionClient:
         self.session = {
             "speed_limit_up": 55,
             "speed_limit_up_enabled": False,
+            "alt_speed_up": 80,
+            "alt_speed_enabled": True,
             "speed_limit_down": 999,
             "speed_limit_down_enabled": False,
         }
@@ -117,9 +119,13 @@ def test_transmission_global_limit_updates_only_upload_session_fields():
 
     assert original.upload_limit_bps == 55 * 1024
     assert original.upload_enabled is False
+    assert original.alternate_upload_limit_bps == 80 * 1024
+    assert original.alternate_upload_enabled is True
     assert client.session_calls[-1] == {
         "speed_limit_up": 100,
         "speed_limit_up_enabled": True,
+        "alt_speed_up": 100,
+        "alt_speed_enabled": True,
     }
     assert client.session["speed_limit_down"] == 999
     assert client.session["speed_limit_down_enabled"] is False
@@ -128,7 +134,11 @@ def test_transmission_global_limit_updates_only_upload_session_fields():
     assert client.session_calls[-1] == {
         "speed_limit_up": 55,
         "speed_limit_up_enabled": False,
+        "alt_speed_up": 80,
+        "alt_speed_enabled": True,
     }
+    assert client.session["speed_limit_down"] == 999
+    assert client.session["speed_limit_down_enabled"] is False
 
 
 def test_qb_zero_task_allocation_uses_one_byte_instead_of_unlimited_zero():
