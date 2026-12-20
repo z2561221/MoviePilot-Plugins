@@ -207,11 +207,9 @@ def test_discovery_page_is_a_thin_host_shell_over_the_shared_page():
     assert "PendingConfirmations" not in app_page
 
 
-def test_all_ranking_surfaces_use_feedback_icons_and_three_labeled_actions():
-    """三处榜单共享赞踩图标及订阅、TMDB、忽略文字动作。"""
+def test_ranking_surfaces_share_native_subscribe_and_tmdb_actions():
+    """仪表盘与详情页共用原生订阅入口和 TMDB 外链。"""
     actions = _read("RecommendationActions.vue")
-    for label in ("订阅", "TMDB", "忽略"):
-        assert label in actions
     for forbidden in ("豆瓣", "Bgm", "doubanSearchText", "sourceLabel", "搜索豆瓣"):
         assert forbidden not in actions
     assert "nativeSubscribe" in actions
@@ -242,20 +240,19 @@ def test_like_and_dislike_controls_are_shape_first_accessible_and_persistent():
     """赞踩使用形状状态，并在移出补位后刷新共享榜单。"""
     actions = _read("RecommendationActions.vue")
     state = _read("useAgentRankState.js")
-    for icon in (
-        "mdi-thumb-up-outline",
-        "mdi-thumb-up",
-        "mdi-thumb-down-outline",
-        "mdi-thumb-down",
-    ):
-        assert icon in actions
-    assert ":aria-pressed=" in actions
-    assert actions.count('variant="tonal"') >= 5
-    assert '<span class="ar-actions__label">点赞</span>' in actions
-    assert '<span class="ar-actions__label">点踩</span>' in actions
-    assert "likePressed ? '已点赞' : '点赞'" in actions
-    assert "dislikePressed ? '已点踩' : '点踩'" in actions
-    assert actions.count('class="ar-actions__button ') == 5
+    group = actions.split('<div class="ar-actions__feedback-group"', 1)[1].split("</div>", 1)[0]
+    assert 'role="group" aria-label="推荐反馈"' in group
+    assert group.count("<VBtn") == group.count("<VTooltip") == 2
+    for kind, direction, label in (("like", "up", "点赞"), ("dislike", "down", "点踩")):
+        pressed = f"{kind}Pressed"
+        description = f"{pressed} ? '已{label}' : '{label}'"
+        assert f'<VTooltip :text="{description}"' in group
+        assert f':aria-label="{description}"' in group
+        assert f''':aria-pressed="{pressed} ? 'true' : 'false'"''' in group
+        assert f''':icon="{pressed} ? 'mdi-thumb-{direction}' : 'mdi-thumb-{direction}-outline'"''' in group
+        assert f':loading="{kind}Loading"' in group
+        assert f':disabled="actionBusy && !{kind}Loading"' in group
+        assert f"emit('{kind}', item.candidate_id)" in group
     assert "reactToRecommendation" in state
     assert "idempotency_key" in state
     assert "board_revision" in state
@@ -553,32 +550,52 @@ def test_desktop_detail_fits_five_compact_rows_and_dashboard_copy_wraps():
     assert 'class="text-caption text-truncate">推荐：' not in dashboard
 
 
-def test_ranking_actions_keep_three_labels_and_wrap_without_container_collapse():
-    """三项动作始终保留文字，并通过换行适配狭窄容器。"""
+def test_ranking_actions_use_two_labeled_pills_grouped_feedback_and_quiet_archive():
+    """主次胶囊保留文字，赞踩连体，独立忽略图标排在最后。"""
     actions = _read("RecommendationActions.vue")
-    assert "mdi-bookmark-plus-outline" in actions
-    assert 'prepend-icon="mdi-eye-off-outline"' in actions
-    assert '<VTooltip text="打开 TMDB"' in actions
-    assert 'prepend-icon="mdi-movie-open-outline"' in actions
-    assert 'class="ar-actions__button ar-actions__button--tmdb text-none"' in actions
+    template, style = actions.split("<style scoped>")
+    buttons = template.split("<VBtn")[1:]
+    assert len(buttons) == template.count("<VTooltip") == template.count('v-bind="tooltipProps"') == 5
+    subscribe, tmdb, like, dislike, archive = [part.split("</template>", 1)[0] for part in buttons]
+    assert all(':size="size"' in button for button in buttons)
+    assert 'variant="flat"' in subscribe
+    assert '''<VTooltip :text="alreadySubscribed ? '已订阅' : '订阅'"''' in template
+    assert ''':aria-label="alreadySubscribed ? '已订阅' : '订阅'"''' in subscribe
+    assert "{{ alreadySubscribed ? '已订阅' : '订阅' }}" in subscribe
+    assert "alreadySubscribed ? 'mdi-bookmark-check-outline' : 'mdi-bookmark-plus-outline'" in subscribe
+    assert '@click="handleSubscribe"' in subscribe
+    assert '<VTooltip text="打开 TMDB"' in template
+    assert 'aria-label="打开 TMDB"' in tmdb
+    assert 'prepend-icon="mdi-movie-open-outline"' in tmdb
+    assert '>TMDB</VBtn>' in tmdb
+    assert 'aria-label="likePressed' in like
+    assert 'aria-label="dislikePressed' in dislike
+    assert '<VTooltip text="忽略"' in template
+    assert 'aria-label="忽略"' in archive
+    assert 'icon="mdi-eye-off-outline"' in archive
+    assert "emit('archive', item.candidate_id)" in archive
+    for button in (like, dislike, archive):
+        assert 'variant="text"' in button
+        assert button.rstrip().endswith("/>")
+    assert 'v-if="nativeSubscribeError"' in template and 'role="alert"' in template
     assert 'color="info"' not in actions
-    assert "!important" not in actions
-    assert ".ar-actions .ar-actions__button.ar-actions__button" in actions
-    assert "height: 40px" in actions
-    assert "backdrop-filter: blur(12px)" in actions
-    assert "ar-actions__button--subscribe" in actions
     assert 'prepend-icon="mdi-open-in-new"' not in actions
     assert 'https://search.douban.com/movie/subject_search?search_text=' not in actions
     assert "sourceAvailable" not in actions
-    assert "container: actions / inline-size" not in actions
-    assert "@container actions" not in actions
-    assert "flex-wrap: wrap" in actions
-    for label in ("订阅", "TMDB", "忽略"):
-        if label == "订阅":
-            assert "alreadySubscribed ? '已订阅' : '订阅'" in actions
-        else:
-            assert f'<span class="ar-actions__label">{label}</span>' in actions
-            assert actions.count(f'<span class="ar-actions__label">{label}</span>') == 1
+    assert "!important" not in style
+    assert ".v-" not in style and ".mdi-" not in style
+    assert ".ar-actions .ar-actions__button.ar-actions__button" in style
+    assert "border-radius: 999px" in style
+    assert "min-height: 38px" in style
+    assert "backdrop-filter: blur(12px)" in style
+    assert ":is(.ar-dashboard__hero, .ar-page__hero) .ar-actions" in style
+    assert "container: actions / inline-size" not in style
+    assert "@container actions" not in style
+    assert "flex-wrap: wrap" in style
+
+
+def test_ranking_surfaces_place_fit_score_before_recommendation_actions():
+    """评分与分析入口置于推荐操作栏之前。"""
     for name, fit_score_class in (
         ("Dashboard.vue", "ar-dashboard__fit-score"),
         ("Page.vue", "ar-page__fit-score"),
@@ -607,8 +624,6 @@ def test_ranking_actions_keep_three_labels_and_wrap_without_container_collapse()
     assert ".ar-page__rank-actions :deep(.ar-actions) { order: 2; flex: 1 0 100%; justify-content: flex-start; }" in page
     assert "ar-page__evidence-summary" not in page
     assert "净支持" not in page
-    assert actions.index(":aria-label=\"alreadySubscribed ? '已订阅' : '订阅'\"") < actions.index('aria-label="打开 TMDB"') < actions.index('aria-label="忽略"')
-    assert actions.index('aria-label="忽略"') < actions.index("likePressed ? '已点赞' : '点赞'") < actions.index("dislikePressed ? '已点踩' : '点踩'")
 
 
 def test_config_uses_four_main_sections_and_places_execution_controls_once():

@@ -1213,11 +1213,15 @@ function useAgentRankState(api, pluginId, { boardOnly = false } = {}) {
   }
 }
 
-const {toDisplayString:_toDisplayString,createElementVNode:_createElementVNode,resolveComponent:_resolveComponent,mergeProps:_mergeProps,withCtx:_withCtx,createVNode:_createVNode,openBlock:_openBlock,createElementBlock:_createElementBlock,createCommentVNode:_createCommentVNode} = await importShared('vue');
+const {toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,resolveComponent:_resolveComponent,mergeProps:_mergeProps,withCtx:_withCtx,createVNode:_createVNode,createElementVNode:_createElementVNode,openBlock:_openBlock,createElementBlock:_createElementBlock,createCommentVNode:_createCommentVNode} = await importShared('vue');
 
 
 const _hoisted_1 = ["aria-label"];
-const _hoisted_2 = { class: "ar-actions__label" };
+const _hoisted_2 = {
+  class: "ar-actions__feedback-group",
+  role: "group",
+  "aria-label": "推荐反馈"
+};
 const _hoisted_3 = {
   key: 0,
   class: "ar-actions__error text-error",
@@ -1402,14 +1406,14 @@ return (_ctx, _cache) => {
     "aria-label": `${__props.item.title} 操作`
   }, [
     _createVNode(_component_VTooltip, {
-      text: "订阅",
+      text: alreadySubscribed.value ? '已订阅' : '订阅',
       location: "top"
     }, {
       activator: _withCtx(({ props: tooltipProps }) => [
         _createVNode(_component_VBtn, _mergeProps(tooltipProps, {
           size: __props.size,
-          variant: "tonal",
-          color: "primary",
+          variant: "flat",
+          color: null,
           class: "ar-actions__button ar-actions__button--subscribe text-none",
           "prepend-icon": alreadySubscribed.value ? 'mdi-bookmark-check-outline' : 'mdi-bookmark-plus-outline',
           loading: __props.loadingAction === 'subscribe' || nativeSubscribePending.value,
@@ -1418,13 +1422,13 @@ return (_ctx, _cache) => {
           onClick: handleSubscribe
         }), {
           default: _withCtx(() => [
-            _createElementVNode("span", _hoisted_2, _toDisplayString(alreadySubscribed.value ? '已订阅' : '订阅'), 1)
+            _createTextVNode(_toDisplayString(alreadySubscribed.value ? '已订阅' : '订阅'), 1)
           ]),
           _: 1
         }, 16, ["size", "prepend-icon", "loading", "disabled", "aria-label"])
       ]),
       _: 1
-    }),
+    }, 8, ["text"]),
     _createVNode(_component_VTooltip, {
       text: "打开 TMDB",
       location: "top"
@@ -1432,21 +1436,64 @@ return (_ctx, _cache) => {
       activator: _withCtx(({ props: tooltipProps }) => [
         _createVNode(_component_VBtn, _mergeProps(tooltipProps, {
           size: __props.size,
-          "prepend-icon": "mdi-movie-open-outline",
-          variant: "tonal",
+          variant: "text",
+          color: null,
           class: "ar-actions__button ar-actions__button--tmdb text-none",
+          "prepend-icon": "mdi-movie-open-outline",
           disabled: !tmdbId.value,
           "aria-label": "打开 TMDB",
           onClick: openTmdb
         }), {
           default: _withCtx(() => [...(_cache[3] || (_cache[3] = [
-            _createElementVNode("span", { class: "ar-actions__label" }, "TMDB", -1)
+            _createTextVNode("TMDB", -1)
           ]))]),
           _: 1
         }, 16, ["size", "disabled"])
       ]),
       _: 1
     }),
+    _createElementVNode("div", _hoisted_2, [
+      _createVNode(_component_VTooltip, {
+        text: likePressed.value ? '已点赞' : '点赞',
+        location: "top"
+      }, {
+        activator: _withCtx(({ props: tooltipProps }) => [
+          _createVNode(_component_VBtn, _mergeProps(tooltipProps, {
+            size: __props.size,
+            variant: "text",
+            color: null,
+            class: "ar-actions__button ar-actions__button--like",
+            icon: likePressed.value ? 'mdi-thumb-up' : 'mdi-thumb-up-outline',
+            loading: likeLoading.value,
+            disabled: actionBusy.value && !likeLoading.value,
+            "aria-label": likePressed.value ? '已点赞' : '点赞',
+            "aria-pressed": likePressed.value ? 'true' : 'false',
+            onClick: _cache[0] || (_cache[0] = $event => (emit('like', __props.item.candidate_id)))
+          }), null, 16, ["size", "icon", "loading", "disabled", "aria-label", "aria-pressed"])
+        ]),
+        _: 1
+      }, 8, ["text"]),
+      _createVNode(_component_VTooltip, {
+        text: dislikePressed.value ? '已点踩' : '点踩',
+        location: "top"
+      }, {
+        activator: _withCtx(({ props: tooltipProps }) => [
+          _createVNode(_component_VBtn, _mergeProps(tooltipProps, {
+            size: __props.size,
+            variant: "text",
+            color: null,
+            class: "ar-actions__button ar-actions__button--dislike",
+            icon: dislikePressed.value ? 'mdi-thumb-down' : 'mdi-thumb-down-outline',
+            loading: dislikeLoading.value,
+            disabled: actionBusy.value && !dislikeLoading.value,
+            "aria-label": dislikePressed.value ? '已点踩' : '点踩',
+            "aria-pressed": dislikePressed.value ? 'true' : 'false',
+            onClick: _cache[1] || (_cache[1] = $event => (emit('dislike', __props.item.candidate_id)))
+          }), null, 16, ["size", "icon", "loading", "disabled", "aria-label", "aria-pressed"])
+        ]),
+        _: 1
+      }, 8, ["text"])
+    ]),
     _createVNode(_component_VTooltip, {
       text: "忽略",
       location: "top"
@@ -1454,73 +1501,18 @@ return (_ctx, _cache) => {
       activator: _withCtx(({ props: tooltipProps }) => [
         _createVNode(_component_VBtn, _mergeProps(tooltipProps, {
           size: __props.size,
-          variant: "tonal",
-          color: "default",
-          class: "ar-actions__button text-none",
-          "prepend-icon": "mdi-eye-off-outline",
+          variant: "text",
+          color: null,
+          class: "ar-actions__button ar-actions__button--archive",
+          icon: "mdi-eye-off-outline",
           loading: __props.loadingAction === 'archive',
           disabled: actionBusy.value && __props.loadingAction !== 'archive',
           "aria-label": "忽略",
-          onClick: _cache[0] || (_cache[0] = $event => (emit('archive', __props.item.candidate_id)))
-        }), {
-          default: _withCtx(() => [...(_cache[4] || (_cache[4] = [
-            _createElementVNode("span", { class: "ar-actions__label" }, "忽略", -1)
-          ]))]),
-          _: 1
-        }, 16, ["size", "loading", "disabled"])
+          onClick: _cache[2] || (_cache[2] = $event => (emit('archive', __props.item.candidate_id)))
+        }), null, 16, ["size", "loading", "disabled"])
       ]),
       _: 1
     }),
-    _createVNode(_component_VTooltip, {
-      text: likePressed.value ? '已点赞' : '点赞',
-      location: "top"
-    }, {
-      activator: _withCtx(({ props: tooltipProps }) => [
-        _createVNode(_component_VBtn, _mergeProps(tooltipProps, {
-          size: __props.size,
-          variant: "tonal",
-          color: likePressed.value ? 'primary' : 'default',
-          class: "ar-actions__button text-none",
-          "prepend-icon": likePressed.value ? 'mdi-thumb-up' : 'mdi-thumb-up-outline',
-          loading: likeLoading.value,
-          disabled: actionBusy.value && !likeLoading.value,
-          "aria-label": likePressed.value ? '已点赞' : '点赞',
-          "aria-pressed": likePressed.value ? 'true' : 'false',
-          onClick: _cache[1] || (_cache[1] = $event => (emit('like', __props.item.candidate_id)))
-        }), {
-          default: _withCtx(() => [...(_cache[5] || (_cache[5] = [
-            _createElementVNode("span", { class: "ar-actions__label" }, "点赞", -1)
-          ]))]),
-          _: 1
-        }, 16, ["size", "color", "prepend-icon", "loading", "disabled", "aria-label", "aria-pressed"])
-      ]),
-      _: 1
-    }, 8, ["text"]),
-    _createVNode(_component_VTooltip, {
-      text: dislikePressed.value ? '已点踩' : '点踩',
-      location: "top"
-    }, {
-      activator: _withCtx(({ props: tooltipProps }) => [
-        _createVNode(_component_VBtn, _mergeProps(tooltipProps, {
-          size: __props.size,
-          variant: "tonal",
-          color: dislikePressed.value ? 'primary' : 'default',
-          class: "ar-actions__button text-none",
-          "prepend-icon": dislikePressed.value ? 'mdi-thumb-down' : 'mdi-thumb-down-outline',
-          loading: dislikeLoading.value,
-          disabled: actionBusy.value && !dislikeLoading.value,
-          "aria-label": dislikePressed.value ? '已点踩' : '点踩',
-          "aria-pressed": dislikePressed.value ? 'true' : 'false',
-          onClick: _cache[2] || (_cache[2] = $event => (emit('dislike', __props.item.candidate_id)))
-        }), {
-          default: _withCtx(() => [...(_cache[6] || (_cache[6] = [
-            _createElementVNode("span", { class: "ar-actions__label" }, "点踩", -1)
-          ]))]),
-          _: 1
-        }, 16, ["size", "color", "prepend-icon", "loading", "disabled", "aria-label", "aria-pressed"])
-      ]),
-      _: 1
-    }, 8, ["text"]),
     (nativeSubscribeError.value)
       ? (_openBlock(), _createElementBlock("span", _hoisted_3, _toDisplayString(nativeSubscribeError.value), 1))
       : _createCommentVNode("", true)
@@ -1529,6 +1521,6 @@ return (_ctx, _cache) => {
 }
 
 };
-const RecommendationActions = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-6a028ae4"]]);
+const RecommendationActions = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-ce4d39f0"]]);
 
 export { RecommendationActions as R, useAgentRankState as u };

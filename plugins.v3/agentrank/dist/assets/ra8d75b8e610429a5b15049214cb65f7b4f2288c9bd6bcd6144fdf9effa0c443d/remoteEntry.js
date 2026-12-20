@@ -5,14 +5,14 @@ const currentImports = {};
       dynamicLoadingCss(["__federation_expose_Config-D1ni1dzJ.css"], false, './Config');
       return __federation_import('./__federation_expose_Config-CHaYb2BM.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
 "./Dashboard":()=>{
-      dynamicLoadingCss(["__federation_expose_Dashboard-BwYHZ2aa.css","RecommendationActions-DQptkI_D.css"], false, './Dashboard');
-      return __federation_import('./__federation_expose_Dashboard-C1s2aKBZ.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
+      dynamicLoadingCss(["__federation_expose_Dashboard-BwYHZ2aa.css","RecommendationActions-DDKdy-y7.css"], false, './Dashboard');
+      return __federation_import('./__federation_expose_Dashboard-BP1lLJy2.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
 "./Page":()=>{
-      dynamicLoadingCss(["__federation_expose_Page-BLhNPs-b.css","RecommendationActions-DQptkI_D.css"], false, './Page');
-      return __federation_import('./__federation_expose_Page-x4qn_hGr.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
+      dynamicLoadingCss(["__federation_expose_Page-BLhNPs-b.css","RecommendationActions-DDKdy-y7.css"], false, './Page');
+      return __federation_import('./__federation_expose_Page-BNsdhufC.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
 "./AppPage":()=>{
-      dynamicLoadingCss(["AppPage-CrztMtDq.css","__federation_expose_Config-D1ni1dzJ.css","__federation_expose_Page-BLhNPs-b.css","RecommendationActions-DQptkI_D.css"], false, './AppPage');
-      return __federation_import('./__federation_expose_AppPage-Bv6A8-mB.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},};
+      dynamicLoadingCss(["AppPage-CrztMtDq.css","__federation_expose_Config-D1ni1dzJ.css","__federation_expose_Page-BLhNPs-b.css","RecommendationActions-DDKdy-y7.css"], false, './AppPage');
+      return __federation_import('./__federation_expose_AppPage-YK6ZEklK.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},};
       const seen = {};
       const dynamicLoadingCss = (cssFilePaths, dontAppendStylesToHead, exposeItemName) => {
         const metaUrl = import.meta.url;

@@ -395,6 +395,50 @@ test('desktop discovery releases every clipping ancestor while dialog/mobile hei
   assert.ok(card.border)
 })
 
+test('cinema actions keep two labeled pills, a split feedback pill and a separate archive target on one mobile row', () => {
+  const name = 'RecommendationActions.vue'
+  const { descriptor } = compiler.parse(read(name))
+  const elements = node => node.children.filter(child => child.tag)
+  const [bar] = elements(descriptor.template.ast)
+  const [subscribe, tmdb, group, archive] = elements(bar)
+  assert.deepEqual([subscribe.tag, tmdb.tag, group.tag, archive.tag], ['VTooltip', 'VTooltip', 'div', 'VTooltip'])
+  assert.equal(group.props.find(prop => prop.name === 'class').value.content, 'ar-actions__feedback-group')
+  const feedback = elements(group)
+  assert.deepEqual(feedback.map(child => child.tag), ['VTooltip', 'VTooltip'])
+  const buttons = [subscribe, tmdb, ...feedback, archive].map(tooltip => elements(elements(tooltip)[0])[0])
+  for (const [index, kind] of ['subscribe', 'tmdb', 'like', 'dislike', 'archive'].entries()) {
+    const button = buttons[index]
+    assert.equal(button.tag, 'VBtn')
+    const classes = button.props.find(prop => prop.name === 'class').value.content.split(' ')
+    assert.ok(classes.includes('ar-actions__button--' + kind))
+    assert.equal(button.children.length, index < 2 ? 1 : 0)
+  }
+
+  const css = stylesheet(name)
+  const base = '.ar-actions .ar-actions__button.ar-actions__button'
+  const mobile = '(max-width: 520px)'
+  assert.equal(ruleIn(css, base)['border-radius'], '999px')
+  assert.equal(ruleIn(css, base).width, 'var(--ar-target)')
+  assert.equal(ruleIn(css, base).height, 'var(--ar-target)')
+  assert.equal(ruleIn(css, '.ar-actions')['--ar-target'], '40px')
+  const glass = css.nodes.find(rule => rule.selectors?.includes('.ar-actions__feedback-group')
+    && rule.selectors.includes('.ar-actions .ar-actions__button--tmdb'))
+  assert.ok(glass)
+  assert.equal(ruleIn(css, glass.selector)['border-radius'], '999px')
+  assert.equal(ruleIn(css, glass.selector)['backdrop-filter'], 'blur(12px)')
+  assert.equal(ruleIn(css, '.ar-actions__feedback-group').display, 'inline-flex')
+  assert.equal(ruleIn(css, '.ar-actions__feedback-group::after').width, '1px')
+  assert.equal(ruleIn(css, '.ar-actions .ar-actions__button--like[aria-pressed="true"]').color, 'var(--ar-like)')
+  assert.equal(ruleIn(css, '.ar-actions .ar-actions__button--dislike[aria-pressed="true"]').color, 'var(--ar-dislike)')
+  const row = ruleIn(css, '.ar-actions', mobile)
+  const target = parseFloat(row['--ar-target'])
+  assert.ok(target >= 38 && target <= 40)
+  const labels = ['subscribe', 'tmdb'].map(kind => parseFloat(ruleIn(css, base + '--' + kind, mobile).width))
+  const rowWidth = labels[0] + labels[1] + 3 * target + 3 * parseFloat(row.gap)
+  // Page reserves 10px on each side of the content and 16px inside the hero.
+  assert.ok(rowWidth <= 375 - 2 * (10 + 16))
+})
+
 test('cinema surfaces retain glass protection, poster depth, image motion opt-out and no private Vuetify overrides', () => {
   for (const name of ['Dashboard.vue', 'Page.vue', 'AppPage.vue', 'RecommendationActions.vue', 'RecommendationEvidence.vue']) {
     const css = stylesheet(name)
