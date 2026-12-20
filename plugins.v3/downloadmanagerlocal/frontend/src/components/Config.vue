@@ -43,6 +43,8 @@ const iyuuTokenInput = computed({
   set: value => { if (canManage.value) form.iyuu_token = value },
 })
 const saving = ref(false)
+const configHydrationLoading = ref(false)
+const configHydrationError = ref('')
 const iyuuSubmitting = ref(false)
 const iyuuMessage = ref('')
 const iyuuProblem = ref(false)
@@ -97,6 +99,8 @@ function configRequestScope() {
 
 function resetConfigRequests() {
   cancelConfigHydration()
+  configHydrationLoading.value = false
+  configHydrationError.value = ''
   stopTransferStatusPolling()
   transferStatusRequest++
   transferStatus.value = null
@@ -352,15 +356,6 @@ const overviewModules = computed(() => navigationGroups.flatMap(group => group.i
     return { ...item, status, pending,
       detail: draftChanged ? '配置草稿待保存，运行状态以已生效配置为准。' : runtime?.detail || item.desc }
   }))
-function navigationTone(key) {
-  if (key === 'overview') return ''
-  const module = overviewModules.value.find(item => item.key === key)
-  return module?.status?.color === 'default' ? '' : module?.status?.color || ''
-}
-function moduleStatusLabel(key) {
-  return overviewModules.value.find(item => item.key === key)?.status?.label || ''
-}
-
 const subTabs = {
   auto_delete: [
     { key: 'auto_delete_basic', title: '基础设置', icon: 'mdi-tune-variant' },
@@ -512,12 +507,18 @@ async function readStoredConfig(options = {}) {
 }
 
 async function hydrateStoredConfig() {
-  if (!props.api?.get || !props.hostSdk && typeof props.initialConfig?.enabled === 'boolean') return
+  if (!props.api?.get || !props.hostSdk && typeof props.initialConfig?.enabled === 'boolean') {
+    configHydrationLoading.value = false
+    configHydrationError.value = ''
+    return
+  }
   cancelConfigHydration()
   const controller = new AbortController()
   configHydrationController = controller
   const owns = configRequestScope()
   const baseline = JSON.parse(JSON.stringify(savedDraft.value))
+  configHydrationLoading.value = true
+  configHydrationError.value = ''
   try {
     const stored = await readStoredConfig({ signal: controller.signal })
     if (!owns() || controller.signal.aborted || configHydrationController !== controller || !Object.keys(stored).length) return
@@ -529,10 +530,14 @@ async function hydrateStoredConfig() {
     }
     savedDraft.value = next
     savedIYUUDraft.value = next
-  } catch {
-    return
+  } catch (error) {
+    if (!owns() || controller.signal.aborted || isApiRequestCancellation(error)) return
+    configHydrationError.value = '配置读取失败，请重试确认后再保存。'
   } finally {
-    if (configHydrationController === controller) configHydrationController = null
+    if (configHydrationController === controller) {
+      configHydrationController = null
+      configHydrationLoading.value = false
+    }
   }
 }
 
@@ -582,6 +587,20 @@ async function flushUploadSiteRulesSave() {
   await uploadPane.value?.flushPendingSave?.()
 }
 
+async function switchToDetails() {
+  if (saving.value || uploadPane.value?.busy || tagPane.value?.busy) return
+  const owns = configRequestScope()
+  try {
+    await flushUploadSiteRulesSave()
+    if (owns()) emit('switch')
+  } catch {
+    if (owns()) {
+      saveProblem.value = true
+      saveNotice.value = '站点策略未确认保存，暂不能查看详情。'
+    }
+  }
+}
+
 async function closeConfig() {
   if (saving.value || uploadPane.value?.busy || tagPane.value?.busy) return
   const owns = configRequestScope()
@@ -594,6 +613,7 @@ async function closeConfig() {
 }
 
 async function saveConfig() {
+  if (configHydrationLoading.value || configHydrationError.value) return
   if (!canManage.value || saving.value || iyuuSubmitting.value || autoDeletePane.value?.busy || tagPane.value?.busy || uploadPane.value?.busy) return
   cancelConfigHydration()
   stopTransferStatusPolling()
@@ -726,11 +746,18 @@ onBeforeUnmount(() => {
 function handleBack() {
   if (uploadPane.value?.handleBack?.() === true || tagPane.value?.handleBack?.() === true
     || reviewPane.value?.handleBack?.() === true || autoDeletePane.value?.handleBack?.() === true) return true
-  if (saving.value || uploadPane.value?.busy || tagPane.value?.busy) return false
+  if (saving.value || uploadPane.value?.busy || tagPane.value?.busy) return true
   for (const dialog of [reviewDialog]) {
     if (dialog.value) { dialog.value = false; return true }
   }
-  return false
+  const owns = configRequestScope()
+  return flushUploadSiteRulesSave().then(() => owns() ? false : true).catch(() => {
+    if (owns()) {
+      saveProblem.value = true
+      saveNotice.value = '站点策略未确认保存，请重试后再返回。'
+    }
+    return true
+  })
 }
 defineExpose({ handleBack, refresh: loadConfigResources })
 </script>
@@ -741,6 +768,10 @@ defineExpose({ handleBack, refresh: loadConfigResources })
       {{ permissionStatus === 'denied' ? '当前登录身份没有管理权限，页面为只读模式。' : permissionError }}
       <VBtn size="small" variant="text" class="ml-2" @click="loadPermissions(true)">重新检查</VBtn>
     </VAlert>
+    <VAlert v-if="configHydrationError" type="warning" variant="tonal" density="compact" data-config-hydration-error>
+      {{ configHydrationError }}
+      <VBtn size="small" variant="text" class="ml-2" :loading="configHydrationLoading" :disabled="configHydrationLoading" @click="hydrateStoredConfig">重试读取</VBtn>
+    </VAlert>
       <VToolbar density="comfortable" height="64" class="dm-toolbar" :inert="saving">
         <VIcon icon="mdi-download" class="dm-toolbar-brand ms-3 me-2" />
         <div class="dm-toolbar-title">下载中心</div>
@@ -750,7 +781,7 @@ defineExpose({ handleBack, refresh: loadConfigResources })
               <span :id="`${controlId}-plugin-enabled`">启用插件</span>
               <VSwitch :disabled="!canManage" v-model="form.enabled" :aria-labelledby="`${controlId}-plugin-enabled`" color="success" density="compact" hide-details inset />
             </div>
-            <VBtn v-if="props.show_switch" icon="mdi-chart-box-outline" variant="text" size="40" title="查看详情" aria-label="查看详情" @click="emit('switch')" />
+            <VBtn v-if="props.show_switch" icon="mdi-chart-box-outline" variant="text" size="40" title="查看详情" aria-label="查看详情" :disabled="configHydrationLoading" @click="switchToDetails" />
           </div>
       </VToolbar>
       <VDivider />
@@ -764,7 +795,6 @@ defineExpose({ handleBack, refresh: loadConfigResources })
                 color="primary" rounded="lg" class="dm-nav-item" @click="selectMain(item.key)">
                 <template #prepend><VIcon :icon="item.icon" /></template>
                 <VListItemTitle>{{ item.title }}</VListItemTitle>
-                <template #append><span v-if="navigationTone(item.key)" class="dm-nav-status" :data-tone="navigationTone(item.key)" :title="moduleStatusLabel(item.key)" role="img" :aria-label="moduleStatusLabel(item.key)" /></template>
               </VListItem>
             </div>
           </VList>
@@ -1069,6 +1099,7 @@ defineExpose({ handleBack, refresh: loadConfigResources })
 
             <UploadLimitPane v-if="uploadVisited" v-show="activeMain === 'upload'" ref="uploadPane"
               :form="form" :api="props.api" :plugin-id="props.pluginId" :can-manage="canManage" :downloader-items="downloaderItems"
+              :saved-config="savedDraft" :config-hydration-ready="!configHydrationLoading && !configHydrationError"
               :overview="overview" :active-main="activeMain" :active-sub="activeSub" :draft-revision="paneRevision"
               :refresh-overview="refreshOverview" @overview="overview = $event" />
             <SpeedMonitorPane v-if="monitorVisited" v-show="activeMain === 'monitor'" ref="monitorPane"
@@ -1116,7 +1147,7 @@ defineExpose({ handleBack, refresh: loadConfigResources })
         <span v-if="saveNotice" role="status" class="text-caption dm-save-notice" :class="saveProblem ? 'text-warning' : 'text-success'">{{ saveNotice }}</span>
         <div class="dm-save-buttons dm-action-pair" role="group" aria-label="配置保存操作">
           <VBtn variant="text" :disabled="saving || Boolean(uploadPane?.busy || tagPane?.busy)" @click="closeConfig">关闭</VBtn>
-          <VBtn :loading="saving" :disabled="saving || !canManage || Boolean(autoDeletePane?.busy || tagPane?.busy || uploadPane?.busy)" color="primary" variant="flat" prepend-icon="mdi-content-save-outline" @click="saveConfig">保存配置</VBtn>
+          <VBtn :loading="saving" :disabled="saving || configHydrationLoading || Boolean(configHydrationError) || !canManage || Boolean(autoDeletePane?.busy || tagPane?.busy || uploadPane?.busy)" color="primary" variant="flat" prepend-icon="mdi-content-save-outline" @click="saveConfig">保存配置</VBtn>
         </div>
       </VCardActions>
     </div>

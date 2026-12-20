@@ -322,10 +322,8 @@ watch(
 
 async function loadOverview({ silent = false } = {}) {
   const request = beginPageRequest()
-  if (!silent) {
-    loading.value = true
-    error.value = ''
-  }
+  loading.value = true
+  error.value = ''
   try {
     const requestOptions = { feedback: 'silent' }
     const overviewResp = await getApi('overview', requestOptions)
@@ -337,10 +335,9 @@ async function loadOverview({ silent = false } = {}) {
   } catch (e) {
     if (isApiRequestCancellation(e)) return
     if (!isCurrentPageRequest(request)) return
-    if (silent) console.error('运行总览自动刷新失败:', e)
-    else error.value = e?.message || '总览加载失败'
+    error.value = e?.message || '总览加载失败'
   } finally {
-    if (isCurrentPageRequest(request) && !silent) loading.value = false
+    if (isCurrentPageRequest(request)) loading.value = false
   }
 }
 
@@ -668,6 +665,11 @@ defineExpose({ handleBack })
         <VAlert v-if="error" type="error" variant="tonal" class="mb-3" density="compact">{{ error }}</VAlert>
         <div v-if="initialLoading" class="dm-state">
           <VProgressCircular indeterminate color="primary" />
+        </div>
+
+        <div v-else-if="activeTab === 'overview' && !overview" class="dm-state dm-overview-unavailable">
+          <span>总览数据暂不可用</span>
+          <VBtn size="small" variant="tonal" prepend-icon="mdi-refresh" :loading="loading" @click="loadOverview()">重试</VBtn>
         </div>
 
         <section v-else-if="activeTab === 'overview'" class="dm-pane dm-overview-pane">

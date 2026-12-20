@@ -266,6 +266,29 @@ test('management permission prevents preview and control calls', async () => {
   } finally { instance.close() }
 })
 
+test('stopping automatic deletion updates its revision without replacing an unsaved local draft', async () => {
+  const savedSettings = { ...defaults(), interval_minutes: 5 }
+  const instance = fixture({
+    get: async (_api, _id, path) => path === 'auto_delete/config'
+      ? { settings: clone(savedSettings), revision: 4 }
+      : path === 'auto_delete/status' ? { active: true, enabled: true, state: 'running' } : [],
+    post: async (_id, path) => path === 'auto_delete/stop'
+      ? { settings: clone(savedSettings), revision: 5 }
+      : { settings: clone(savedSettings), revision: 5 },
+  })
+  try {
+    await settle()
+    instance.view.settings.value.interval_minutes = 45
+    assert.equal(instance.view.dirty.value, true)
+    await instance.view.stop()
+    assert.equal(instance.view.settings.value.interval_minutes, 45)
+    assert.equal(instance.view.revision.value, 5)
+    assert.equal(instance.view.saved.value, JSON.stringify(savedSettings))
+    assert.equal(instance.view.dirty.value, true)
+    assert.equal(instance.events.some(event => event.name === 'saved'), false)
+  } finally { instance.close() }
+})
+
 test('late instance config cannot grant old settings to a new instance', async () => {
   const pending = []
   const instance = fixture({ get: (_api, id, path) => path === 'auto_delete/config'

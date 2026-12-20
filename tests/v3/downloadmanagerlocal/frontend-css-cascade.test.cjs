@@ -69,6 +69,22 @@ test('history dialog rules outrank later Vuetify card defaults', () => {
   }
 })
 
+test('grouped switches and sync review scrolling outrank Vuetify selectors', () => {
+  const css = fs.readFileSync(path.join(components, 'form-layout.css'), 'utf8')
+    + fs.readFileSync(path.join(components, 'ui-standard-2.css'), 'utf8')
+  const switchSelector = '.dm-ui .dm-switch-group .dm-switch-row > .v-switch .v-selection-control'
+  const reviewSelector = '.dm-ui .dm-review-dialog.dm-review-dialog .dm-review-content.dm-review-content'
+  const vuetifySwitch = '.v-switch .v-selection-control'
+  const vuetifyReview = '.v-dialog--scrollable > .v-overlay__content > .v-card > .v-card-text'
+  assert(css.includes(switchSelector), 'grouped switches must keep the 32px row height after host CSS loads')
+  assertBeats(switchSelector, vuetifySwitch)
+  assert(css.includes(reviewSelector), 'sync review body must preserve its internal flex scroll region')
+  assertBeats(reviewSelector, vuetifyReview)
+  const built = builtCss()
+  assert(built.includes(switchSelector))
+  assert(built.includes(reviewSelector))
+})
+
 test('active built CSS retains the cascade fixes and passes Vuetify filter scope', () => {
   const css = builtCss()
   for (const selector of [

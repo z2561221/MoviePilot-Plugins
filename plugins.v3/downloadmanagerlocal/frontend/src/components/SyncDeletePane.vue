@@ -34,6 +34,8 @@ const notice = ref('')
 const retryId = ref('')
 const pendingOnly = ref(Boolean(props.initialPendingOnly))
 const actionDialog = ref(false)
+const ignoreDialog = ref(false)
+const ignoreJob = ref(null)
 const dismissAllDialog = ref(false)
 const actionKind = ref('')
 const actionJob = ref(null)
@@ -181,8 +183,16 @@ async function confirmDismissAll() {
   }
 }
 
-async function ignore(job) {
+function requestIgnore(job) {
   if (!props.canManage || retryId.value || !job.review?.dismiss_allowed) return
+  ignoreJob.value = job
+  actionError.value = ''
+  ignoreDialog.value = true
+}
+
+async function confirmIgnore() {
+  const job = ignoreJob.value
+  if (!props.canManage || !job || retryId.value || !job.review?.dismiss_allowed) return
   const ticket = revision, id = props.pluginId
   const request = ++retryRevision
   const owns = () => current(ticket, id) && request === retryRevision
@@ -197,10 +207,15 @@ async function ignore(job) {
     if (owns()) {
       if (result?.state !== 'dismissed') throw new Error('忽略未确认，请刷新记录')
       notice.value = '已忽略，历史记录保留。'
+      ignoreDialog.value = false
+      ignoreJob.value = null
       await load()
     }
   } catch (cause) {
-    if (owns() && !isApiRequestCancellation(cause)) error.value = cause?.message || '忽略失败，请刷新后重试'
+    if (owns() && !isApiRequestCancellation(cause)) {
+      error.value = cause?.message || '忽略失败，请刷新后重试'
+      actionError.value = error.value
+    }
   } finally { if (owns()) retryId.value = '' }
 }
 
@@ -213,6 +228,8 @@ watch(() => [props.pluginId, props.mode, props.api], () => {
   retryId.value = ''
   pendingOnly.value = Boolean(props.initialPendingOnly)
   actionDialog.value = false
+  ignoreDialog.value = false
+  ignoreJob.value = null
   dismissAllDialog.value = false
   actionJob.value = null
   actionError.value = ''
@@ -225,6 +242,7 @@ watch(() => props.initialPendingOnly, value => {
 })
 function handleBack() {
   if (historyPanel.value?.handleBack?.() === true) return true
+  if (ignoreDialog.value && !retryId.value) { ignoreDialog.value = false; ignoreJob.value = null; return true }
   if (dismissAllDialog.value && !retryId.value) { dismissAllDialog.value = false; return true }
   if (actionDialog.value && !retryId.value) { actionDialog.value = false; return true }
   return false
@@ -316,7 +334,7 @@ defineExpose({ refresh: load, refreshing: computed(() => loading.value || histor
           <div v-if="job.review?.dismiss_allowed" class="text-caption text-medium-emphasis">忽略后不再提醒，历史保留。</div>
           <div class="dm-sync-actions dm-history-actions">
             <VBtn color="warning" variant="tonal" size="small" title="按原有范围重新核验，确认后继续重试" :loading="retryId === job.id && actionKind === 'retry'" :disabled="!props.canManage || !enabled || Boolean(retryId) || job.review?.retry_allowed === false" @click="requestAction('retry', job)">核验重试</VBtn>
-            <VBtn v-if="job.review?.dismiss_allowed" variant="text" size="small" title="忽略本条失败记录，不再提醒，历史保留" :loading="retryId === job.id && actionKind === 'ignore'" :disabled="!props.canManage || Boolean(retryId)" @click="ignore(job)">忽略记录</VBtn>
+            <VBtn v-if="job.review?.dismiss_allowed" variant="text" size="small" title="忽略本条失败记录，不再提醒，历史保留" :loading="retryId === job.id && actionKind === 'ignore'" :disabled="!props.canManage || Boolean(retryId)" @click="requestIgnore(job)">忽略记录</VBtn>
           </div>
         </div>
       </HistoryRow>
@@ -336,6 +354,23 @@ defineExpose({ refresh: load, refreshing: computed(() => loading.value || histor
         </VCard>
       </VDialog>
     </template>
+      <VDialog v-model="ignoreDialog" max-width="520" scrollable :persistent="Boolean(retryId)">
+        <VCard class="dm-ui">
+          <VCardTitle class="dm-dialog-title">确认忽略记录<VSpacer /><VBtn icon="mdi-close" variant="text" size="small" aria-label="关闭" :disabled="Boolean(retryId)" @click="ignoreDialog = false; ignoreJob = null" /></VCardTitle>
+          <VDivider />
+          <VCardText class="dm-dialog-body">
+            <div class="font-weight-medium mb-3">{{ ignoreJob?.event?.name || '媒体删除' }}</div>
+            <div>忽略后不再提醒，历史记录保留；不会删除文件或种子。</div>
+            <VAlert v-if="ignoreJob?.error" type="warning" variant="tonal" density="compact" class="mt-3">{{ ignoreJob.error }}</VAlert>
+            <VAlert v-if="ignoreJob?.review?.dismiss_reason" type="info" variant="tonal" density="compact" class="mt-3">{{ ignoreJob.review.dismiss_reason }}</VAlert>
+            <VAlert v-if="actionError" type="warning" variant="tonal" density="compact" class="mt-3">{{ actionError }}</VAlert>
+          </VCardText>
+          <VDivider />
+          <VCardActions class="dm-dialog-actions"><VSpacer /><VBtn variant="text" :disabled="Boolean(retryId)" @click="ignoreDialog = false; ignoreJob = null">取消</VBtn>
+            <VBtn color="warning" variant="tonal" :loading="retryId === ignoreJob?.id && actionKind === 'ignore'" :disabled="!props.canManage || Boolean(retryId)" @click="confirmIgnore">确认忽略记录</VBtn>
+          </VCardActions>
+        </VCard>
+      </VDialog>
       <VDialog v-model="dismissAllDialog" max-width="520" scrollable :persistent="Boolean(retryId)">
         <VCard class="dm-ui">
           <VCardTitle class="dm-dialog-title">忽略可忽略项<VSpacer /><VBtn icon="mdi-close" variant="text" size="small" aria-label="关闭" :disabled="Boolean(retryId)" @click="dismissAllDialog = false" /></VCardTitle>

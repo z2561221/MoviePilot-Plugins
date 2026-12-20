@@ -11,7 +11,7 @@ export function createHostEntry(Component, { closeContainer = false } = {}) {
     emits: ['close', 'switch', 'save', 'layout'],
     setup(props, { attrs, emit }) {
       const child = ref(null)
-      const host = usePluginHost(props, { onBack: () => child.value?.handleBack?.() === true })
+      const host = usePluginHost(props, { onBack: () => child.value?.handleBack?.() ?? false })
       const identity = ref(0)
       const client = shallowRef(null)
       watch(() => [host.sdk, host.api, host.pluginId, host.active], () => {

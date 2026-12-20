@@ -79,6 +79,7 @@
 .dm-switch-row + .dm-switch-row { border-top: 1px solid rgba(var(--v-theme-on-surface), .07); }
 .dm-switch-row > .v-switch { flex: none; justify-self: end; }
 .dm-switch-row .v-selection-control { min-height: 32px; }
+.dm-ui .dm-switch-group .dm-switch-row > .v-switch .v-selection-control { min-height: 32px; }
 .dm-switch-row > span { min-width: 0; overflow-wrap: anywhere; }
 .dm-section-heading { display: flex; align-items: center; gap: 4px; margin-bottom: 8px; }
 .dm-section-heading > .dm-section-title { margin: 0; }

@@ -34,7 +34,9 @@ test('history summaries match the sample density and keep the full record in exp
   const narrow = rules.find(rule => rule.selector === '.dm-history-summary' && rule.parent.name === 'container').values
   assert(narrow['grid-template-columns'].includes('minmax(0, 1fr)'))
   assert.equal(narrow.height, '100%')
-  assert.equal(rules.find(rule => rule.selector === '.dm-history-row' && rule.parent.name === 'container').values.height, '73px')
+  const mobileRow = rules.find(rule => rule.selector === '.dm-history-row' && rule.parent.name === 'container').values
+  assert.equal(mobileRow.height, 'auto')
+  assert.equal(mobileRow['min-height'], '73px')
   assert.equal(rules.some(rule => rule.selector === '.dm-history-panel .dm-history-summary'), false)
   const name = rules.find(rule => rule.selector === '.dm-history-name, .dm-history-caption-line').values
   assert.equal(name['white-space'], 'nowrap')
@@ -64,7 +66,7 @@ test('history scrolling stays available without a track and the review dialog gi
   const config = readFileSync(resolve(frontend, 'src/components/Config.vue'), 'utf8')
   const { descriptor } = compiler.parse(config, { filename: 'Config.vue' })
   assert.equal(descriptor.styles.length, 0)
-  const content = styleRules(readFileSync(resolve(frontend, 'src/components/ui-standard-2.css'), 'utf8'), 'ui-standard-2.css').find(rule => rule.selector === '.dm-review-dialog .dm-review-content').values
+  const content = styleRules(readFileSync(resolve(frontend, 'src/components/ui-standard-2.css'), 'utf8'), 'ui-standard-2.css').find(rule => rule.selector === '.dm-ui .dm-review-dialog.dm-review-dialog .dm-review-content.dm-review-content').values
   assert.equal(content.display, 'flex')
   assert.equal(content['flex-direction'], 'column')
   assert.equal(content['min-height'], '0')

@@ -232,7 +232,19 @@ async function run() {
   if (!status.value.active || dirty.value || scanning.value) return
   await action('run', async current => { const response = await postApi('auto_delete/run'); if (owns(current)) message.value = response.message || '扫描已受理，请查看自动删除记录。' })
 }
-async function stop() { await action('stop', async current => { const response = await postApi('auto_delete/stop'); if (owns(current)) { publishSettings(response); message.value = '自动删除已停止，原有暂停保护继续保留。' } }) }
+async function stop() {
+  await action('stop', async current => {
+    const response = await postApi('auto_delete/stop')
+    if (!owns(current)) return
+    revision.value = response.revision
+    if (!dirty.value) {
+      settings.value = copy(response.settings)
+      saved.value = JSON.stringify(settings.value)
+      emit('saved', { ...Object.fromEntries(Object.entries(settings.value).map(([key, value]) => ['auto_delete_' + key, copy(value)])), auto_delete_config_revision: response.revision })
+    }
+    message.value = '自动删除已停止，原有暂停保护继续保留。'
+  })
+}
 async function beginConfirm(rule) {
   if (dirty.value) { error.value = '请先保存规则，再确认当前生效配置。'; return }
   await action('confirm-load', async current => {

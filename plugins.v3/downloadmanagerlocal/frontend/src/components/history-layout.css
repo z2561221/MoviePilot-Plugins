@@ -51,7 +51,7 @@
 .dm-history-expanded > .dm-history-entry-meta { margin: 0 0 6px; }
 @container dm-history (max-width: 32rem) {
   .dm-history-headrow { display: none; }
-  .dm-history-row { height: 73px; }
+  .dm-history-row { height: auto; min-height: 73px; }
   .dm-history-tools > .v-input { min-width: 0; flex: 1 1 150px; }
   .dm-history-summary {
     grid-template-columns: minmax(0, 1fr) var(--dm-history-status-track) 4em;

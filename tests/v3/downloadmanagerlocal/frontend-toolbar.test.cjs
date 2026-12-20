@@ -97,7 +97,7 @@ for (const name of ['Config', 'Page']) {
     for (const showSwitch of [true, false]) {
       const app = vue.createSSRApp({ render, setup: () => ({
         form: { enabled: true }, props: { show_switch: showSwitch }, saving: false, controlId: 'toolbar-contract',
-        canManage: true, activeLoading: name === 'Page', emit() {}, refreshActive() {},
+        canManage: true, configHydrationLoading: false, activeLoading: name === 'Page', emit() {}, refreshActive() {}, switchToDetails() {},
       }) })
       app.use(await vuetify)
       const html = await renderToString(app)

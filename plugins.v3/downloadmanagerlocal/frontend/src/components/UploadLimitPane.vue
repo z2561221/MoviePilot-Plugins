@@ -8,6 +8,8 @@ const props = defineProps({
   api: { type: [Object, Function], default: null },
   pluginId: { type: String, required: true },
   canManage: { type: Boolean, default: false },
+  savedConfig: { type: Object, default: () => ({}) },
+  configHydrationReady: { type: Boolean, default: true },
   downloaderItems: { type: Array, default: () => [] },
   overview: { type: Object, default: null },
   activeMain: { type: String, default: '' },
@@ -46,6 +48,11 @@ const uploadSelectedDownloaders = computed(() => {
 const uploadMissingLimits = computed(() => uploadSelectedDownloaders.value.filter(
   item => !uploadDownloaderLimit(item.value),
 ))
+const uploadConfigDraftDirty = computed(() => {
+  const keys = new Set([...Object.keys(form.value || {}), ...Object.keys(props.savedConfig || {})]
+    .filter(key => key.startsWith('upload_limit_') && key !== 'upload_limit_site_rules'))
+  return [...keys].some(key => JSON.stringify(form.value?.[key]) !== JSON.stringify(props.savedConfig?.[key]))
+})
 const uploadLimit = computed(() => overview.value?.upload_limit || {})
 const uploadLimitDownloaderRows = computed(() => uploadLimit.value.downloaders || [])
 const uploadLimitSiteRows = computed(() => uploadLimit.value.sites || [])
@@ -313,6 +320,16 @@ async function scanUploadSites() {
 }
 
 async function reallocateUploadLimits() {
+  if (!props.configHydrationReady) {
+    uploadMessageStatus.value = 'warning'
+    uploadMessage.value = '配置仍在读取，请完成回填后再分配。'
+    return
+  }
+  if (uploadConfigDraftDirty.value) {
+    uploadMessageStatus.value = 'warning'
+    uploadMessage.value = '上传限速设置有未保存修改，请先保存配置再分配。'
+    return
+  }
   const owns = configRequestScope()
   uploadActionRunning.value = 'reallocate'
   uploadMessage.value = ''

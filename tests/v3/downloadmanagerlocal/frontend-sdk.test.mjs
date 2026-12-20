@@ -53,6 +53,23 @@ test('接口拒绝不重发，旧宿主能回退，返回委托随卸载清理',
  old.unmount()
 })
 
+test('host entry forwards asynchronous App back handling and applies the resolved consume decision',async()=>{
+ let back,finish,removed=0
+ const Child=vue.defineComponent({setup(_props,{expose}){
+  expose({handleBack:()=>new Promise(resolve=>{finish=resolve})});return()=>null
+ }})
+ const host=sdk({get:async()=>({})},{supports:cap=>cap==='navigation.back',navigation:{onBack:handler=>{back=handler;return()=>removed++}}})
+ const app=renderer.createApp(createHostEntry(Child),{hostSdk:host})
+ app.mount({})
+ try{
+  const result=back()
+  assert.equal(typeof result?.then,'function')
+  finish(true)
+  assert.equal(await result,true)
+ }finally{app.unmount()}
+ assert.equal(removed,1)
+})
+
 test('native layout events cross the host entry with their full payload', async () => {
  const layouts=[]
  const Child=vue.defineComponent({emits:['layout'],setup(_props,{emit}){

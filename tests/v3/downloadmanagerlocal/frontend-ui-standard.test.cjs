@@ -89,6 +89,7 @@ test('record dialog retains UI theme scope and its own narrow-container layout a
 test('retired UI selectors are removed and narrow desktop toolbars retain compact titles', () => {
   const config = source('Config.vue')
   const page = source('Page.vue')
+  assert.doesNotMatch(config, /dm-nav-status|navigationTone|moduleStatusLabel/)
   assert.doesNotMatch(config, /margin: -3px/)
   assert.doesNotMatch(page, /dm-neutral-icon|\.dm-overview-stat :deep\(\.v-avatar\)|grid-template-columns: 28px minmax\(0, 1fr\)/)
   assert.doesNotMatch(source('form-layout.css'), /dm-form-field--wide|dm-section-card--error/)
@@ -98,6 +99,19 @@ test('retired UI selectors are removed and narrow desktop toolbars retain compac
     && rule.parent.params === 'dm-ui (max-width: 760px)')
   assert.equal(title.nodes.find(node => node.prop === 'font-size').value, '16px')
   assert.equal(title.nodes.find(node => node.prop === 'margin-left').value, '12px')
+})
+
+test('desktop configuration and detail panes hide native scrollbar tracks while retaining scroll behavior', () => {
+  const tracks = rules.find(rule => rule.selector === '.dm-ui .dm-main, .dm-ui .dm-window, .dm-ui .dm-nav, .dm-ui .dm-side')
+  assert(tracks)
+  assert.equal(tracks.nodes.find(node => node.prop === 'scrollbar-width').value, 'none')
+  const webkit = rules.find(rule => rule.selector.split(/,\s*/).includes('.dm-ui .dm-main::-webkit-scrollbar'))
+  assert(webkit)
+  for (const selector of ['.dm-ui .dm-main::-webkit-scrollbar', '.dm-ui .dm-window::-webkit-scrollbar', '.dm-ui .dm-nav::-webkit-scrollbar', '.dm-ui .dm-side::-webkit-scrollbar']) {
+    assert(webkit.selector.split(/,\s*/).includes(selector))
+    assert.equal(webkit.nodes.find(node => node.prop === 'display').value, 'none')
+  }
+  assert.match(stylesheet, /\.dm-ui \.dm-main, \.dm-ui \.dm-window, \.dm-ui \.dm-nav, \.dm-ui \.dm-side \{[^}]*scrollbar-width: none/)
 })
 
 test('narrow desktop panes adapt configuration rows and metrics without relying on viewport width', () => {

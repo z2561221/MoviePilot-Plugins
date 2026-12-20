@@ -88,7 +88,7 @@ test('IYUU folded selectors retain all options, hidden selections and normal cle
 })
 
 function fixture(name, input = {}, options = {}) {
-  const reads = [], writes = [], timers = [], events = [], layouts = []
+  const reads = [], writes = [], timers = [], events = [], layouts = [], listeners = new Map()
   let stored = structuredClone(options.stored || input.initialConfig || {})
   const client = {
     ...(options.hydrate ? { get: async () => ({}) } : {}),
@@ -187,7 +187,11 @@ function fixture(name, input = {}, options = {}) {
     },
   })
   const savedGlobals = { document: global.document, window: global.window, setInterval: global.setInterval, clearInterval: global.clearInterval }
-  global.document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} }
+  global.document = { visibilityState: 'visible', addEventListener(name, callback) {
+    const callbacks = listeners.get(name) || new Set()
+    callbacks.add(callback)
+    listeners.set(name, callbacks)
+  }, removeEventListener(name, callback) { listeners.get(name)?.delete(callback) } }
   global.window = { setInterval: callback => (timers.push(callback), timers.length), clearInterval() {}, get localStorage() { return options.storage } }
   global.setInterval = callback => (timers.push(callback), timers.length)
   global.clearInterval = () => {}
@@ -199,7 +203,7 @@ function fixture(name, input = {}, options = {}) {
   const all = (predicate, node = container) => [...(predicate(node) ? [node] : []), ...node.children.flatMap(child => all(predicate, child))]
   const text = (node = container) => node.type === '#comment' ? '' : String(node.text || '') + node.children.map(text).join('')
   const label = node => node.props.label || (node.props['aria-labelledby'] ? text(all(target => target.props.id === node.props['aria-labelledby'])[0] || { type: '', children: [] }) : '')
-  return { props, reads, writes, events, layouts, warnings, errors, all, text, label, visible, refresh: () => instance.value?.refresh(), back: () => instance.value?.handleBack?.(), close() {
+  return { props, reads, writes, events, layouts, timers, listeners, warnings, errors, all, text, label, visible, refresh: () => instance.value?.refresh(), back: () => instance.value?.handleBack?.(), close() {
     app.unmount()
     Object.assign(global, savedGlobals)
   } }
@@ -562,7 +566,7 @@ test('configuration renders real numbered pipeline and all three-part module car
   } finally { view.close() }
 })
 
-test('configuration status dots keep titles intact and drafts retain their pending-save state', async () => {
+test('configuration sidebar hides status dots and overview retains draft status', async () => {
   const view = fixture('Config', { initialConfig: { enabled: true, transfer_enabled: true } }, { modules: [
     { key: 'transfer', enabled: true, state: 'running', detail: '等待转种完成' },
     { key: 'iyuu', enabled: true, state: 'idle' },
@@ -576,7 +580,7 @@ test('configuration status dots keep titles intact and drafts retain their pendi
   try {
     await settle()
     const dots = view.all(node => String(node.props.class || '').includes('dm-nav-status'))
-    assert(dots.every(node => node.props.role === 'img' && node.props.title === node.props['aria-label'] && node.props['aria-label'] && node.props['aria-hidden'] === undefined && view.text(node) === ''))
+    assert.equal(dots.length, 0)
     const status = key => view.all(node => node.type === 'VChip', view.all(node => node.props['data-module'] === key)[0])[0]
     for (const [key, label, color] of [
       ['transfer', '已启用', 'default'], ['iyuu', '已启用', 'default'], ['upload', '已启用', 'default'],
@@ -587,7 +591,6 @@ test('configuration status dots keep titles intact and drafts retain their pendi
       assert.equal(status(key).props.color, color)
     }
     assert.doesNotMatch(view.text(), /待触发|待获取|运行中/)
-    assert(dots.some(node => node.props['data-tone'] === 'warning'))
     const review = view.all(node => node.props['data-review-module'] === 'sync_delete')[0]
     assert.equal(review.props.size, 'small')
     assert.equal(review.props.variant, 'text')
@@ -1607,7 +1610,7 @@ const unstartedJob = () => ({ id: 'old', state: 'failed', event: { name: '旧媒
   error: '关联任务已不存在，无需删除', plan: null,
   review: { revision: 'a'.repeat(64), retry_allowed: false, retry_reason: '旧配置已变化', dismiss_allowed: true } })
 
-test('ignore immediately removes the reminder without a reason or dialog; read-only access writes nothing', async () => {
+test('single ignore requires confirmation with the affected failure reason; read-only access writes nothing', async () => {
   const jobs = [unstartedJob()]
   const view = fixture('SyncDeletePane', { mode: 'history', initialPendingOnly: true }, { jobs,
     post: async (_path, body) => { jobs[0].state = 'dismissed'; return { job_id: body.job_id, state: 'dismissed' } },
@@ -1621,6 +1624,11 @@ test('ignore immediately removes the reminder without a reason or dialog; read-o
     assert(!view.text().includes('结束处理'))
     assert(!view.all(node => node.props.label === '结束原因').length)
     await button('忽略记录').props.onClick()
+    await settle()
+    assert.equal(view.writes.length, 0)
+    assert(view.text().includes('确认忽略记录'))
+    assert(view.text().includes('关联任务已不存在，无需删除'))
+    await button('确认忽略记录').props.onClick()
     await settle()
     assert.deepEqual(view.writes, [{ path: 'sync_delete/dismiss', body: {
       job_id: 'old', expected_revision: 'a'.repeat(64),
@@ -1661,7 +1669,8 @@ test('duplicate ignore cannot send a second request and late result cannot repor
     await settle()
     const button = title => view.all(node => node.type === 'VBtn' && view.text(node) === title && view.visible(node))[0]
     await openHistoryRow(view)
-    const ignore = button('忽略记录')
+    await button('忽略记录').props.onClick()
+    const ignore = button('确认忽略记录')
     const action = ignore.props.onClick()
     await ignore.props.onClick()
     await settle()
@@ -1688,10 +1697,12 @@ test('rejected ignore keeps the reminder visible and exposes the failure', async
     const button = view.all(node => node.type === 'VBtn' && view.text(node) === '忽略记录' && view.visible(node))[0]
     await button.props.onClick()
     await settle()
+    await view.all(node => node.type === 'VBtn' && view.text(node) === '确认忽略记录' && view.visible(node))[0].props.onClick()
+    await settle()
     assert(view.text().includes('记录已变化，请刷新后重试'))
     assert(view.text().includes('旧媒体'))
     assert(!view.text().includes('已忽略，历史记录保留'))
-    assert.equal(button.props.disabled, false)
+    assert.equal(view.all(node => node.type === 'VBtn' && view.text(node) === '确认忽略记录' && view.visible(node))[0].props.disabled, false)
     assert.deepEqual(view.errors, [])
   } finally { view.close() }
 })
@@ -1916,6 +1927,33 @@ test('failed or invalid hydration preserves the current draft and valid Web conf
     await settle()
     assert.equal(view.reads.includes(''), false)
     assert.equal(view.all(node => node.type === 'VSwitch' && view.label(node) === '启用插件')[0].props.modelValue, false)
+  } finally { view.close() }
+})
+
+test('failed App configuration hydration is visible and saving stays blocked until retry succeeds', async () => {
+  let fail = true
+  let stored = { enabled: true, transfer_enabled: true }
+  const view = fixture('Config', { hostSdk: {}, initialConfig: {} }, { hydrate: true,
+    get: { '': async () => { if (fail) throw new Error('private transport detail'); return structuredClone(stored) } },
+    put: async (_path, body) => { stored = structuredClone(body); return { success: true } },
+  })
+  try {
+    await settle()
+    const hydrationNotice = () => view.all(node => node.props['data-config-hydration-error'] && view.visible(node))[0]
+    const save = () => view.all(node => node.type === 'VBtn' && view.text(node) === '保存配置' && view.visible(node))[0]
+    const visibleHydrationAlert = () => view.all(node => node.type === 'VAlert' && view.text(node).includes('配置读取失败') && view.visible(node))[0]
+    assert(visibleHydrationAlert(), JSON.stringify({ reads: view.reads, warnings: view.warnings, errors: view.errors }))
+    assert(!view.text(visibleHydrationAlert()).includes('private transport detail'))
+    assert.equal(save().props.disabled, true)
+    await save().props.onClick()
+    assert.equal(view.writes.some(item => item.path.startsWith('plugin/')), false)
+    fail = false
+    await view.all(node => node.type === 'VBtn' && view.text(node) === '重试读取' && view.visible(node))[0].props.onClick()
+    await settle()
+    assert.equal(Boolean(visibleHydrationAlert()), false)
+    assert.equal(save().props.disabled, false)
+    assert.equal(view.all(node => node.type === 'VSwitch' && view.label(node) === '启用插件')[0].props.modelValue, true)
+    assert.deepEqual(view.errors, [])
   } finally { view.close() }
 })
 
@@ -2363,6 +2401,31 @@ test('manual overview refresh keeps confirmed cards visible with a thin progress
     await pending
     await settle()
     assert.equal(refresh().props.loading, false)
+  } finally { view.close() }
+})
+
+test('overview load failure never presents empty data as healthy and automatic recovery clears the old error', async () => {
+  let calls = 0
+  const view = fixture('Page', {}, { get: { overview: async () => {
+    calls++
+    if (calls === 1) throw new Error('first overview read failed')
+    if (calls === 2) throw new Error('automatic overview read failed')
+    return { cards: {}, modules: [] }
+  } } })
+  try {
+    await settle()
+    assert(view.text().includes('first overview read failed'))
+    assert(view.text().includes('总览数据暂不可用'))
+    assert.equal(view.all(node => String(node.props.class || '').includes('dm-overview-stat')).length, 0)
+    await view.timers.at(-1)()
+    await settle()
+    assert(view.text().includes('automatic overview read failed'))
+    assert.equal(view.all(node => String(node.props.class || '').includes('dm-overview-stat')).length, 0)
+    await view.timers.at(-1)()
+    await settle()
+    assert.equal(view.text().includes('automatic overview read failed'), false)
+    assert(view.all(node => String(node.props.class || '').includes('dm-overview-stat')).length > 0)
+    assert.deepEqual(view.errors, [])
   } finally { view.close() }
 })
 
@@ -3096,6 +3159,73 @@ test('parent save flushes the actual site editor before reading the live configu
     assert.equal(operations[0], 'upload_limit_site_rules_update')
     assert(operations.indexOf('read') > 0)
     assert.equal(stored.upload_limit_site_rules.测试站.limit_kib, 1234)
+    assert.deepEqual(view.errors, [])
+  } finally { view.close() }
+})
+
+test('details switch and App back wait for the same pending site policy save', async () => {
+  for (const transition of ['details', 'app-back']) {
+    const operations = []
+    const stored = { enabled: true, upload_limit_enabled: true, upload_limit_downloaders: ['QB'],
+      upload_limit_site_rules: { 测试站: { limit_kib: 10 } } }
+    const view = fixture('Config', { hostSdk: transition === 'app-back' ? {} : null, initialConfig: structuredClone(stored) }, {
+      hydrate: transition === 'app-back',
+      get: { '': async () => structuredClone(stored) },
+      post: (path, body) => {
+        operations.push(path)
+        if (path === 'upload_limit_site_rules_update') stored.upload_limit_site_rules = structuredClone(body.rules)
+        return { code: 0, rules: body.rules }
+      },
+    })
+    try {
+      await settle()
+      view.all(node => node.type === 'VListItem' && view.text(node) === '上传限速')[0].props.onClick()
+      await settle()
+      view.all(node => node.type === 'button' && view.text(node) === '站点策略')[0].props.onClick()
+      await settle()
+      view.all(node => node.props.label === '合计上限')[0].props['onUpdate:modelValue'](2345)
+      operations.length = 0
+      if (transition === 'details') {
+        await view.all(node => node.type === 'VBtn' && node.props['aria-label'] === '查看详情')[0].props.onClick()
+        assert.equal(view.events.at(-1), 'switch')
+      } else {
+        const result = view.back()
+        assert.equal(typeof result?.then, 'function')
+        assert.equal(await result, false)
+      }
+      assert.deepEqual(operations, ['upload_limit_site_rules_update'])
+      assert.equal(stored.upload_limit_site_rules.测试站.limit_kib, 2345)
+      assert.deepEqual(view.errors, [])
+    } finally { view.close() }
+  }
+})
+
+test('immediate upload allocation refuses an unsaved configuration draft', async () => {
+  const stored = { enabled: true, upload_limit_enabled: true, upload_limit_downloaders: ['QB'], upload_limit_grace_minutes: 30 }
+  const view = fixture('Config', { initialConfig: structuredClone(stored) }, {
+    overview: { cards: {}, modules: [], upload_limit: { enabled: true } },
+    get: { downloaders: async () => [{ title: 'qBittorrent', value: 'QB', type: 'qbittorrent' }] },
+    post: async path => { return path === 'upload_limit_reallocate' ? { code: 0, msg: '重新分配完成' } : { code: 0 } },
+  })
+  try {
+    await settle()
+    view.all(node => node.type === 'VListItem' && view.text(node) === '上传限速')[0].props.onClick()
+    await settle()
+    view.all(node => node.props.label === '新种宽限' && view.visible(node))[0].props['onUpdate:modelValue'](60)
+    await settle()
+    view.all(node => node.type === 'button' && view.text(node) === '运行状态' && view.visible(node))[0].props.onClick()
+    await settle()
+    const allocation = () => view.all(node => node.type === 'VBtn' && view.text(node) === '立即分配' && view.visible(node))[0]
+    assert.equal(allocation().props.disabled, false)
+    await allocation().props.onClick()
+    await settle()
+    assert.equal(view.writes.some(item => item.path === 'upload_limit_reallocate'), false)
+    assert(view.text().includes('未保存修改'))
+    await view.all(node => node.type === 'VBtn' && view.text(node) === '保存配置' && view.visible(node))[0].props.onClick()
+    await settle()
+    await allocation().props.onClick()
+    await settle()
+    assert.equal(view.writes.filter(item => item.path === 'upload_limit_reallocate').length, 1)
     assert.deepEqual(view.errors, [])
   } finally { view.close() }
 })

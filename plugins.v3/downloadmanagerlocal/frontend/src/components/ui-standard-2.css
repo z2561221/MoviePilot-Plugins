@@ -40,7 +40,9 @@
 .dm-ui .dm-history-time, .dm-ui code, .dm-ui textarea { font-family: var(--dm-mono); }
 .dm-ui .dm-history-expanded { border-inline-start: 2px solid rgba(var(--v-theme-primary), .35); }
 .dm-ui .dm-history-pagination { background: transparent; }
-.dm-ui .dm-main, .dm-ui .dm-window, .dm-ui .dm-nav, .dm-ui .dm-side { scrollbar-width: thin; }
+.dm-ui .dm-main, .dm-ui .dm-window, .dm-ui .dm-nav, .dm-ui .dm-side { scrollbar-width: none; }
+.dm-ui .dm-main::-webkit-scrollbar, .dm-ui .dm-window::-webkit-scrollbar,
+.dm-ui .dm-nav::-webkit-scrollbar, .dm-ui .dm-side::-webkit-scrollbar { display: none; }
 .dm-ui .dm-upload-usage { display: grid; gap: 10px; margin-top: 14px; }
 .dm-ui .dm-upload-usage-label { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 5px; font-size: 11px; color: rgba(var(--v-theme-on-surface), .6); }
 .dm-ui .dm-actions { border-top: 1px solid rgba(var(--v-theme-on-surface), .07); }
@@ -50,7 +52,8 @@
 .dm-ui .dm-dialog-actions > .v-btn { min-width: 7em; }
 .dm-review-dialog { height: min(760px, calc(100dvh - 48px)); display: flex; flex-direction: column; overflow: hidden; }
 .dm-review-dialog .dm-review-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: 0 0 auto; white-space: normal; }
-.dm-review-dialog .dm-review-content { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; overflow: hidden; }
+.dm-review-dialog .dm-review-content.dm-review-content { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; overflow: hidden; }
+.dm-ui .dm-review-dialog.dm-review-dialog .dm-review-content.dm-review-content { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; overflow: hidden; }
 .dm-config .dm-transfer-status-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; min-height: 28px; margin-bottom: 12px; font-size: 12px; }
 .dm-config .dm-transfer-draft-state { color: rgb(var(--v-theme-warning)); }
 .dm-config .dm-transfer-feedback { margin: 0 0 12px; font-size: 12px; line-height: 1.5; color: rgba(var(--v-theme-on-surface), .7); }
@@ -342,6 +345,7 @@
 }
 .dm-ui .dm-window--overview { overflow-y: hidden; scrollbar-width: none; }
 .dm-ui .dm-window--overview::-webkit-scrollbar { display: none; }
+.dm-config.dm-ui .dm-nav-status, .dm-config.dm-ui .dm-nav-status::before { display: none; content: none; }
 .dm-ui .dm-dialog-heading { display: flex; align-items: center; gap: 12px; }
 .dm-ui .dm-feature-card--link { cursor: pointer; }
 .dm-ui .dm-feature-card--link:hover { background: rgba(var(--v-theme-primary), .04); }
