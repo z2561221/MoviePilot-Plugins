@@ -288,6 +288,12 @@ def test_legacy_probe_declarations_and_all_send_paths(sdk_host, setup_services, 
         "buttons", "parse_mode", "disable_web_page_preview", "save_history",
     }
     assert plugin.chain.posts == []
+    assert selection.start("sample-profile", "sample-user", board())
+    selection_payload = plugin.messages[-1]
+    assert not RICH_KEYS.intersection(selection_payload)
+    assert selection_payload["parse_mode"] == "HTML"
+    assert len(selection_payload["buttons"][0]) == 5
+    assert selection_payload["text"].count("<code>") == 5
     session = repository.load_telegram_pending_session("sampletoken")
     assert selection._edit_session_terminal(session, "已处理")
     assert plugin.chain.chain_edits[-1] == {
@@ -326,11 +332,13 @@ def test_static_types_have_no_io_sensitive_data_or_shared_mutability(rich, monke
     monkeypatch.setattr(Path, "open", no_io)
     monkeypatch.setattr(socket, "socket", no_io)
     kinds = AgentRank.get_notification_types()
-    assert len(kinds) == 4
-    assert {item.type for item in kinds} == {"board_summary", "run_failure", "run_retry", "pending_notice"}
-    assert len({id(item.sample) for item in kinds}) == 4
-    assert len({id(item.sample.variables) for item in kinds}) == 4
-    assert len({id(item.sample.content.fields) for item in kinds}) == 4
+    assert len(kinds) == 5
+    assert {item.type for item in kinds} == {
+        "board_summary", "board_selection", "run_failure", "run_retry", "pending_notice",
+    }
+    assert len({id(item.sample) for item in kinds}) == 5
+    assert len({id(item.sample.variables) for item in kinds}) == 5
+    assert len({id(item.sample.content.fields) for item in kinds}) == 5
     for item in kinds:
         assert isinstance(item, PluginNotificationType)
         assert item.name and item.description
@@ -636,18 +644,48 @@ def test_pending_terminal_only_edits_without_buttons_and_never_posts(rich, setup
 
 
 def test_selection_post_keeps_cover_html_caption_and_five_three_buttons(rich, setup_services):
-    """即使支持富文本，榜单选片仍保留原榜首图片、紧凑说明和编号按钮。"""
-    plugin, _, selection, _ = setup_services
+    """交互榜单附结构化内容，同时保留 Telegram 图片说明和编号按钮。"""
+    plugin, repository, selection, _ = setup_services
     assert selection.start("sample-profile", "sample-user", board())
     payload = plugin.messages[0]
     assert payload["image"] == "https://image.example/backdrop.jpg"
     assert payload["parse_mode"] == "HTML"
     assert [len(row) for row in payload["buttons"]] == [5, 3]
     assert payload["text"].count("<code>") == 5
-    assert not RICH_KEYS.intersection(payload)
+    assert RICH_KEYS.issubset(payload)
+    assert payload["notice_type"] == "board_selection"
+    assert isinstance(payload["rich_content"], NotificationContent)
+    assert payload["rich_content"].title == payload["title"]
+    assert payload["rich_content"].fields[0].value == "0 / 5"
+    assert len(payload["rich_content"].blocks) == 5
+    assert "推荐：理由<推荐>&" in payload["rich_content"].blocks[0].text
+    assert payload["template_vars"] == {"selected_count": "0", "total": "5"}
     from app.plugins.agentrank.service.notification_format import caption_units
 
     assert caption_units(payload["title"], payload["text"], payload["link"]) < 1024
+    session = repository.load_telegram_session("sampletoken")
+    session.selected_ids = [session.candidate_ids[0]]
+    selection._post(session, board(), notice="已选中一部")
+    updated = plugin.messages[-1]
+    assert updated["rich_content"].fields[0].value == "1 / 5"
+    assert updated["rich_content"].blocks[0].title.startswith("✓")
+    assert updated["rich_content"].blocks[-1].title == "提示"
+
+
+def test_confirmation_interaction_success_sends_board_selection_rich_content(rich, setup_services):
+    """成功的 Telegram 交互分支也发结构化内容，不提前绕过富文本。"""
+    plugin, _, selection, _ = setup_services
+    service = NotificationService(plugin, interaction_service=selection)
+
+    assert service.send_confirmation("sample-user", board())
+
+    assert len(plugin.messages) == 1
+    payload = plugin.messages[0]
+    assert payload["notice_type"] == "board_selection"
+    assert isinstance(payload["rich_content"], NotificationContent)
+    assert payload["rich_content"].fields[0].value == "0 / 5"
+    assert payload["parse_mode"] == "HTML"
+    assert [len(row) for row in payload["buttons"]] == [5, 3]
 
 
 def test_telegram_sources_filter_switches_and_keep_monkeypatch_facade(setup_services, monkeypatch):

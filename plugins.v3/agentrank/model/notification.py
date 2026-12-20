@@ -181,7 +181,7 @@ def build_board_summary_card(*, agent_name, count, items, run_id="", link=""):
     name = _text(agent_name, 64)
     blocks = []
     for index, item in enumerate(islice(items or (), 5), 1):
-        def value(key, default=""):
+        def value(key, default="", item=item):
             """兼容字典样本和榜单领域对象，不读取任何外部数据。"""
             return item.get(key, default) if isinstance(item, dict) else getattr(item, key, default)
 
@@ -198,6 +198,49 @@ def build_board_summary_card(*, agent_name, count, items, run_id="", link=""):
         blocks=tuple(blocks), links=_links(link),
         variables={"agent_name": name, "count": total, "run_id": run},
         footer=f"请前往 {name} 手动订阅；此通知不会自动创建订阅。",
+    )
+
+
+def build_board_selection_card(*, title, selected_ids, items, link="", notice=""):
+    """构造可交互 Top 榜单的结构化内容，同时保留 Telegram 选择状态。"""
+    selected = {str(value or "").strip() for value in (selected_ids or ())}
+    selected.discard("")
+    ranked_items = list(islice(items or (), 5))
+    blocks = []
+    selected_count = 0
+    for index, item in enumerate(ranked_items, 1):
+        def value(key, default="", item=item):
+            """兼容字典样本与榜单领域对象。"""
+            return item.get(key, default) if isinstance(item, dict) else getattr(item, key, default)
+
+        candidate_id = str(value("candidate_id") or "").strip()
+        is_selected = bool(candidate_id and candidate_id in selected)
+        selected_count += int(is_selected)
+        rank = _text(value("rank", index), 8) or str(index)
+        item_title = _text(value("title"), 72) or "未命名条目"
+        year = _text(value("year"), 8)
+        heading = f"{rank}. {item_title}" + (f" · {year}" if year else "")
+        if is_selected:
+            heading = f"✓ {heading}"
+        reason = _text(value("reason"), 160) or "暂无推荐理由"
+        summary = _text(value("summary"), 180)
+        body = f"推荐：{reason}"
+        if summary and summary != reason:
+            body += f"\n简介：{summary}"
+        blocks.append((heading, body, True))
+
+    safe_notice = _text(notice, 100)
+    if safe_notice:
+        blocks.append(("提示", safe_notice, False))
+    total = len(ranked_items)
+    safe_title = _text(title, 120) or "榜单选择"
+    selected_value = f"{selected_count} / {total}"
+    return Card(
+        safe_title, "board_selection",
+        fields=(("已选", selected_value, False),),
+        blocks=tuple(blocks), links=_links(link),
+        variables={"selected_count": str(selected_count), "total": str(total)},
+        footer="点击编号选择，确认后创建订阅；完整简介见插件详情。",
     )
 
 

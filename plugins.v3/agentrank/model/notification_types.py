@@ -12,6 +12,11 @@ def build_notification_types():
             agent_name="示例推荐助手", count=1, run_id="sample-run",
             items=[{"rank": 1, "title": "示例作品", "reason": "叙事节奏紧凑", "summary": "一段关于探索的故事"}],
         )),
+        ("榜单交互选择", "可交互 Top 榜单的选择状态与推荐内容", fmt.build_board_selection_card(
+            title="示例推荐助手 · Top 01", selected_ids=("sample-candidate",),
+            items=[{"candidate_id": "sample-candidate", "rank": 1, "title": "示例作品",
+                    "reason": "叙事节奏紧凑", "summary": "一段关于探索的故事"}],
+        )),
         ("运行异常", "榜单运行异常与旧榜单保留状态", fmt.build_run_failure_card(
             agent_name="示例推荐助手", status="failed", status_label="运行失败", run_id="sample-run",
             message="暂未取得有效推荐结果，请稍后重试。", old_board_preserved=True,

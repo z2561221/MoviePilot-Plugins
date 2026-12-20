@@ -5,7 +5,7 @@ import logging
 import secrets
 import threading
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.schemas.types import MessageType, NotificationChannel
 
@@ -352,23 +352,40 @@ class TelegramSelectionService:
             session, board, notice, title=title, detail_link=detail_link
         )
         original_message_id = event_data.get("original_message_id")
-        self._plugin.post_message(
-            channel=NotificationChannel.Telegram,
-            source=event_data.get("source"),
-            mtype=resolve_notification_type(self._config, MessageType),
-            title=title,
-            text=text,
-            image=image,
-            link=detail_link,
-            username=session.username,
-            targets={"telegram_userid": session.telegram_userid},
-            buttons=buttons,
-            original_message_id=original_message_id,
-            original_chat_id=event_data.get("original_chat_id"),
-            parse_mode="HTML",
-            disable_web_page_preview=True,
-            save_history=not bool(original_message_id),
-        )
+        payload = {
+            "channel": NotificationChannel.Telegram,
+            "source": event_data.get("source"),
+            "mtype": resolve_notification_type(self._config, MessageType),
+            "title": title,
+            "text": text,
+            "image": image,
+            "link": detail_link,
+            "username": session.username,
+            "targets": {"telegram_userid": session.telegram_userid},
+            "buttons": buttons,
+            "original_message_id": original_message_id,
+            "original_chat_id": event_data.get("original_chat_id"),
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+            "save_history": not bool(original_message_id),
+        }
+        if notice_format.supports_rich_plugin_notice():
+            item_map = self._item_map(board)
+            items = [
+                item_map[candidate_id]
+                for candidate_id in session.candidate_ids
+                if candidate_id in item_map
+            ]
+            card = notice_format.build_board_selection_card(
+                title=title, selected_ids=session.selected_ids, items=items,
+                link=detail_link, notice=notice,
+            )
+            rich_payload = card.rich_payload()
+            # Web/AppPush consume the structured content; Telegram still needs its
+            # bounded HTML caption and callback buttons from the legacy payload.
+            rich_payload["text"] = text
+            payload.update(rich_payload)
+        self._plugin.post_message(**payload)
 
     def _post_terminal(
         self,
