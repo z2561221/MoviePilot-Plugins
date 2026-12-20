@@ -42,6 +42,20 @@ def test_warm_page_reads_one_detail_page_and_receipt_changes_rebuild_counts():
     assert changed["items"][0]["target_hash"] == "100"
 
 
+def test_progress_heartbeat_does_not_rebuild_result_page_index():
+    """任务进度心跳变化不能触发所有结果页索引重建。"""
+    plugin, stored, reads, task_id = fixture_store()
+    reseed.results(plugin, task_id, 0, 15)
+    reads.clear()
+    stored["reseed_task"]["updated_at"] += 60
+    stored["reseed_task"]["phase"] = "正在导出 Pieces 元数据"
+
+    result = reseed.results(plugin, task_id, 100, 15)
+
+    assert result["items"][0]["target_hash"] == "100"
+    assert sum(count for key, count in reads.items() if key.startswith("reseed_result_")) == 1
+
+
 def test_missing_selected_page_is_not_hidden_by_cached_index():
     plugin, stored, _, task_id = fixture_store()
     reseed.results(plugin, task_id, 0, 15)

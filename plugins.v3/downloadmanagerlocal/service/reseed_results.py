@@ -78,13 +78,23 @@ def _history_page(plugin, task, page, archived):
         return reseed_history.page_rows(plugin, task, page, current.get("task_id") != task["task_id"])
 
 
+def _result_index_revision(task, archived, receipts, verifications):
+    """索引只依赖投影与分页面真正使用的任务字段，不依赖进度心跳。"""
+    identity = {
+        "task_id": task.get("task_id"),
+        "created_at": task.get("created_at", 0),
+        "result_count": task.get("result_count", 0),
+    }
+    return hashlib.sha256(json.dumps(
+        [identity, archived, receipts, verifications], sort_keys=True, ensure_ascii=False,
+    ).encode()).digest()
+
+
 def page_results(plugin, task, archived, offset, limit, state, verifications, cause="all", *,
                  receipt_snapshot=None, history_snapshot=False):
     """首次逐页建字节索引，后续只读本页详情；实例最多保留一个索引。"""
     receipts = reseed_history.receipts(plugin, task["task_id"]) if receipt_snapshot is None else receipt_snapshot
-    revision = hashlib.sha256(json.dumps(
-        [task, archived, receipts, verifications], sort_keys=True, ensure_ascii=False,
-    ).encode()).digest()
+    revision = _result_index_revision(task, archived, receipts, verifications)
     cached = getattr(plugin, "_reseed_result_index", None)
     if cached is None or cached[0] != revision:
         codes = bytearray()

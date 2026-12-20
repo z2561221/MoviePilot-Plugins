@@ -16,10 +16,8 @@ def capture_relations(runtime, snapshot):
     """实际处置批次只读取一次关联索引，随后按精确 key 回读原记录。"""
     from .sync_delete_planner import relation_records
 
-    # A same-round child retirement mutates the persisted iyuu_* list. Refresh
-    # the source snapshot for every child so the next child is not compared
-    # against a stale full relation list.
-    runtime.relations = relation_records(runtime.plugin)
+    if runtime.relations is None:
+        runtime.relations = relation_records(runtime.plugin)
     result = {}
     for key, value in runtime.relations.items():
         if isinstance(value, dict) and value.get("to_download") == snapshot.downloader and value.get("to_download_id") == snapshot.hash:
@@ -49,6 +47,7 @@ def retire_relations(runtime, snapshot, job, originals):
             value = deepcopy(original)
             value["auto_delete_retired"] = {"job_id": job["id"], "target_identity": snapshot.identity}
             store.write(key, value)
+            runtime.relations.pop(key, None)
             retirement["links"].append({"kind": "transfer", "source_downloader": source_name,
                                          "source_hash": source_hash, "target_downloader": snapshot.downloader,
                                          "target_hash": snapshot.hash})
@@ -59,6 +58,10 @@ def retire_relations(runtime, snapshot, job, originals):
                 if hashes:
                     remaining.append({**row, "torrents": hashes})
             store.write(key, remaining)
+            runtime.relations[key] = [
+                {"downloader": row["downloader"], "torrents": deepcopy(row["torrents"])}
+                for row in remaining
+            ]
             retirement["links"].append({"kind": "iyuu", "source_downloader": "", "source_hash": key[5:],
                                          "target_downloader": snapshot.downloader, "target_hash": snapshot.hash})
     with store.lock:
