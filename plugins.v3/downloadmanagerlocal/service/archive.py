@@ -225,7 +225,7 @@ def list_rename_archive(plugin, page: int = 1, page_size: int = 15) -> dict:
         reverse=True,
     )
     page = max(1, int(page or 1))
-    page_size = max(1, int(page_size or 15))
+    page_size = min(100, max(1, int(page_size or 15)))
     total = len(all_items)
     start = (page - 1) * page_size
     return {

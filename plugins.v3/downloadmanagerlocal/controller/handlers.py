@@ -76,6 +76,7 @@ from ..service.upload_limiter import (
 from ..storage.rename_history import page as rename_page
 from ..storage.rename_history import save_records
 from ..utils.config import is_iyuu_active, is_speed_monitor_active
+from ..utils.sensitive import sanitize_error
 
 BusinessModelT = TypeVar("BusinessModelT", bound=ApiBusinessModel)
 
@@ -125,7 +126,7 @@ def _operation_response(
     code = int(getattr(data, "code", 0) or 0)
     message = str(getattr(data, "msg", "") or "")
     return schemas.Response[model_type](
-        success=code != 1,
+        success=code == 0,
         message=message,
         data=data,
     )
@@ -133,8 +134,28 @@ def _operation_response(
 
 def _raise_query_error(summary: str, error: Exception) -> None:
     """把查询端点异常转换为明确的 HTTP 500。"""
-    logger.error(f"{summary}: {error}")
-    raise HTTPException(status_code=500, detail=str(error)) from error
+    message = sanitize_error(error)
+    logger.error(f"{summary}: {message}")
+    raise HTTPException(status_code=500, detail=message) from None
+
+
+def _scan_result(result: dict, *success_fields: str) -> dict:
+    """保留已生效结果，将每台下载器错误规范为结构化记录。"""
+    payload = dict(result)
+    payload["errors"] = [
+        {"downloader": str(error.get("downloader") or ""),
+         "message": sanitize_error(error.get("message") or "未知错误")}
+        if isinstance(error, dict) else {"downloader": "", "message": sanitize_error(error)}
+        for error in result.get("errors") or []
+    ]
+    if payload["errors"]:
+        if any(payload.get(key) for key in success_fields):
+            payload["code"] = 2
+            payload["msg"] = "部分下载器失败，已保留成功结果"
+        else:
+            payload["code"] = 1
+            payload["msg"] = "所选下载器均未能完成扫描"
+    return payload
 
 
 def _speed_monitor_overview(plugin):
@@ -248,9 +269,9 @@ def api_retry_renames(plugin):
     try:
         return _operation_response(plugin._retry_pending_renames(), RetryRenamesResult)
     except Exception as e:
-        logger.error(f"一键补刀失败: {e}")
+        logger.error(f"一键补刀失败: {sanitize_error(e)}")
         return _operation_response(
-            {"code": 1, "msg": f"补刀失败: {e}", "history": 0, "dirty": 0, "total": 0},
+            {"code": 1, "msg": f"补刀失败: {sanitize_error(e)}", "history": 0, "dirty": 0, "total": 0},
             RetryRenamesResult,
         )
 
@@ -260,9 +281,9 @@ def api_retry_rename(plugin, hash: str = ""):
     try:
         return _operation_response(plugin._retry_rename(hash), HashActionResult)
     except Exception as e:
-        logger.error(f"单条补刀失败: {e}")
+        logger.error(f"单条补刀失败: {sanitize_error(e)}")
         return _operation_response(
-            {"code": 1, "msg": f"补刀失败: {e}", "hash": hash or ""},
+            {"code": 1, "msg": f"补刀失败: {sanitize_error(e)}", "hash": hash or ""},
             HashActionResult,
         )
 
@@ -366,9 +387,9 @@ def api_reset_speed_monitor_baseline(plugin, payload: ResetBaselineRequest):
             ResetBaselineResult,
         )
     except Exception as e:
-        logger.error(f"速度基准重置失败: {e}")
+        logger.error(f"速度基准重置失败: {sanitize_error(e)}")
         return _operation_response(
-            {"code": 1, "msg": f"重置失败: {e}", "success": False},
+            {"code": 1, "msg": f"重置失败: {sanitize_error(e)}", "success": False},
             ResetBaselineResult,
         )
 
@@ -387,14 +408,19 @@ def api_upload_limit_reallocate(plugin, payload: EmptyRequest | None = None):
     """立即执行一轮上传额度重新分配。"""
     try:
         result = run_upload_limit_cycle(plugin, reason="manual")
+        errors = result.get("errors") or []
+        applied = bool(result.get("active")) or any(
+            not item.get("error") for item in result.get("downloaders") or []
+        )
+        code = (2 if applied else 1) if errors else int(result.get("code") or 0)
         return _operation_response(
-            {"code": 0 if not result.get("errors") else 2, "msg": "上传额度已重新分配", **result},
+            {**result, "code": code, "msg": "上传额度已重新分配" if code == 0 else "上传额度分配部分失败" if code == 2 else "上传额度分配失败"},
             UploadLimitReallocateResult,
         )
     except Exception as e:
-        logger.error(f"上传额度重新分配失败: {e}")
+        logger.error(f"上传额度重新分配失败: {sanitize_error(e)}")
         return _operation_response(
-            {"code": 1, "msg": f"重新分配失败: {e}"},
+            {"code": 1, "msg": f"重新分配失败: {sanitize_error(e)}"},
             UploadLimitReallocateResult,
         )
 
@@ -406,6 +432,9 @@ def api_upload_limit_site_tags(plugin, payload: UploadLimitSiteTagsRequest):
         result = scan_upload_limit_site_tags(
             plugin, request.get("downloaders")
         )
+        result = _scan_result(result, "items")
+        # 先核对响应，避免模型不匹配时写入规则后又返回通用失败。
+        UploadLimitSiteTagsResult.model_validate(result)
         request_rules = request.get("rules")
         rules = dict(
             request_rules
@@ -420,9 +449,9 @@ def api_upload_limit_site_tags(plugin, payload: UploadLimitSiteTagsRequest):
         result["msg"] = "站点标签扫描完成，策略已立即生效" if result.get("code") == 0 else result.get("msg")
         return _operation_response(result, UploadLimitSiteTagsResult)
     except Exception as e:
-        logger.error(f"上传限速站点标签扫描失败: {e}")
+        logger.error(f"上传限速站点标签扫描失败: {sanitize_error(e)}")
         return _operation_response(
-            {"code": 1, "msg": f"扫描失败: {e}", "items": [], "errors": [], "rules": {}},
+            {"code": 1, "msg": f"扫描失败: {sanitize_error(e)}", "items": [], "errors": [], "rules": {}},
             UploadLimitSiteTagsResult,
         )
 
@@ -441,9 +470,9 @@ def api_upload_limit_site_rules_update(plugin, payload: UploadLimitRulesRequest)
             UploadLimitRulesResult,
         )
     except Exception as e:
-        logger.error(f"上传限速站点策略保存失败: {e}")
+        logger.error(f"上传限速站点策略保存失败: {sanitize_error(e)}")
         return _operation_response(
-            {"code": 1, "msg": f"站点策略保存失败: {e}", "rules": {}},
+            {"code": 1, "msg": f"站点策略保存失败: {sanitize_error(e)}", "rules": {}},
             UploadLimitRulesResult,
         )
 
@@ -463,9 +492,9 @@ def api_upload_limit_disable_restore(plugin, payload: EmptyRequest | None = None
         result = restore_upload_limits(plugin)
         return _operation_response(result, UploadLimitDisableResult)
     except Exception as e:
-        logger.error(f"停用并恢复上传限速失败: {e}")
+        logger.error(f"停用并恢复上传限速失败: {sanitize_error(e)}")
         return _operation_response(
-            {"code": 1, "msg": f"停用恢复失败: {e}", "errors": [str(e)]},
+            {"code": 1, "msg": f"停用恢复失败: {sanitize_error(e)}", "errors": [sanitize_error(e)]},
             UploadLimitDisableResult,
         )
 
@@ -504,12 +533,13 @@ def api_tag_cleanup_scan(plugin, payload: TagCleanupScanRequest):
     """扫描所选 QB/TR 下载器并自动清理明确的临时标签。"""
     try:
         request = _request_dict(payload)
-        result = scan_and_clean_tags(plugin, request.get("downloaders") or [])
+        result = _scan_result(scan_and_clean_tags(plugin, request.get("downloaders") or []),
+                              "downloaders", "auto_removed")
         return _operation_response(result, TagCleanupScanResult)
     except Exception as e:
-        logger.error(f"标签清理扫描失败: {e}")
+        logger.error(f"标签清理扫描失败: {sanitize_error(e)}")
         return _operation_response(
-            {"code": 1, "msg": f"扫描失败: {e}", "downloaders": [], "auto_removed": [], "errors": []},
+            {"code": 1, "msg": f"扫描失败: {sanitize_error(e)}", "downloaders": [], "auto_removed": [], "errors": []},
             TagCleanupScanResult,
         )
 
@@ -521,9 +551,9 @@ def api_tag_cleanup_execute(plugin, payload: TagCleanupExecuteRequest):
         result = execute_tag_cleanup(plugin, request.get("removals") or [])
         return _operation_response(result, TagCleanupExecuteResult)
     except Exception as e:
-        logger.error(f"标签清理执行失败: {e}")
+        logger.error(f"标签清理执行失败: {sanitize_error(e)}")
         return _operation_response(
-            {"code": 1, "msg": f"清理失败: {e}", "removed": [], "failed": []},
+            {"code": 1, "msg": f"清理失败: {sanitize_error(e)}", "removed": [], "failed": []},
             TagCleanupExecuteResult,
         )
 
@@ -624,6 +654,8 @@ def api_delete_rename_history(plugin, hash: str = ""):
 
 def api_rename_archive(plugin, page: int = 1, page_size: int = 15):
     """返回补刀归档记录（支持分页）。"""
+    page = max(1, int(page or 1))
+    page_size = min(100, max(1, int(page_size or 15)))
     return RenamePageResult.model_validate(plugin.list_rename_archive(page, page_size))
 
 
@@ -687,8 +719,8 @@ def api_recovery_torrent(plugin, hash: str = ""):
             HashActionResult,
         )
     except Exception as e:
-        logger.error(f"种子恢复失败: {e}")
+        logger.error(f"种子恢复失败: {sanitize_error(e)}")
         return _operation_response(
-            {"code": 1, "msg": str(e), "hash": hash},
+            {"code": 1, "msg": sanitize_error(e), "hash": hash},
             HashActionResult,
         )

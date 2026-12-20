@@ -3,7 +3,6 @@
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
 
 from app.modules.filemanager.transhandler import TransHandler
 from app.schemas.types import MediaType
@@ -23,6 +22,7 @@ from ..utils.name_cleaner import (
     is_polluted_original_name,
 )
 from ..utils.official_tag import official_label
+from ..utils.sensitive import sanitize_error
 from ..utils.torrent_adapter import get_hash, get_label, get_save_path, get_tracker_urls
 from .activity import observed
 from .coordination import coordinated, operation_stopped
@@ -84,7 +84,7 @@ def _build_rename_meta(torrent_name: str, downloadhis=None) -> MetaInfo:
     return meta
 
 
-def format_torrent_name(template_string: str, meta: MetaBase, mediainfo) -> Optional[str]:
+def format_torrent_name(template_string: str, meta: MetaBase, mediainfo) -> str | None:
     """根据 Jinja2 模板格式化种子名称"""
     _clean_meta_for_rename(meta)
     handler = TransHandler()
@@ -208,7 +208,7 @@ def _add_torrent_file_candidates(candidates: list, seen: set, plugin, torrent_ha
                         candidates, seen, Path(_to_text(path_parts)).stem, "torrent_file", 8
                     )
     except Exception as e:
-        logger.warning(f"转移后重命名：读取原始种子名失败 hash={hash_text} file={torrent_file}: {e}")
+        logger.warning(f"转移后重命名：读取原始种子名失败 hash={hash_text} file={torrent_file}: {sanitize_error(e)}")
 
 
 def _add_rename_record_candidates(candidates: list, seen: set, plugin, torrent_hash: str) -> None:
@@ -474,9 +474,9 @@ def rename_torrent(plugin, dl, dl_type: str, torrent_hash: str, torrent_name: st
         save_rename_record(plugin, torrent_hash, torrent_name, str(new_name), True, "")
         return True
     except Exception as e:
-        logger.error(f"转移后重命名失败 hash={torrent_hash}: {e}")
+        logger.error(f"转移后重命名失败 hash={torrent_hash}: {sanitize_error(e)}")
         if not operation_stopped(plugin, generation):
-            save_rename_record(plugin, torrent_hash, torrent_name, torrent_name, False, str(e))
+            save_rename_record(plugin, torrent_hash, torrent_name, torrent_name, False, sanitize_error(e))
         return False
 
 
@@ -554,8 +554,8 @@ def retry_failed_renames(plugin, to_service):
             logger.info(f"补刀完成，成功 {summary['success']} 个，失败 {summary['failed']} 个")
         return summary
     except Exception as e:
-        logger.error(f"补刀失败: {e}")
-        summary["errors"].append(str(e))
+        logger.error(f"补刀失败: {sanitize_error(e)}")
+        summary["errors"].append(sanitize_error(e))
         return summary
 
 
@@ -666,11 +666,11 @@ def retry_rename_by_hash(plugin, to_service, torrent_hash: str):
             record_failure(hash_text, "", "TASK_NOT_FOUND", "未在目标下载器找到该种子")
         return {"code": 1, "msg": "未在目标下载器找到该种子", "hash": hash_text}
     except Exception as e:
-        logger.error(f"单条补刀失败 hash={hash_text}: {e}")
+        logger.error(f"单条补刀失败 hash={hash_text}: {sanitize_error(e)}")
         record_failure = getattr(plugin, "record_rename_failure", None)
         if callable(record_failure):
-            record_failure(hash_text, "", "UNKNOWN_ERROR", str(e))
-        return {"code": 1, "msg": f"补刀失败: {e}", "hash": hash_text}
+            record_failure(hash_text, "", "UNKNOWN_ERROR", sanitize_error(e))
+        return {"code": 1, "msg": f"补刀失败: {sanitize_error(e)}", "hash": hash_text}
 
 
 @coordinated(read_protection=False)
@@ -711,7 +711,7 @@ def rename_iyuu_torrent_by_source_record(plugin, dl, dl_type, torrent_hash, torr
         save_rename_record(plugin, torrent_hash, torrent_name, new_name, True, "")
         return new_name
     except Exception as e:
-        logger.error(f"IYUU 辅种重命名失败(复用母种) hash={torrent_hash}: {e}")
+        logger.error(f"IYUU 辅种重命名失败(复用母种) hash={torrent_hash}: {sanitize_error(e)}")
         return None
 
 

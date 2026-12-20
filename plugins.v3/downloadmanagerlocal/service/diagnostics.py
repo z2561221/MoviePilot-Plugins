@@ -8,6 +8,7 @@ from app.sdk.logging import logger
 
 from ..model.state import RENAME_RECORDS_KEY
 from ..utils.name_cleaner import is_dirty_renamed_torrent_name
+from ..utils.sensitive import sanitize_error
 
 
 def _bool_text(value) -> str:
@@ -38,8 +39,9 @@ def _service_status(plugin, name: str) -> dict:
         })
         return result
     except Exception as e:
-        logger.warning(f"诊断：检查下载器 {name} 失败: {e}")
-        result["message"] = str(e)
+        message = sanitize_error(e)
+        logger.warning(f"诊断：检查下载器 {sanitize_error(name)} 失败: {message}")
+        result["message"] = message
         return result
 
 
@@ -72,7 +74,7 @@ def _rename_history_stats(plugin) -> dict:
             {
                 "time": item.get("time", ""),
                 "hash": item.get("hash", ""),
-                "reason": item.get("reason", "") or "未知原因",
+                "reason": sanitize_error(item.get("reason", "")) or "未知原因",
                 "name": item.get("original_name", "") or item.get("after_name", ""),
             }
             for item in recent_failures
