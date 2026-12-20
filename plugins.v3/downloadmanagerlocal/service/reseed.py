@@ -691,10 +691,12 @@ def _source_metadata(execution, service, source, row):
 
 def _query_pieces(execution, service, sources, source_rows, sites, matched_sites):
     """按配置站点补查来源指纹，单站请求串行并持续保存冷却。"""
+    if execution.stopped() or execution.limit_reached():
+        return
     fingerprints = {}
     execution.save(f"读取 {service.name} 种子元数据")
     for source in sources:
-        if execution.stopped():
+        if execution.stopped() or execution.limit_reached():
             return
         if all(str(site["id"]) in matched_sites.get(source["hash"], set()) for site in sites):
             continue
@@ -714,7 +716,7 @@ def _query_pieces(execution, service, sources, source_rows, sites, matched_sites
             if not isinstance(error, _TorrentFileUnavailable):
                 _cache_pieces_failure(execution, source_key, source_site, row)
     for site in sites:
-        if execution.stopped():
+        if execution.stopped() or execution.limit_reached():
             return
         eligible = {}
         for fingerprint, entries in fingerprints.items():

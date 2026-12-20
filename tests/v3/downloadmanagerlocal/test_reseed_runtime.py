@@ -415,7 +415,8 @@ def test_transmission_missing_torrent_file_does_not_poison_pieces_failure_cache(
     plugin = SimpleNamespace(_pieces_torrent_paths=f"TR={tmp_path}", save_data=Mock(), get_data=lambda _: None)
     execution = SimpleNamespace(
         plugin=plugin, task={"preview": False}, metadata={}, empty_matches={},
-        stopped=lambda: False, save=Mock(), filtered=Mock(), record=Mock(return_value={}),
+        stopped=lambda: False, limit_reached=lambda: False,
+        save=Mock(), filtered=Mock(), record=Mock(return_value={}),
     )
     source = {"hash": "a" * 40, "source_binding": "https://tr.invalid"}
     service = SimpleNamespace(name="TR", type="transmission", instance=SimpleNamespace())
@@ -913,6 +914,22 @@ def test_new_round_cleans_previous_active_result_pages_after_archiving(environme
     assert all(f"reseed_result_{page}" in deleted for page in range(3))
     assert all(reseed_history.page_key(previous_id, page) in stored for page in range(3))
     assert all(f"reseed_result_{page}" not in stored for page in range(3))
+
+
+def test_pieces_scan_does_not_export_metadata_after_addition_limit_is_reached(monkeypatch):
+    execution = SimpleNamespace(
+        stopped=lambda: False,
+        limit_reached=lambda: True,
+        plugin=SimpleNamespace(_pieces_torrent_paths=""),
+        save=lambda _phase: pytest.fail("do not start a Pieces scan after quota exhaustion"),
+    )
+    monkeypatch.setattr(reseed, "_source_metadata", lambda *_: pytest.fail("metadata export must be skipped"))
+
+    reseed._query_pieces(
+        execution, SimpleNamespace(name="QB"),
+        [{"hash": "source", "source_binding": "qb::source"}],
+        {"source": {"hash": "source"}}, [{"id": "1"}], {},
+    )
 
 
 @pytest.mark.parametrize(("receipt", "state"), [(False, "failed"), (None, "pending")])
