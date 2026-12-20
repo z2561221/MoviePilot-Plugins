@@ -47,7 +47,16 @@ def remember_failure(plugin, info_hash, *, permanent=False, site=None, diagnosti
     ensure_iyuu_indexes(plugin)
     if not isinstance(info_hash, str) or not info_hash:
         return None
-    times = cache_times(plugin)
+    # This cache is instance-owned mutable runtime state. Updating its bounded
+    # indexes in place avoids cloning every existing hash and diagnostic on
+    # each new failure in a large library.
+    times = getattr(plugin, "_iyuu_failure_cache_times", None)
+    if not isinstance(times, dict):
+        times = {}
+        plugin._iyuu_failure_cache_times = times
+    for cache_kind, *_ in _KINDS:
+        if not isinstance(times.get(cache_kind), dict):
+            times[cache_kind] = {}
     if diagnostics is not None:
         detail = fields(diagnostics)
         reason = diagnostics.get("reason_code", "torrent_fetch_failed")
@@ -61,8 +70,13 @@ def remember_failure(plugin, info_hash, *, permanent=False, site=None, diagnosti
             reason == "torrent_unavailable" and detail["http_status"] in (404, 410) and streak >= 2
         )
         detail.update(reason_code=reason, streak=streak, site_fingerprint=fingerprint)
-        times.setdefault("details", {})[info_hash] = detail
-        times["details"] = dict(list(times["details"].items())[-10000:])
+        details = times.get("details")
+        if not isinstance(details, dict):
+            details = {}
+            times["details"] = details
+        details[info_hash] = detail
+        while len(details) > 10000:
+            del details[next(iter(details))]
     kind, attr, *_ = _KINDS[int(permanent)]
     values = getattr(plugin, attr)
     if info_hash not in values:
@@ -70,9 +84,6 @@ def remember_failure(plugin, info_hash, *, permanent=False, site=None, diagnosti
     evicted = values[:-10000]
     if evicted:
         del values[:-10000]
-    for cache_kind, *_ in _KINDS:
-        if not isinstance(times.get(cache_kind), dict):
-            times[cache_kind] = {}
     for key in evicted:
         if isinstance(key, str) and key not in values:
             times[kind].pop(key, None)

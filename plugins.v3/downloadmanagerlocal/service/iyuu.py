@@ -925,11 +925,15 @@ def _resume_iyuu_postprocess(plugin, generation) -> None:
             if error or torrents is None:
                 continue
             if not torrents:
-                # 提交前留下的意图经成功查询确认未落地，允许普通扫描再次提交。
-                if not item.get("download_id"):
-                    pending = _load_iyuu_pending(plugin)
-                    pending.pop(key, None)
-                    plugin.save_data(IYUU_PENDING_KEY, pending)
+                # 无论是提交前意图还是已确认目标，成功查询到目标消失都必须
+                # 收敛续办记录；已接受的目标后续消失不能永久占住下一轮配额。
+                pending = _load_iyuu_pending(plugin)
+                pending.pop(key, None)
+                plugin.save_data(IYUU_PENDING_KEY, pending)
+                if item.get("download_id"):
+                    record_receipt(plugin, item, "failed", "已确认目标后来消失，结束后处理续办",
+                                   "postprocess", "target_unavailable")
+                else:
                     record_receipt(plugin, item, "failed", "后续回查确认目标不存在，本次提交未落地",
                                    "submission", "submission_absent")
                 continue

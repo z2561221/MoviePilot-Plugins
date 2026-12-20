@@ -184,3 +184,29 @@ def test_cache_trim_also_bounds_timestamps():
         == 10000
     )
     assert "0" not in plugin._iyuu_failure_cache_times["transient"]
+
+
+def test_new_failure_updates_large_cache_without_deepcopy(monkeypatch):
+    """新增失败只改有界索引，不深拷贝一万条既有详情。"""
+    keys = [f"cached-{index}" for index in range(10000)]
+    plugin, _ = owner({
+        "iyuu_error_caches": keys,
+        TIMES: {
+            "transient": {key: NOW for key in keys},
+            "permanent": {},
+            "details": {key: {"reason_code": "torrent_fetch_failed"} for key in keys},
+        },
+    })
+    original_times = plugin._iyuu_failure_cache_times
+
+    def reject_copy(_value, _memo=None):
+        raise AssertionError("remember_failure must not deep-copy the full cache")
+
+    monkeypatch.setattr(iyuu_cache, "deepcopy", reject_copy)
+    iyuu_cache.remember_failure(plugin, "new-failure")
+
+    assert plugin._iyuu_failure_cache_times is original_times
+    assert len(plugin._iyuu_error_caches) == 10000
+    assert len(plugin._iyuu_failure_cache_times["transient"]) == 10000
+    assert "cached-0" not in plugin._iyuu_failure_cache_times["transient"]
+    assert plugin._iyuu_failure_cache_times["transient"]["new-failure"] == NOW

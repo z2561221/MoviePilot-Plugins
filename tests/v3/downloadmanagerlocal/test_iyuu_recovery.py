@@ -102,3 +102,33 @@ def test_accepted_target_recovers_without_duplicate_submission(monkeypatch, fail
     assert restored._iyuu_success == 1
     iyuu._resume_iyuu_postprocess(restored, 1)
     assert restored._iyuu_success == 1
+
+
+def test_accepted_target_confirmed_absent_releases_pending_intent(monkeypatch):
+    """已带真实 download_id 的目标回查确认消失后结束续办且留失败回执。"""
+    key = "QB::mother::" + TARGET_HASH
+    item = {
+        "downloader": "QB",
+        "expected_hash": TARGET_HASH,
+        "download_id": TARGET_HASH,
+        "hash": "mother",
+        "reseed_task_id": "fixture-round",
+    }
+    data = {IYUU_PENDING_KEY: {key: item}}
+    plugin = SimpleNamespace(
+        _event=threading.Event(),
+        _transfer_stop_generation=0,
+        get_data=lambda name=None: deepcopy(data.get(name)),
+        save_data=lambda name, value: data.__setitem__(name, deepcopy(value)),
+        service_info=lambda _name: SimpleNamespace(
+            type="qbittorrent",
+            instance=SimpleNamespace(get_torrents=lambda **_kwargs: ([], None)),
+        ),
+    )
+    receipts = []
+    monkeypatch.setattr(iyuu, "record_receipt", lambda *args: receipts.append(args[1:]))
+
+    iyuu._resume_iyuu_postprocess(plugin, 0)
+
+    assert data[IYUU_PENDING_KEY] == {}
+    assert receipts == [(item, "failed", "已确认目标后来消失，结束后处理续办", "postprocess", "target_unavailable")]
