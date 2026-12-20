@@ -48,11 +48,23 @@ def _read_index(plugin):
             except (OSError, UnicodeError, json.JSONDecodeError):
                 errors += 1
                 continue
-            for item in history if isinstance(history, list) else []:
+            if not isinstance(history, list):
+                errors += 1
+                continue
+            for item in history:
                 if not isinstance(item, dict):
                     continue
-                hashes = item.get("torrents") or []
-                for identity in [hashes] if isinstance(hashes, str) else hashes:
+                hashes = item.get("torrents")
+                if hashes is None:
+                    continue
+                if isinstance(hashes, str):
+                    identities = [hashes]
+                elif isinstance(hashes, list):
+                    identities = hashes
+                else:
+                    errors += 1
+                    continue
+                for identity in identities:
                     if isinstance(identity, str):
                         result.setdefault(identity, source)
     except (OSError, TypeError, ValueError):

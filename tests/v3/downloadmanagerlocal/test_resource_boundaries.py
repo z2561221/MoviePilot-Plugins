@@ -8,7 +8,10 @@ from types import SimpleNamespace
 from app.plugins.downloadmanagerlocal.adapter.speed_poll import poll_speed_tasks
 from app.plugins.downloadmanagerlocal.service import transfer
 from app.plugins.downloadmanagerlocal.service.coordination import operation_lock
-from app.plugins.downloadmanagerlocal.storage.iyuu_legacy_relations import legacy_scope, legacy_source_hash
+from app.plugins.downloadmanagerlocal.storage.iyuu_legacy_relations import (
+    legacy_scope,
+    legacy_source_hash,
+)
 
 
 def test_bulk_source_read_does_not_hold_operation_lock(monkeypatch):
@@ -74,6 +77,23 @@ def test_legacy_files_are_read_once_per_batch_and_reloaded_next_batch(tmp_path, 
     assert reads == ["iyuu_source.json"]
     run(plugin)
     assert len(reads) == 2
+
+
+def test_legacy_relation_with_malformed_torrents_does_not_hide_valid_rows(tmp_path):
+    (tmp_path / "iyuu_source.json").write_text(json.dumps([
+        {"torrents": 42},
+        {"torrents": ["valid-one", 99, "valid-two"]},
+        {"torrents": "valid-three"},
+    ]), encoding="utf-8")
+    plugin = SimpleNamespace(get_data_path=lambda: tmp_path)
+
+    @legacy_scope
+    def run(owner):
+        return [legacy_source_hash(owner, identity) for identity in (
+            "valid-one", "valid-two", "valid-three", "broken",
+        )]
+
+    assert run(plugin) == ["source", "source", "source", ""]
 
 
 def test_speed_session_model_keeps_legacy_import_identity_and_json_roundtrip():
