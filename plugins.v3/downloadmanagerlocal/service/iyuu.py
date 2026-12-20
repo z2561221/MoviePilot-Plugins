@@ -1191,6 +1191,7 @@ def append_iyuu_cache(cache_list: list, info_hash: str, downloader: str | None =
     key = success_cache_key(downloader, info_hash) if downloader else str(info_hash or "")
     if key and key not in cache_list:
         cache_list.append(key)
+        trim_seed_cache(cache_list)
 
 
 def trim_seed_cache(cache_list: list):

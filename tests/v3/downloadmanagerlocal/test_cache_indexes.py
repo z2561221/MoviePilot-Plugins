@@ -4,9 +4,15 @@ import json
 from copy import deepcopy
 from types import SimpleNamespace
 
+from app.plugins.downloadmanagerlocal.service.iyuu import (
+    append_iyuu_cache,
+    update_iyuu_config,
+)
 from app.plugins.downloadmanagerlocal.service.iyuu_cache import remember_failure
-from app.plugins.downloadmanagerlocal.service.iyuu import update_iyuu_config
-from app.plugins.downloadmanagerlocal.utils.indexed_cache import IndexedCache, ensure_iyuu_indexes
+from app.plugins.downloadmanagerlocal.utils.indexed_cache import (
+    IndexedCache,
+    ensure_iyuu_indexes,
+)
 
 
 def test_index_preserves_duplicate_order_json_and_mutation():
@@ -52,3 +58,13 @@ def test_saved_configuration_contains_plain_independent_lists():
     plugin._iyuu_error_caches.append("new")
     assert type(saved[0]["iyuu_error_caches"]) is list
     assert saved[0]["iyuu_error_caches"] == ["old"] and saved[0]["other"] == "kept"
+
+
+def test_success_cache_evicts_oldest_entry_when_appended():
+    cache = IndexedCache(f"TR::{index:040x}" for index in range(10000))
+
+    append_iyuu_cache(cache, "a" * 40, "QB")
+
+    assert len(cache) == 10000
+    assert "TR::0000000000000000000000000000000000000000" not in cache
+    assert "QB::" + "a" * 40 in cache
