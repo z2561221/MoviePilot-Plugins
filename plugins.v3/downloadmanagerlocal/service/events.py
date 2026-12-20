@@ -5,11 +5,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import pytz
-from apscheduler.jobstores.base import JobLookupError
-from apscheduler.schedulers.background import BackgroundScheduler
-
 from app.sdk.config import settings
 from app.sdk.logging import logger
+from apscheduler.jobstores.base import JobLookupError
+from apscheduler.schedulers.background import BackgroundScheduler
 
 from ..model.state import (
     TRANSFER_SCHEDULE_KEY,
@@ -208,7 +207,7 @@ def _run_scheduled_transfer(plugin, generation: int, run_time: datetime) -> None
         }
         _save_transfer_schedule(plugin, plugin._transfer_pending_runs)
     try:
-        plugin._delayed_transfer()
+        plugin._delayed_transfer(stop_generation=generation)
     finally:
         with plugin._transfer_schedule_lock:
             if _transfer_schedule_active(plugin, generation):

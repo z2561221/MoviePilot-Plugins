@@ -357,11 +357,13 @@ function loadArchive(page, scroll = false) {
 }
 
 async function selectTab(key, { pendingOnly = false } = {}) {
+  if (pageDisposed) return
   stopOverviewAutoRefresh()
   syncPendingOnly.value = pendingOnly
   activeTab.value = key
+  const owns = pageActionScope()
   await refreshActive()
-  syncOverviewAutoRefresh()
+  if (owns()) syncOverviewAutoRefresh()
 }
 
 function openSyncReview() {
@@ -418,7 +420,7 @@ function dispositionLabel(action) {
 }
 
 function isOverviewVisible() {
-  return activeTab.value === 'overview' && document.visibilityState === 'visible'
+  return !pageDisposed && activeTab.value === 'overview' && document.visibilityState === 'visible'
 }
 
 async function refreshVisibleOverview() {

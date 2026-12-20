@@ -91,7 +91,7 @@ function configRequestScope() {
   const revision = configDraftRevision
   const pluginId = props.pluginId
   const api = props.api
-  return () => !configDisposed && revision === configDraftRevision
+  return () => !configDisposed && !configHydrationController?.signal.aborted && revision === configDraftRevision
     && pluginId === props.pluginId && api === props.api
 }
 
@@ -195,7 +195,7 @@ const defaults = {
   pieces_torrent_paths: '', reseed_max_additions: 20,
   iyuu_sites: [], iyuu_nolabels: '', iyuu_nopaths: '',
   iyuu_size: 0, iyuu_auto_category: false,
-  iyuu_labelsafterseed: '🌱铺种', iyuu_categoryafterseed: '',
+  iyuu_labelsafterseed: '已整理,🌱铺种', iyuu_categoryafterseed: '',
   iyuu_clearcache: false,
   iyuu_retry_failed: true, iyuu_retry_hours: 24, iyuu_permanent_retry_days: 7,
   seed_autostart: true, seed_skipverify: false,
@@ -433,6 +433,27 @@ function configurationDraft(value) {
   return draft
 }
 watch(() => props.initialConfig, v => {
+  if (configMounted) {
+    // Late host hydration must retain edited fields and pending pane saves.
+    if (saving.value || iyuuSubmitting.value) return
+    cancelConfigHydration()
+    const next = configurationDraft(v)
+    for (const key of new Set([...Object.keys(form), ...Object.keys(next)])) {
+      if (JSON.stringify(form[key]) !== JSON.stringify(savedDraft.value[key])) continue
+      if (key in next) form[key] = next[key]
+      else delete form[key]
+    }
+    savedDraft.value = JSON.parse(JSON.stringify(next))
+    savedIYUUDraft.value = JSON.parse(JSON.stringify(next))
+    stopTransferStatusPolling()
+    transferStatusRequest++
+    transferStatusLoading.value = false
+    transferStatus.value = null
+    savedTransferDraft.value = null
+    void hydrateStoredConfig()
+    if (activeMain.value === 'transfer' && activeSub.value === 'basic') void loadTransferStatus(true)
+    return
+  }
   configDraftRevision++
   resetConfigRequests()
   Object.keys(form).forEach(k => delete form[k])
@@ -523,6 +544,7 @@ const iyuuRunDisabledReason = computed(() => {
   if (iyuuDraftDirty.value) return '辅种相关设置有未保存修改，请先保存配置'
   if (!form.enabled || !form.iyuu_enabled) return '请先启用插件和 IYUU 辅种'
   if (!String(form.iyuu_token || '').trim()) return '请先填写 IYUU Token'
+  if (!Array.isArray(form.iyuu_downloaders) || !form.iyuu_downloaders.length) return '请先选择辅种下载器'
   return ''
 })
 async function runIYUUOnce() {
@@ -537,15 +559,13 @@ async function runIYUUOnce() {
   try {
     const [stored, task] = await Promise.all([readStoredConfig(), getPluginApi(api, pluginId, 'reseed/status', { feedback: 'silent' })])
     if (!owns() || !canManage.value) return
-    if (!stored.enabled || !stored.iyuu_enabled || !String(stored.iyuu_token || '').trim()) throw new Error('已保存配置尚未启用 IYUU 辅种或缺少 Token')
-    if (stored.iyuu_onlyonce || stored.onlyonce || ['queued', 'running', 'stopping'].includes(task?.status)) throw new Error('已有任务等待执行或正在运行，请稍后再试')
-    const result = await api.put(`plugin/${pluginId}`, { ...stored, iyuu_onlyonce: true }, { feedback: 'silent' })
+    if (!stored.enabled || !stored.iyuu_enabled || !String(stored.iyuu_token || '').trim()
+      || !Array.isArray(stored.iyuu_downloaders) || !stored.iyuu_downloaders.length) throw new Error('已保存配置尚未启用 IYUU 辅种、缺少 Token 或辅种下载器')
+    if (stored.iyuu_onlyonce || stored.onlyonce || ['queued', 'running', 'cancelling'].includes(task?.status)) throw new Error('已有任务等待执行或正在运行，请稍后再试')
+    const result = await postPluginJsonApi(api, pluginId, 'reseed/run', {}, { feedback: 'silent' })
     if (!owns()) return
-    if (result?.success !== true) throw new Error('宿主未确认运行请求，请检查状态后重试')
+    if (!result?.task_id || !['queued', 'running'].includes(result.status)) throw new Error(result?.message || '宿主未确认运行请求，请检查状态后重试')
     accepted = true
-    const latest = await readStoredConfig()
-    if (!owns()) return
-    savedIYUUDraft.value = configurationDraft(latest)
     iyuuMessage.value = '已请求运行一轮 IYUU 辅种'
     void refreshOverview().catch(() => {})
   } catch (error) {
@@ -576,6 +596,9 @@ async function closeConfig() {
 async function saveConfig() {
   if (!canManage.value || saving.value || iyuuSubmitting.value || autoDeletePane.value?.busy || tagPane.value?.busy || uploadPane.value?.busy) return
   cancelConfigHydration()
+  stopTransferStatusPolling()
+  transferStatusRequest++
+  transferStatusLoading.value = false
   const owns = configRequestScope()
   const draft = JSON.parse(JSON.stringify(form))
   saving.value = true
@@ -616,12 +639,16 @@ async function saveConfig() {
       if (payload[key] && form[key] === draft[key]) form[key] = false
       if (payload[key]) draft[key] = false
     }
-    savedDraft.value = JSON.parse(JSON.stringify({ ...draft, ...payload, onlyonce: false, iyuu_onlyonce: false }))
+    // Keep untouched draft values as the comparison base when readback fails.
+    // Live values merged into the PUT were not edits made by this page.
+    savedDraft.value = JSON.parse(JSON.stringify(draft))
+    savedIYUUDraft.value = JSON.parse(JSON.stringify(draft))
+    savedTransferDraft.value = JSON.parse(JSON.stringify(draft))
     const latest = changed ? await readStoredConfig() : stored
     if (!owns()) return
     const refreshed = { ...defaults, ...latest }
     for (const key of new Set([...Object.keys(draft), ...Object.keys(refreshed)])) {
-      if (JSON.stringify(form[key]) !== JSON.stringify(draft[key]) && !key.startsWith('auto_delete_')) continue
+      if (JSON.stringify(form[key]) !== JSON.stringify(draft[key])) continue
       if (key in refreshed) form[key] = refreshed[key]
       else delete form[key]
     }
@@ -1005,7 +1032,7 @@ defineExpose({ handleBack, refresh: loadConfigResources })
               </div>
               <VRow class="dm-form-grid">
                 <VCol cols="12" md="6" class="dm-form-field"><VTextField :disabled="!canManage" v-model="form.iyuu_categoryafterseed" label="辅种后增加分类" placeholder="默认 / 兜底分类" density="compact" variant="outlined" hide-details /></VCol>
-                <VCol cols="12" md="6" class="dm-form-field"><VTextField :disabled="!canManage" v-model="form.iyuu_labelsafterseed" label="辅种后增加标签" placeholder="填写辅种标签" density="compact" variant="outlined" hide-details /></VCol>
+                <VCol cols="12" md="6" class="dm-form-field"><VTextField :disabled="!canManage" v-model="form.iyuu_labelsafterseed" label="辅种后增加标签" placeholder="已整理,🌱铺种" density="compact" variant="outlined" hide-details /></VCol>
               </VRow>
               <div class="dm-form-section-heading mt-4"><div class="dm-section-title">缓存维护</div></div>
               <div class="dm-switch-group">

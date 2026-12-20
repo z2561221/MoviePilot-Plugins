@@ -38,11 +38,11 @@ function fixture(options = {}) {
     },
     async put(path, body) {
       writes.push({ path, body, method: 'put' })
-      return { success: true }
+      return options.put ? options.put(path, body) : { success: true }
     },
   }
   const input = source.replace('defineExpose({ handleBack, refresh: loadConfigResources })',
-    'defineExpose({ handleBack, refresh: loadConfigResources, form, activeMain, activeSub, runTransferOnce, loadTransferStatus, transferStatus, transferSubmitting, transferDraftDirty, transferRunDisabledReason })')
+    'defineExpose({ handleBack, refresh: loadConfigResources, form, activeMain, activeSub, runTransferOnce, loadTransferStatus, transferStatus, transferSubmitting, transferDraftDirty, transferRunDisabledReason, saveConfig, savedDraft, savedTransferDraft, paneRevision, runIYUUOnce, iyuuRunDisabledReason, iyuuMessage, iyuuProblem })')
   const descriptor = compiler.parse(input).descriptor
   const script = compiler.compileScript(descriptor, { id: 'transfer-manual-test', inlineTemplate: true }).content
     .replace(/import\s*\{([\s\S]*?)\}\s*from\s*["']vue["'];?/g, (_match, names) => `const { ${names.replace(/\bas\b/g, ':')} } = vue`)
@@ -273,4 +273,65 @@ test('unmount closes response write window and polling timers', async () => {
   await request
   assert.equal(instance.transferStatus.state, 'idle')
   assert.equal(view.timers.size, 0)
+})
+
+test('late host configuration preserves edited fields and the upload pane draft owner', async () => {
+  const view = fixture()
+  try {
+    await settle()
+    view.vm.form.delay_minutes = 41
+    view.vm.form.upload_limit_site_rules = { local: { limit_kib: 25 } }
+    const revision = view.vm.paneRevision
+    view.props.initialConfig = { ...saved(), delay_minutes: 30, notify: true }
+    await settle()
+    assert.equal(view.vm.form.delay_minutes, 41)
+    assert.equal(view.vm.form.notify, true)
+    assert.deepEqual(view.vm.form.upload_limit_site_rules, { local: { limit_kib: 25 } })
+    assert.equal(view.vm.paneRevision, revision)
+    assert.equal(view.vm.savedDraft.delay_minutes, 30)
+  } finally { view.close() }
+})
+
+test('confirmed save with failed readback cannot turn an untouched field into a rollback edit', async () => {
+  let stored = { ...saved(), notify: true }, configReads = 0
+  const view = fixture({ get: path => {
+    if (path !== 'plugin/InstanceA') return undefined
+    if (++configReads === 3) throw new Error('readback unavailable')
+    return { ...stored }
+  }, put: (_path, body) => { stored = { ...body }; return { success: true } } })
+  try {
+    await settle()
+    view.vm.form.delay_minutes = 41
+    await view.vm.saveConfig()
+    assert.equal(stored.delay_minutes, 41)
+    assert.equal(stored.notify, true)
+    view.vm.form.delay_minutes = 42
+    await view.vm.saveConfig()
+    assert.equal(stored.notify, true)
+    assert.equal(stored.delay_minutes, 42)
+  } finally { view.close() }
+})
+
+test('IYUU run requires selected downloaders and rejects the cancelling state', async () => {
+  for (const [downloaders, taskStatus] of [[[], 'idle'], [['QB'], 'cancelling']]) {
+    const config = { ...saved(), iyuu_enabled: true, iyuu_token: 'mock-token', iyuu_downloaders: downloaders }
+    const view = fixture({ stored: config, get: path => path.endsWith('/reseed/status') ? { status: taskStatus } : undefined })
+    try { await settle(); await view.vm.runIYUUOnce(); assert.equal(view.writes.length, 0) }
+    finally { view.close() }
+  }
+})
+
+test('IYUU run uses the dedicated request and never writes a whole configuration', async () => {
+  const config = { ...saved(), iyuu_enabled: true, iyuu_token: 'mock-token', iyuu_downloaders: ['QB'] }
+  const view = fixture({ stored: config,
+    get: path => path.endsWith('/reseed/status') ? { status: 'idle' } : undefined,
+    post: () => ({ success: true, message: '已受理', data: { task_id: 'mock-reseed', status: 'queued' } }) })
+  try {
+    await settle(); await view.vm.runIYUUOnce()
+    assert.equal(view.writes.length, 1)
+    assert.equal(view.writes[0].path, 'plugin/InstanceA/reseed/run')
+    assert.deepEqual(view.writes[0].body, {})
+    assert.notEqual(view.writes[0].method, 'put')
+    assert.equal(view.vm.iyuuProblem, false)
+  } finally { view.close() }
 })

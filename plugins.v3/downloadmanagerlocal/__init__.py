@@ -2,44 +2,108 @@
 DownloadManagerLocal - MoviePilot V3 本地插件
 基于官方自动转移做种 v1.10.3，整合 IYUU 自动辅种，支持转移后自动重命名 + 打站点标签
 """
-from threading import Event as ThreadEvent
 import threading
 from pathlib import Path
-from typing import Any, List, Dict, Tuple, Optional
+from threading import Event as ThreadEvent
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.plugins import _PluginBase
 from app.schemas import ServiceInfo
+from app.schemas.response import Response
 from app.schemas.types import EventType
-from app.sdk.events import eventmanager, Event
+from app.sdk.events import Event, eventmanager
 from app.sdk.logging import logger
+from fastapi import Depends, HTTPException
 
 from .adapter.moviepilot import get_downloader_service
-from .model.state import SEED_RECHECK_QUEUE_KEY
-from .model.frontend_assets import federation_assets_path
-from .utils.config import build_plugin_config_defaults, is_plugin_active, is_transfer_active
-from .utils.path import convert_save_path
-from .utils.torrent_adapter import get_hash, get_label, get_category, get_save_path, get_torrent_size
-from .api import api_downloaders as _api_downloaders, api_sites as _api_sites, api_rename_history as _api_rename_history, api_delete_rename_history as _api_delete_rename_history, api_recovery_torrent as _api_recovery_torrent, api_retry_renames as _api_retry_renames, api_retry_rename as _api_retry_rename, api_diagnostics as _api_diagnostics, api_overview as _api_overview, api_rename_archive as _api_rename_archive, api_restore_rename_archive as _api_restore_rename_archive, api_delete_rename_archive as _api_delete_rename_archive
-from .service.rename import rename_torrent as _rename_torrent_impl, retry_failed_renames as _retry_failed_renames_impl, retry_rename_by_hash as _retry_rename_by_hash_impl, rename_iyuu_torrent_by_source_record as _rename_iyuu_torrent_by_source_record_impl
-from .service.archive import record_rename_failure as _record_rename_failure_impl, clear_rename_retry_state as _clear_rename_retry_state_impl, is_rename_archived as _is_rename_archived_impl, list_rename_archive as _list_rename_archive_impl, restore_rename_archive as _restore_rename_archive_impl, delete_rename_archive as _delete_rename_archive_impl, rename_archive_stats as _rename_archive_stats_impl
-from .service.diagnostics import build_diagnostics as _build_diagnostics_impl
-from .service.site_tag import tag_torrent as _tag_torrent_impl
-from .service.recheck import register_seed_recheck as _register_seed_recheck_impl, run_recheck_cycle as _check_recheck_impl
-from .service.transfer import transfer as _transfer_impl, fallback_transfer as _fallback_transfer_impl, delayed_transfer as _delayed_transfer_impl, retry_pending_renames as _retry_pending_renames_impl
-from .service.transfer import run_transfer_once as _run_transfer_once_impl, stop_transfer_once as _stop_transfer_once_impl
-from .service.iyuu import trim_seed_cache as _trim_seed_cache_impl, custom_sites as _custom_sites_impl, update_iyuu_config as _update_iyuu_config_impl
+from .api import api_delete_rename_archive as _api_delete_rename_archive
+from .api import api_delete_rename_history as _api_delete_rename_history
+from .api import api_diagnostics as _api_diagnostics
+from .api import api_downloaders as _api_downloaders
+from .api import api_overview as _api_overview
+from .api import api_recovery_torrent as _api_recovery_torrent
+from .api import api_rename_archive as _api_rename_archive
+from .api import api_rename_history as _api_rename_history
+from .api import api_restore_rename_archive as _api_restore_rename_archive
+from .api import api_retry_rename as _api_retry_rename
+from .api import api_retry_renames as _api_retry_renames
+from .api import api_sites as _api_sites
 from .controller.api import build_api_routes as _build_api_routes_impl
-from .service.events import handle_download_added_event as _handle_download_added_event_impl, handle_transfer_complete_event as _handle_transfer_complete_event_impl
-from .service.lifecycle import initialize_plugin as _initialize_plugin_impl, stop_plugin_service as _stop_plugin_service_impl
-from .service.coordination import operation_stopped
-from .service.scheduler import build_plugin_services as _build_plugin_services_impl
-from .service.cleanup import handle_sync_delete_by_hash_event as _handle_sync_delete_by_hash_event_impl, handle_webhook_message_event as _handle_webhook_message_event_impl, handle_plugin_action_event as _handle_plugin_action_event_impl
-from .service.speed_actions import handle_speed_message_action_event as _handle_speed_message_action_event_impl
-from .service.speed_monitor import scan_speed_monitor as _scan_speed_monitor_impl
-from .service.upload_limiter import run_upload_limit_cycle as _run_upload_limit_cycle_impl
+from .model.api import EmptyRequest
+from .model.frontend_assets import federation_assets_path
+from .model.reseed import TaskResult
+from .model.state import SEED_RECHECK_QUEUE_KEY
+from .service.archive import clear_rename_retry_state as _clear_rename_retry_state_impl
+from .service.archive import delete_rename_archive as _delete_rename_archive_impl
+from .service.archive import is_rename_archived as _is_rename_archived_impl
+from .service.archive import list_rename_archive as _list_rename_archive_impl
+from .service.archive import record_rename_failure as _record_rename_failure_impl
+from .service.archive import rename_archive_stats as _rename_archive_stats_impl
+from .service.archive import restore_rename_archive as _restore_rename_archive_impl
 from .service.auto_delete import runtime_of as _auto_delete_runtime_of
-from .service.tag_completion import run_tag_completion_task as _run_tag_completion_task_impl
+from .service.cleanup import (
+    handle_plugin_action_event as _handle_plugin_action_event_impl,
+)
+from .service.cleanup import (
+    handle_sync_delete_by_hash_event as _handle_sync_delete_by_hash_event_impl,
+)
+from .service.cleanup import (
+    handle_webhook_message_event as _handle_webhook_message_event_impl,
+)
+from .service.coordination import coordinated, operation_stopped
+from .service.diagnostics import build_diagnostics as _build_diagnostics_impl
+from .service.events import (
+    handle_download_added_event as _handle_download_added_event_impl,
+)
+from .service.events import (
+    handle_transfer_complete_event as _handle_transfer_complete_event_impl,
+)
+from .service.iyuu import custom_sites as _custom_sites_impl
+from .service.iyuu import trim_seed_cache as _trim_seed_cache_impl
+from .service.iyuu import update_iyuu_config as _update_iyuu_config_impl
+from .service.lifecycle import initialize_plugin as _initialize_plugin_impl
+from .service.lifecycle import stop_plugin_service as _stop_plugin_service_impl
 from .service.notification_types import build_notification_types
+from .service.recheck import register_seed_recheck as _register_seed_recheck_impl
+from .service.recheck import run_recheck_cycle as _check_recheck_impl
+from .service.rename import (
+    rename_iyuu_torrent_by_source_record as _rename_iyuu_torrent_by_source_record_impl,
+)
+from .service.rename import rename_torrent as _rename_torrent_impl
+from .service.rename import retry_failed_renames as _retry_failed_renames_impl
+from .service.rename import retry_rename_by_hash as _retry_rename_by_hash_impl
+from .service.scheduler import build_plugin_services as _build_plugin_services_impl
+from .service.site_tag import tag_torrent as _tag_torrent_impl
+from .service.speed_actions import (
+    handle_speed_message_action_event as _handle_speed_message_action_event_impl,
+)
+from .service.speed_monitor import scan_speed_monitor as _scan_speed_monitor_impl
+from .service.tag_completion import (
+    run_tag_completion_task as _run_tag_completion_task_impl,
+)
+from .service.transfer import delayed_transfer as _delayed_transfer_impl
+from .service.transfer import fallback_transfer as _fallback_transfer_impl
+from .service.transfer import retry_pending_renames as _retry_pending_renames_impl
+from .service.transfer import run_transfer_once as _run_transfer_once_impl
+from .service.transfer import stop_transfer_once as _stop_transfer_once_impl
+from .service.transfer import transfer as _transfer_impl
+from .service.upload_limiter import (
+    run_upload_limit_cycle as _run_upload_limit_cycle_impl,
+)
+from .utils.config import (
+    build_plugin_config_defaults,
+    is_plugin_active,
+    is_transfer_active,
+)
+from .utils.path import convert_save_path
+from .utils.torrent_adapter import (
+    get_category,
+    get_hash,
+    get_label,
+    get_save_path,
+    get_torrent_size,
+)
+
 
 class DownloadManagerLocal(_PluginBase):
     """下载中心插件入口，负责声明 MoviePilot 契约并委托 service 层执行。"""
@@ -140,7 +204,7 @@ class DownloadManagerLocal(_PluginBase):
     _iyuu_nopaths: str = ""
     _iyuu_size: float = 0
     _iyuu_auto_category: bool = False
-    _iyuu_labelsafterseed: str = "已整理,辅种"
+    _iyuu_labelsafterseed: str = "已整理,🌱铺种"
     _iyuu_categoryafterseed: str = ""
     _iyuu_clearcache: bool = False
     # IYUU 辅种缓存
@@ -311,7 +375,27 @@ class DownloadManagerLocal(_PluginBase):
         """返回插件远程命令声明列表。"""; return []
 
     def get_api(self) -> List[Dict[str, Any]]:
-        """返回插件 API 路由声明。"""; return _build_api_routes_impl(self)
+        """返回插件 API 路由声明，单次辅种独立于整份配置保存。"""
+        from .controller.security import require_admin
+
+        return _build_api_routes_impl(self) + [{
+            "path": "/reseed/run", "endpoint": self.api_reseed_run, "methods": ["POST"],
+            "auth": "bear", "summary": "受理单次 IYUU 辅种",
+            "response_model": Response[TaskResult], "dependencies": [Depends(require_admin)],
+        }]
+
+    def api_reseed_run(self, payload: EmptyRequest) -> Response[TaskResult]:
+        """只使用已加载的配置登记任务，服务端复核启用状态和下载器。"""
+        from .service.reseed import start
+
+        try:
+            task = TaskResult(**start(self))
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        except (RuntimeError, OSError) as error:
+            raise HTTPException(status_code=503, detail="辅种任务暂时无法受理") from error
+        accepted = task.status in {"queued", "running"}
+        return Response[TaskResult](success=accepted, message=task.message, data=task)
 
     def api_downloaders(self):
         """返回前端配置可选的下载器列表。"""; return _api_downloaders(self)
@@ -337,6 +421,7 @@ class DownloadManagerLocal(_PluginBase):
     def api_delete_rename_archive(self, hash: str = ""):
         """删除指定 hash 的重命名归档状态。"""; return _api_delete_rename_archive(self, hash)
 
+    @coordinated(read_protection=False)
     def api_recovery_torrent(self, hash: str = ""):
         """按历史记录恢复指定种子的原始名称。"""; return _api_recovery_torrent(self, hash)
 
@@ -465,8 +550,9 @@ class DownloadManagerLocal(_PluginBase):
     def _coordinate_upload_limits(self):
         """执行一轮上传限速扫描与动态额度分配。"""; return _run_upload_limit_cycle_impl(self)
 
-    def _delayed_transfer(self):
-        """执行 TransferComplete 延迟触发后的转移任务。"""; return _delayed_transfer_impl(self)
+    def _delayed_transfer(self, stop_generation=None):
+        """执行创建时所属代次的 TransferComplete 延迟任务。"""
+        return _delayed_transfer_impl(self, stop_generation=stop_generation)
     def iyuu_auto_seed(self, stop_generation=None):
         """提交 IYUU 铺种任务，按已配置的 Pieces 站点补查缺口。"""
         from .service.reseed import start

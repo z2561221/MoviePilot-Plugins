@@ -2674,7 +2674,7 @@ async function openIYUU(view) {
   await settle()
   return view.all(node => node.type === 'VBtn' && view.text(node) === '运行一次')[0]
 }
-const iyuuConfig = () => ({ enabled: true, iyuu_enabled: true, iyuu_token: 'mock-token', iyuu_onlyonce: false })
+const iyuuConfig = () => ({ enabled: true, iyuu_enabled: true, iyuu_token: 'mock-token', iyuu_onlyonce: false, iyuu_downloaders: ['QB'] })
 
 test('IYUU result notifications default on, stay independent and save an explicit false', async () => {
   for (const stored of [{ notify: false }, { notify: true, iyuu_notify: false }]) {
@@ -2701,10 +2701,10 @@ test('IYUU result notifications default on, stay independent and save an explici
   }
 })
 
-test('IYUU run-once submits saved configuration once and ordinary save does not replay it', async () => {
+test('IYUU run-once uses its dedicated action once and ordinary save cannot replay it', async () => {
   let release
   const pending = new Promise(resolve => { release = resolve })
-  const view = fixture('Config', { initialConfig: iyuuConfig() }, { put: () => pending })
+  const view = fixture('Config', { initialConfig: iyuuConfig() }, { post: path => path === 'reseed/run' ? pending : undefined })
   try {
     const button = await openIYUU(view)
     assert.equal(button.props.disabled, false)
@@ -2714,36 +2714,40 @@ test('IYUU run-once submits saved configuration once and ordinary save does not 
     assert.equal(button.props.disabled, true)
     await button.props.onClick()
     assert.equal(view.writes.length, 1)
-    assert.equal(view.writes[0].path, 'plugin/ScopedInstance')
-    assert.equal(view.writes[0].body.iyuu_onlyonce, true)
-    release({ success: true })
+    assert.equal(view.writes[0].path, 'reseed/run')
+    assert.deepEqual(view.writes[0].body, {})
+    release({ task_id: 'run-1', status: 'queued' })
     await first
     await settle()
     assert(!view.text().includes('辅种已完成'))
     await view.all(node => node.type === 'VBtn' && view.text(node) === '保存配置')[0].props.onClick()
     await settle()
-    assert.equal(view.writes.filter(item => item.body.iyuu_onlyonce).length, 1)
+    assert.equal(view.writes.filter(item => item.path === 'reseed/run').length, 1)
+    assert.equal(view.writes.filter(item => item.path === 'plugin/ScopedInstance').some(item => item.body.iyuu_onlyonce === true), false)
     assert.deepEqual(view.errors, [])
   } finally { release?.({ success: true }); view.close() }
 })
 
 test('IYUU unconfirmed run does not leave a trigger for later ordinary saves', async () => {
-  const view = fixture('Config', { initialConfig: iyuuConfig() }, { put: async () => { throw new Error('mock unconfirmed') } })
+  const view = fixture('Config', { initialConfig: iyuuConfig() }, { post: async path => {
+    if (path === 'reseed/run') throw new Error('mock unconfirmed')
+  } })
   try {
     const button = await openIYUU(view)
     await button.props.onClick()
     await settle()
     assert.equal(view.writes.length, 1)
-    assert.equal(view.writes[0].body.iyuu_onlyonce, true)
+    assert.equal(view.writes[0].path, 'reseed/run')
+    assert.deepEqual(view.writes[0].body, {})
     await view.all(node => node.type === 'VBtn' && view.text(node) === '保存配置')[0].props.onClick()
     await settle()
-    assert.equal(view.writes.filter(item => item.body.iyuu_onlyonce).length, 1)
+    assert.equal(view.writes.filter(item => item.path === 'reseed/run').length, 1)
     assert.deepEqual(view.errors, [])
   } finally { view.close() }
 })
 
-test('IYUU run-once stays disabled without permission, enablement or credentials', async () => {
-  for (const entry of [{ config: { enabled: false } }, { config: { iyuu_enabled: false } }, { config: { iyuu_token: '' } }, { admin: false }]) {
+test('IYUU run-once stays disabled without permission, enablement, credentials or selected downloader', async () => {
+  for (const entry of [{ config: { enabled: false } }, { config: { iyuu_enabled: false } }, { config: { iyuu_token: '' } }, { config: { iyuu_downloaders: [] } }, { admin: false }]) {
     const view = fixture('Config', { initialConfig: { ...iyuuConfig(), ...entry.config } }, { permissions: async () => ({ can_manage: entry.admin !== false }) })
     try {
       const button = await openIYUU(view)
@@ -2754,9 +2758,12 @@ test('IYUU run-once stays disabled without permission, enablement or credentials
   }
 })
 
-test('IYUU run-once preserves unrelated drafts and live stored fields without saving them', async () => {
+test('IYUU run-once preserves unrelated drafts and leaves live configuration untouched', async () => {
   const stored = { ...iyuuConfig(), external_field: 'keep-live', rename_tv_format: 'live-template' }
-  const view = fixture('Config', { initialConfig: iyuuConfig() }, { stored })
+  const view = fixture('Config', { initialConfig: iyuuConfig() }, {
+    stored,
+    post: path => path === 'reseed/run' ? { task_id: 'run-1', status: 'queued' } : undefined,
+  })
   try {
     const button = await openIYUU(view)
     await view.all(node => node.type === 'VListItem' && view.text(node) === '命名补刀')[0].props.onClick()
@@ -2769,7 +2776,8 @@ test('IYUU run-once preserves unrelated drafts and live stored fields without sa
     await button.props.onClick()
     await settle()
     assert.equal(view.writes.length, 1)
-    assert.deepEqual(view.writes[0].body, { ...stored, iyuu_onlyonce: true })
+    assert.equal(view.writes[0].path, 'reseed/run')
+    assert.deepEqual(view.writes[0].body, {})
     await view.all(node => node.type === 'VListItem' && view.text(node) === '命名补刀')[0].props.onClick()
     await settle()
     assert.equal(view.all(node => node.props.label === '剧集命名')[0].props.modelValue, 'unsaved-template')
@@ -2778,7 +2786,9 @@ test('IYUU run-once preserves unrelated drafts and live stored fields without sa
 })
 
 test('IYUU draft credentials require explicit save before running', async () => {
-  const view = fixture('Config', { initialConfig: iyuuConfig() })
+  const view = fixture('Config', { initialConfig: iyuuConfig() }, {
+    post: path => path === 'reseed/run' ? { task_id: 'run-1', status: 'queued' } : undefined,
+  })
   try {
     const button = await openIYUU(view)
     view.all(node => node.props.label === 'IYUU Token')[0].props['onUpdate:modelValue']('unsaved-token')
@@ -2792,15 +2802,17 @@ test('IYUU draft credentials require explicit save before running', async () => 
     await button.props.onClick()
     await settle()
     assert.equal(view.writes.length, 2)
-    assert.equal(view.writes[0].body.iyuu_onlyonce, false)
-    assert.equal(view.writes[1].body.iyuu_onlyonce, true)
-    assert.equal(view.writes[1].body.iyuu_token, 'unsaved-token')
+    assert.equal(view.writes[0].path, 'plugin/ScopedInstance')
+    assert.equal(view.writes[0].body.iyuu_token, 'unsaved-token')
+    assert.equal(view.writes[1].path, 'reseed/run')
+    assert.deepEqual(view.writes[1].body, {})
   } finally { view.close() }
 })
 
 test('IYUU run-once checks live readiness and pending tasks before submitting', async () => {
   for (const options of [
     { stored: { ...iyuuConfig(), iyuu_enabled: false } },
+    { stored: { ...iyuuConfig(), iyuu_downloaders: [] } },
     { stored: { ...iyuuConfig(), iyuu_onlyonce: true } },
     { stored: { ...iyuuConfig(), onlyonce: true } },
     { get: { 'reseed/status': async () => ({ status: 'running' }) } },

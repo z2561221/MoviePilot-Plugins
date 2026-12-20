@@ -675,16 +675,16 @@ def retry_pending_renames(plugin):
     """独立补刀重命名，避免转移扫描提前返回时跳过旧污染记录修复。"""
     generation = int(getattr(plugin, "_transfer_stop_generation", 0) or 0)
     if not plugin._todownloader:
-        return {"code": 1, "msg": "未配置目标下载器", "history": 0, "dirty": 0, "total": 0}
+        return {"code": 1, "success": False, "msg": "未配置目标下载器", "history": 0, "dirty": 0, "total": 0}
     try:
         to_service = plugin.service_info(plugin._todownloader)
         if not to_service or not to_service.instance:
             logger.warning("转移做种兜底服务：目标下载器不可用，跳过重命名补刀")
-            return {"code": 1, "msg": "目标下载器不可用，已跳过补刀", "history": 0, "dirty": 0, "total": 0}
+            return {"code": 1, "success": False, "msg": "目标下载器不可用，已跳过补刀", "history": 0, "dirty": 0, "total": 0}
         history_result = plugin._retry_failed_renames(to_service) or {}
         if _transfer_stopped(plugin, generation):
             completed = int(history_result.get("success", 0) or 0)
-            return {"code": 2, "msg": "补刀已停止，不继续扫描新任务", "history": completed,
+            return {"code": 2, "success": False, "msg": "补刀已停止，不继续扫描新任务", "history": completed,
                     "dirty": 0, "total": completed}
         dirty_result = retry_dirty_torrent_names(plugin, to_service) or {}
         history_count = int(history_result.get("success", 0) or 0)
@@ -698,6 +698,7 @@ def retry_pending_renames(plugin):
         code = 0 if failed == 0 else (2 if total > 0 else 1)
         return {
             "code": code,
+            "success": code == 0,
             "msg": f"补刀完成：成功 {total} 个，失败 {failed} 个，跳过 {skipped} 个",
             "history": history_count,
             "dirty": dirty_count,
@@ -709,7 +710,7 @@ def retry_pending_renames(plugin):
         }
     except Exception as e:
         logger.error(f"转移做种兜底服务：重命名补刀失败: {e}")
-        return {"code": 1, "msg": f"补刀失败: {e}", "history": 0, "dirty": 0, "total": 0, "attempted": 0, "failed": 1, "skipped": 0, "errors": [str(e)]}
+        return {"code": 1, "success": False, "msg": f"补刀失败: {e}", "history": 0, "dirty": 0, "total": 0, "attempted": 0, "failed": 1, "skipped": 0, "errors": [str(e)]}
 
 
 def retry_dirty_torrent_names(plugin, to_service: ServiceInfo):
@@ -793,9 +794,12 @@ def fallback_transfer(plugin):
         transfer(plugin, trigger_source="兜底扫描", stop_generation=generation)
 
 
-def delayed_transfer(plugin):
-    """事件延迟转移执行入口"""
-    transfer(plugin, trigger_source="事件驱动")
+def delayed_transfer(plugin, stop_generation=None):
+    """事件延迟入口固定创建代次，重载后的旧回调不得取得新代次。"""
+    generation = int(getattr(plugin, "_transfer_stop_generation", 0) or 0) if stop_generation is None else stop_generation
+    if _transfer_stopped(plugin, generation):
+        return None
+    return transfer(plugin, trigger_source="事件驱动", stop_generation=generation)
 
 
 __all__ = (

@@ -8,11 +8,10 @@ from unittest.mock import Mock
 
 import pytest
 import pytz
-from apscheduler.schedulers.background import BackgroundScheduler
-
 from app.plugins.downloadmanagerlocal import DownloadManagerLocal
 from app.plugins.downloadmanagerlocal.model.state import TRANSFER_SCHEDULE_KEY
 from app.plugins.downloadmanagerlocal.service import events, lifecycle
+from apscheduler.schedulers.background import BackgroundScheduler
 
 
 @pytest.fixture
@@ -120,7 +119,7 @@ def test_repeated_torrent_events_coalesce_without_postponement(schedule_case):
     assert case.job().next_run_time == first.next_run_time
     assert len(case.plugin._transfer_pending_runs) == 1
     case.fire()
-    case.plugin._delayed_transfer.assert_called_once_with()
+    case.plugin._delayed_transfer.assert_called_once_with(stop_generation=0)
     assert case.plugin._scheduler.get_jobs() == []
 
 
@@ -147,7 +146,7 @@ def test_events_during_execution_wait_for_current_batch(schedule_case):
         case.emit("b")
         assert case.plugin._scheduler.get_jobs() == []
 
-    case.plugin._delayed_transfer.side_effect = during_transfer
+    case.plugin._delayed_transfer.side_effect = lambda **_: during_transfer()
     case.fire()
     assert case.job().next_run_time == case.start + timedelta(minutes=65)
     case.plugin._delayed_transfer.side_effect = None
@@ -169,7 +168,7 @@ def test_slow_batch_preserves_overdue_followup_without_misfire_loss(schedule_cas
         """仅推进时间来模拟长批次，不执行等待。"""
         case.clock.now += timedelta(hours=1)
 
-    case.plugin._delayed_transfer.side_effect = slow_transfer
+    case.plugin._delayed_transfer.side_effect = lambda **_: slow_transfer()
     case.fire()
     followup = case.job()
     assert followup.id != first_id
@@ -200,7 +199,7 @@ def test_stop_during_batch_does_not_rearm_pending_events(schedule_case):
     case.emit("a")
     case.clock.now += timedelta(minutes=10)
     case.emit("b")
-    case.plugin._delayed_transfer.side_effect = lambda: lifecycle.stop_plugin_service(case.plugin)
+    case.plugin._delayed_transfer.side_effect = lambda **_: lifecycle.stop_plugin_service(case.plugin)
     case.fire()
     assert case.plugin._scheduler is None
     assert case.plugin._transfer_pending_runs == {}

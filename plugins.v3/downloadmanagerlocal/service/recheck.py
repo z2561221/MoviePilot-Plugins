@@ -132,9 +132,9 @@ def ensure_seed_recheck_worker(plugin):
         if event is not None and event.is_set():
             return
         if plugin._seed_recheck_running:
-            stop_event = getattr(plugin, "_seed_recheck_stop_event", None)
-            if stop_event is not None and stop_event.is_set():
-                plugin._seed_recheck_restart_pending = True
+            # Registration can race the worker's final empty snapshot even
+            # when its stop event is not set. The exit path must recheck it.
+            plugin._seed_recheck_restart_pending = True
             return
         plugin._seed_recheck_running = True
         plugin._seed_recheck_restart_pending = False
@@ -204,7 +204,9 @@ def seed_recheck_loop(plugin, stop_event=None):
                 plugin._seed_recheck_thread = None
             if getattr(plugin, "_seed_recheck_stop_event", None) is stop_event:
                 plugin._seed_recheck_stop_event = None
-            restart = bool(getattr(plugin, "_seed_recheck_restart_pending", False) and plugin._enabled)
+            pending = bool(getattr(plugin, "_seed_recheck_restart_pending", False))
+            restart = bool(pending and plugin._enabled
+                           and (stop_event.is_set() or load_seed_recheck_queue(plugin)))
             plugin._seed_recheck_restart_pending = False
         if restart:
             ensure_seed_recheck_worker(plugin)
