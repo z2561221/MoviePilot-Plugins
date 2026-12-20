@@ -204,6 +204,12 @@ class Snapshot(StrictModel):
         return self.state.lower().replace(" ", "").startswith(("paused", "stopped"))
 
     @property
+    def actively_seeding(self) -> bool:
+        """只有实际处于做种传输态时，上传速度才可作为低速证据。"""
+        state = self.state.lower().replace(" ", "").replace("_", "")
+        return state in {"uploading", "forcedup", "stalledup", "seeding"}
+
+    @property
     def valid_hash(self) -> bool:
         """只接受 v1/v2 十六进制 infohash，拒绝 all 等下载器批量哨兵。"""
         return bool(re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", self.hash))
@@ -268,6 +274,7 @@ class Job(StrictModel):
     action: Literal["torrent", "data"] = "torrent"
     snapshot: Snapshot
     was_running: bool = False
+    protection_epoch: int = Field(default=0, ge=0)
     evidence: list[str] = Field(default_factory=list)
     sample_evidence: list[SampleEvidence] = Field(default_factory=list)
     matches: list[MatchResult] = Field(default_factory=list)

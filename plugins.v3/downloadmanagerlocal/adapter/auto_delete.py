@@ -261,6 +261,13 @@ class AutoDeleteAdapter:
                 return current
         raise RuntimeError("下载器尚未确认暂停，保留保护待复核")
 
+    def require_paused(self, expected: Snapshot) -> Snapshot:
+        """副作用前重读原任务，状态已恢复时立即停止。"""
+        current = self.current(expected)
+        if current is None or not current.paused:
+            raise ValueError("原种子不再处于预期暂停状态，停止数据删除")
+        return current
+
     def remove(self, expected: Snapshot):
         """精确移除原任务，文件由已核验的文件执行器单独处理。"""
         current = self.current(expected)
@@ -288,15 +295,16 @@ class AutoDeleteAdapter:
         if current is None or current.paused:
             raise RuntimeError("下载器尚未确认恢复")
 
-    def file_paths(self, snapshot: Snapshot) -> list[str]:
+    def file_paths(self, snapshot: Snapshot, *, selected_only=False) -> list[str]:
         """使用实际文件清单和下载器映射，不根据名称猜测文件。"""
         if not snapshot.valid_hash:
             raise ValueError("种子 hash 无效，不能读取文件清单")
         service = self.service(snapshot.downloader)
-        return self._mapped_file_paths(snapshot, service, service.instance.get_files(snapshot.hash))
+        return self._mapped_file_paths(snapshot, service, service.instance.get_files(snapshot.hash),
+                                       selected_only=selected_only)
 
     @staticmethod
-    def _mapped_file_paths(snapshot, service, files):
+    def _mapped_file_paths(snapshot, service, files, *, selected_only=False):
         """把下载器实时返回的相对文件名映射到容器路径。"""
         save_path = snapshot.save_path
         mappings = value_of(getattr(service, "config", None), "path_mapping", default=[]) or []
@@ -314,6 +322,20 @@ class AutoDeleteAdapter:
             raise ValueError("下载任务文件清单不可用")
         paths = []
         for item in files:
+            if selected_only and service.type == "qbittorrent":
+                priority = value_of(item, "priority")
+                if type(priority) is not int or priority < 0:
+                    raise ValueError("下载器文件勾选状态不可用")
+                if priority == 0:
+                    continue
+            elif selected_only and service.type == "transmission":
+                wanted = value_of(item, "wanted")
+                if type(wanted) is not bool:
+                    raise ValueError("下载器文件勾选状态不可用")
+                if not wanted:
+                    continue
+            elif selected_only:
+                raise ValueError("下载器类型不支持核验文件勾选状态")
             name = str(value_of(item, "name", default=""))
             relative = PurePosixPath(name)
             if not name or relative.is_absolute() or ".." in relative.parts:
@@ -321,14 +343,15 @@ class AutoDeleteAdapter:
             paths.append(str(PurePosixPath(save_path) / relative))
             if len(paths) > 10000:
                 raise ValueError("单任务文件清单过大")
-        if not paths:
+        if not paths and not selected_only:
             raise ValueError("下载任务文件清单为空")
         return sorted(set(paths))
 
     def prepare_files(self, snapshot: Snapshot, settings: Settings) -> list[dict]:
         """完整检查文件边界和所有下载器引用，未确认范围拒绝删盘。"""
-        paths = self.file_paths(snapshot)
-        self.check_shared_references(snapshot, paths)
+        paths = self.file_paths(snapshot, selected_only=True)
+        if paths:
+            self.check_shared_references(snapshot, paths)
         result = []
         roots = [Path(value.rstrip("/")) for value in settings.source_paths]
         for path_text in paths:
@@ -389,7 +412,7 @@ class AutoDeleteAdapter:
         if page.items or page.total:
             raise ValueError("该下载文件仍被媒体库整理目标引用")
 
-    def delete_file(self, item: dict):
+    def delete_file(self, item: dict, *, expected: Snapshot | None = None):
         """目录句柄逐级拒绝软链接，只删除原身份文件，不递归清理目录。"""
         if os.name != "posix" or os.unlink not in os.supports_dir_fd:
             raise ValueError("当前运行环境不支持目录句柄核验，停止删除下载数据")
@@ -412,6 +435,8 @@ class AutoDeleteAdapter:
             if identity != item["identity"] or not stat.S_ISREG(file_stat.st_mode):
                 raise ValueError("下载文件已被替换，停止删除")
             self.check_library_reference(str(path))
+            if expected is not None:
+                self.require_paused(expected)
             self.check()
             os.unlink(name, dir_fd=descriptors[-1])
             try:

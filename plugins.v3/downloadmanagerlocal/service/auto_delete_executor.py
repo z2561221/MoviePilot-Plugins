@@ -13,6 +13,10 @@ from .auto_delete_relations import capture_relations, retire_relations
 from .coordination import operation_lock
 
 
+class StaleProtection(ValueError):
+    """扫描所得保护代次已被人工解除或替换。"""
+
+
 @contextmanager
 def operation_guard(runtime, *, recovery=False):
     """等锁期间也检查停止，取消请求不能在新周期继续执行。"""
@@ -93,11 +97,11 @@ def validate_live_match(runtime, job, rule, current, *, existing):
     if judgment.status != "match":
         raise ValueError("操作前规则复核未通过：" + "；".join(judgment.reasons[-2:]))
     if rule.mode == "delete":
-        for other in runtime.settings.rules:
-            if not other.enabled or other.mode != "debug" or current.downloader not in other.downloaders:
-                continue
-            if match_rule(other, current, time()).status != "no_match":
-                raise ValueError("另一个调试规则匹配或无法判断，保留任务")
+        from .auto_delete import select_formal_delete_rule
+
+        selected, reason = select_formal_delete_rule(runtime, current, existing=existing)
+        if selected is None or selected.id != rule.id or selected.revision != rule.revision:
+            raise ValueError(reason or "正式规则优先级已变化，停止旧删除候选")
 
 
 def capture_queue(plugin, snapshot):
@@ -125,14 +129,33 @@ def cleanup_queue(plugin, originals):
                 raise StorageError("旧校验队列清理结果未确认")
 
 
+def check_protection_epoch(runtime, job, epoch):
+    """每个执行检查点都要求任务代次与保护归属仍有效。"""
+    current = runtime.store.get(job["id"])
+    block = runtime.store.blocks().get(job["id"])
+    if (current["protection_epoch"] != epoch or block is None
+            or block["identity"] != job["identity"]):
+        raise StaleProtection("任务保护代次已变化，作废旧扫描结果")
+
+
 def execute_job(runtime, job, rule, snapshot, *, existing=False):
     """暂停与每个删除阶段先存意图，结果未知时绝不重放。"""
     store, adapter = runtime.store, runtime.adapter
+    expected_epoch = job.get("protection_epoch", 0)
     try:
         runtime.check()
-        store.save(job)
-        store.protect(job)
         with operation_guard(runtime):
+            if existing:
+                latest = store.get(job["id"])
+                block = store.blocks().get(job["id"])
+                if (latest["state"] != "approved" or latest["protection_epoch"] != expected_epoch
+                        or block is None or block["identity"] != job["identity"]):
+                    return latest
+                job = latest
+            else:
+                store.save(job)
+                store.protect(job)
+            check_protection_epoch(runtime, job, expected_epoch)
             if other_protection(runtime, snapshot.identity, job, coowners=rule.mode == "delete"):
                 raise ValueError("该任务仍受其他调试规则或同步删除保护")
             related = [item for item in runtime.settings.rules if item.enabled and snapshot.downloader in item.downloaders]
@@ -148,12 +171,14 @@ def execute_job(runtime, job, rule, snapshot, *, existing=False):
                     job["before_pause"] = public_snapshot(current)
                     job["recheck_snapshot"] = capture_queue(runtime.plugin, snapshot)
                 job.update(state="pausing", stage="pausing")
+                check_protection_epoch(runtime, job, expected_epoch)
                 store.save(job)
                 paused = adapter.pause(snapshot)
                 if paused is None:
                     job["state"] = "absent"
                 else:
                     job.update(state="paused", stage="paused")
+                    check_protection_epoch(runtime, job, expected_epoch)
                     store.save(job)
                     store.protect(job)
                     if rule.mode == "delete":
@@ -165,17 +190,20 @@ def execute_job(runtime, job, rule, snapshot, *, existing=False):
                             if job.get("file_list_fingerprint") and digest(prepared) != job["file_list_fingerprint"]:
                                 raise ValueError("旧文件清单已变化，不能直接重放")
                             job.update(files=prepared, file_list_fingerprint=digest(prepared), state="deleting", stage="deleting")
+                            check_protection_epoch(runtime, job, expected_epoch)
                             store.save(job)
                             for file_item in job["files"]:
                                 runtime.check_rule(rule)
-                                if adapter.current(snapshot) is None:
-                                    raise ValueError("原种子任务已消失，停止后续文件删除")
+                                check_protection_epoch(runtime, job, expected_epoch)
+                                adapter.require_paused(snapshot)
                                 adapter.check_shared_references(snapshot, [file_item["path"]])
-                                adapter.delete_file(file_item)
+                                adapter.delete_file(file_item, expected=snapshot)
                                 file_item["deleted"] = True
+                                check_protection_epoch(runtime, job, expected_epoch)
                                 store.save(job)
                             job["data_deleted"] = True
                         runtime.check_rule(rule)
+                        check_protection_epoch(runtime, job, expected_epoch)
                         job.update(state="removing", stage="removing")
                         store.save(job)
                         adapter.remove(snapshot)
@@ -188,6 +216,8 @@ def execute_job(runtime, job, rule, snapshot, *, existing=False):
             store.save(job)
             if job["state"] in {"removed", "deleted", "absent"}:
                 store.unprotect(job["id"])
+    except StaleProtection:
+        return store.get(job["id"])
     except StorageError:
         runtime.stop.set()
         raise
@@ -219,6 +249,7 @@ def release_jobs(runtime, job_ids, restore=False):
                     job.update(state="restoring", stage="restoring")
                     runtime.store.save(job)
                     runtime.adapter.restore(snapshot, check=runtime.check_recovery)
+                job["protection_epoch"] += 1
                 job.update(state="released", stage="finished", error="")
                 runtime.store.save(job)
                 runtime.store.unprotect(job["id"])

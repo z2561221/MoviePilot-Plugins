@@ -69,6 +69,38 @@ def test_valid_file_is_unlinked_by_exact_name_and_parent_handle(monkeypatch):
     assert guards == ["checked"]
 
 
+def test_data_file_selection_excludes_qb_unselected_priority(monkeypatch):
+    """qB priority=0 的同目录文件不得进入数据删除清单。"""
+    service = SimpleNamespace(type="qbittorrent", config={})
+    files = [{"name": "selected.mkv", "priority": 1},
+             {"name": "unselected.mkv", "priority": 0}]
+
+    paths = native.AutoDeleteAdapter._mapped_file_paths(snapshot(), service, files, selected_only=True)
+
+    assert paths == ["/downloads/Movie/selected.mkv"]
+
+
+def test_data_file_selection_excludes_transmission_unwanted_file(monkeypatch):
+    """TR wanted=false 的同目录文件不得进入数据删除清单。"""
+    service = SimpleNamespace(type="transmission", config={})
+    files = [{"name": "selected.mkv", "wanted": True},
+             {"name": "unselected.mkv", "wanted": False}]
+
+    paths = native.AutoDeleteAdapter._mapped_file_paths(snapshot(), service, files, selected_only=True)
+
+    assert paths == ["/downloads/Movie/selected.mkv"]
+
+
+def test_unknown_downloader_file_selection_blocks_data_deletion():
+    """下载器未提供文件勾选字段时，数据模式不能猜测并删除。"""
+    service = SimpleNamespace(type="qbittorrent", config={})
+
+    with pytest.raises(ValueError, match="勾选状态"):
+        native.AutoDeleteAdapter._mapped_file_paths(
+            snapshot(), service, [{"name": "unknown.mkv"}], selected_only=True,
+        )
+
+
 def test_incomplete_downloader_catalog_blocks_shared_file_check(monkeypatch):
     """启用或停用的下载器未出现在可查询实例中，不能证明无共享引用。"""
     from app.plugins.downloadmanagerlocal.adapter import moviepilot
@@ -109,7 +141,7 @@ def data_runtime(monkeypatch):
     adapter.prepare_files = lambda *_: [{"path": "/downloads/file.mkv", "root": "/downloads",
                                          "identity": [1, 2, 3, 4], "root_identity": [1, 5], "deleted": False}]
     adapter.check_shared_references = lambda *_: None
-    adapter.delete_file = lambda item: adapter.actions.append("delete_file")
+    adapter.delete_file = lambda item, expected=None: adapter.actions.append("delete_file")
     return plugin, adapter, job
 
 
@@ -142,7 +174,7 @@ def test_partial_file_delete_prevents_automatic_restore_or_replay(monkeypatch):
     first = adapter.prepare_files(None)[0]
     second = {**first, "path": "/downloads/second.mkv"}
     adapter.prepare_files = lambda *_: [dict(first), dict(second)]
-    def partial(item):
+    def partial(item, expected=None):
         """第二个文件被替换。"""
         if item["path"].endswith("second.mkv"):
             raise ValueError("文件身份变化")
@@ -159,6 +191,28 @@ def test_partial_file_delete_prevents_automatic_restore_or_replay(monkeypatch):
     assert adapter.actions == ["pause", "delete_file"]
 
 
+def test_data_delete_stops_after_seed_resumes_between_files(monkeypatch):
+    """首个文件处理后种子恢复活跃时，第二个文件保留并进入人工复核。"""
+    plugin, adapter, job = data_runtime(monkeypatch)
+    first = adapter.prepare_files(None)[0]
+    second = {**first, "path": "/downloads/second.mkv"}
+    adapter.prepare_files = lambda *_: [dict(first), dict(second)]
+
+    def resume_after_first_file(item, expected=None):
+        """模拟外部在首个文件处理后恢复同一种子。"""
+        adapter.actions.append("delete_file")
+        adapter.items[job.torrent_hash].state = "uploading"
+
+    adapter.delete_file = resume_after_first_file
+    runtime = plugin._auto_delete_runtime
+    result = runtime.run(now=1300)
+
+    assert result.items[0].state == "review"
+    stored = runtime.store.get(job.id)
+    assert stored["files"][0]["deleted"] and not stored["files"][1]["deleted"]
+    assert adapter.actions == ["pause", "delete_file"]
+
+
 def test_transmission_bulk_file_lookup_is_fresh_and_detects_new_reference(monkeypatch):
     from app.plugins.downloadmanagerlocal.adapter import moviepilot
 
@@ -171,7 +225,8 @@ def test_transmission_bulk_file_lookup_is_fresh_and_detects_new_reference(monkey
     monkeypatch.setattr(moviepilot, "create_downloader_helper", lambda: SimpleNamespace(get_configs=lambda **_: {"TR": 1}))
     monkeypatch.setattr(moviepilot, "get_downloader_services", lambda: {"TR": service})
     adapter = native.AutoDeleteAdapter(object())
-    row = dict(hashString="b" * 40, addedDate=8, downloadDir="/downloads", files=[{"name": "different.mkv"}])
+    row = {"hashString": "b" * 40, "addedDate": 8, "downloadDir": "/downloads",
+           "files": [{"name": "different.mkv"}]}
     rows.append(SimpleNamespace(fields=row))
     adapter.check_shared_references(snapshot(), ["/downloads/video.mkv"])
     row["files"][0]["name"] = "video.mkv"
