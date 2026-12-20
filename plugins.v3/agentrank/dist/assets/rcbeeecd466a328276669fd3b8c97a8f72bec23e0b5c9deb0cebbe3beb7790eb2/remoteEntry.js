@@ -8,11 +8,11 @@ const currentImports = {};
       dynamicLoadingCss(["__federation_expose_Dashboard-BwYHZ2aa.css","RecommendationActions-DQptkI_D.css"], false, './Dashboard');
       return __federation_import('./__federation_expose_Dashboard-C1s2aKBZ.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
 "./Page":()=>{
-      dynamicLoadingCss(["__federation_expose_Page-HLYyZpcj.css","RecommendationActions-DQptkI_D.css"], false, './Page');
-      return __federation_import('./__federation_expose_Page-WrDrUaBt.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
+      dynamicLoadingCss(["__federation_expose_Page-BLhNPs-b.css","RecommendationActions-DQptkI_D.css"], false, './Page');
+      return __federation_import('./__federation_expose_Page-x4qn_hGr.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
 "./AppPage":()=>{
-      dynamicLoadingCss(["AppPage-CrztMtDq.css","__federation_expose_Config-D1ni1dzJ.css","__federation_expose_Page-HLYyZpcj.css","RecommendationActions-DQptkI_D.css"], false, './AppPage');
-      return __federation_import('./__federation_expose_AppPage-3UzZi0cl.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},};
+      dynamicLoadingCss(["AppPage-CrztMtDq.css","__federation_expose_Config-D1ni1dzJ.css","__federation_expose_Page-BLhNPs-b.css","RecommendationActions-DQptkI_D.css"], false, './AppPage');
+      return __federation_import('./__federation_expose_AppPage-Bv6A8-mB.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},};
       const seen = {};
       const dynamicLoadingCss = (cssFilePaths, dontAppendStylesToHead, exposeItemName) => {
         const metaUrl = import.meta.url;

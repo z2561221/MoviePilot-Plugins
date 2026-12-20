@@ -1870,6 +1870,7 @@ const _hoisted_42 = {
   class: "ar-page__analysis-score"
 };
 const _hoisted_43 = {
+  key: 3,
   class: "ar-filmstrip",
   role: "group",
   "aria-label": "本轮精选前 5 名，方向键可切换"
@@ -1879,7 +1880,10 @@ const _hoisted_45 = { class: "ar-filmstrip__thumb" };
 const _hoisted_46 = { class: "ar-filmstrip__rank" };
 const _hoisted_47 = { class: "ar-filmstrip__score" };
 const _hoisted_48 = { class: "ar-filmstrip__info" };
-const _hoisted_49 = { class: "ar-taste-ribbon" };
+const _hoisted_49 = {
+  key: 2,
+  class: "ar-taste-ribbon"
+};
 const _hoisted_50 = { class: "ar-taste-ribbon__tags" };
 const _hoisted_51 = { key: 0 };
 const _hoisted_52 = { class: "ar-page__pane" };
@@ -3639,98 +3643,98 @@ return (_ctx, _cache) => {
                             onRetry: retryFocusedAnalysis,
                             onDetail: _cache[11] || (_cache[11] = $event => (openWorkbench('board')))
                           }, null, 8, ["analysis", "item", "score-text", "agent-name", "loading", "error"]))
+                        : _createCommentVNode("", true),
+                      (viewMode.value === 'discovery')
+                        ? (_openBlock(), _createElementBlock("div", _hoisted_43, [
+                            (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(recommendations.value, (item, index) => {
+                              return (_openBlock(), _createElementBlock("article", {
+                                ref_for: true,
+                                ref_key: "recommendationCards",
+                                ref: recommendationCards,
+                                key: item.candidate_id,
+                                class: _normalizeClass(["ar-filmstrip__card", { 'ar-filmstrip__card--selected': selectedIndex.value === index }])
+                              }, [
+                                _createElementVNode("button", {
+                                  type: "button",
+                                  "aria-pressed": selectedIndex.value === index,
+                                  "aria-label": '选择 ' + item.title,
+                                  onClick: $event => (selectItem(index))
+                                }, [
+                                  _createElementVNode("span", _hoisted_45, [
+                                    (item.backdrop_path || item.poster_path)
+                                      ? (_openBlock(), _createBlock(_component_VImg, {
+                                          key: 0,
+                                          width: "100%",
+                                          height: "100%",
+                                          src: item.backdrop_path || item.poster_path,
+                                          alt: item.title + ' 剧照',
+                                          position: "50% 22%",
+                                          cover: "",
+                                          class: "ar-filmstrip__image"
+                                        }, {
+                                          error: _withCtx(() => [...(_cache[45] || (_cache[45] = [
+                                            _createElementVNode("div", { class: "ar-page__image-fallback" }, null, -1)
+                                          ]))]),
+                                          _: 1
+                                        }, 8, ["src", "alt"]))
+                                      : _createCommentVNode("", true),
+                                    _createElementVNode("span", _hoisted_46, _toDisplayString(String(index + 1).padStart(2, '0')), 1),
+                                    _createElementVNode("span", _hoisted_47, _toDisplayString(fitScoreText(item)), 1)
+                                  ]),
+                                  _createElementVNode("span", _hoisted_48, [
+                                    _createElementVNode("strong", null, _toDisplayString(item.title), 1),
+                                    _createElementVNode("small", null, _toDisplayString((item.match_tags || []).slice(0, 2).join(' · ') || mediaTypeLabel(item.media_type)), 1)
+                                  ])
+                                ], 8, _hoisted_44)
+                              ], 2))
+                            }), 128))
+                          ]))
                         : _createCommentVNode("", true)
                     ], 2)),
                 (viewMode.value === 'discovery')
-                  ? (_openBlock(), _createElementBlock(_Fragment, { key: 2 }, [
-                      _createElementVNode("div", _hoisted_43, [
-                        (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(recommendations.value, (item, index) => {
-                          return (_openBlock(), _createElementBlock("article", {
-                            ref_for: true,
-                            ref_key: "recommendationCards",
-                            ref: recommendationCards,
-                            key: item.candidate_id,
-                            class: _normalizeClass(["ar-filmstrip__card", { 'ar-filmstrip__card--selected': selectedIndex.value === index }])
-                          }, [
-                            _createElementVNode("button", {
-                              type: "button",
-                              "aria-pressed": selectedIndex.value === index,
-                              "aria-label": '选择 ' + item.title,
-                              onClick: $event => (selectItem(index))
-                            }, [
-                              _createElementVNode("span", _hoisted_45, [
-                                (item.backdrop_path || item.poster_path)
-                                  ? (_openBlock(), _createBlock(_component_VImg, {
-                                      key: 0,
-                                      width: "100%",
-                                      height: "100%",
-                                      src: item.backdrop_path || item.poster_path,
-                                      alt: item.title + ' 剧照',
-                                      position: "50% 22%",
-                                      cover: "",
-                                      class: "ar-filmstrip__image"
-                                    }, {
-                                      error: _withCtx(() => [...(_cache[45] || (_cache[45] = [
-                                        _createElementVNode("div", { class: "ar-page__image-fallback" }, null, -1)
-                                      ]))]),
-                                      _: 1
-                                    }, 8, ["src", "alt"]))
-                                  : _createCommentVNode("", true),
-                                _createElementVNode("span", _hoisted_46, _toDisplayString(String(index + 1).padStart(2, '0')), 1),
-                                _createElementVNode("span", _hoisted_47, _toDisplayString(fitScoreText(item)), 1)
-                              ]),
-                              _createElementVNode("span", _hoisted_48, [
-                                _createElementVNode("strong", null, _toDisplayString(item.title), 1),
-                                _createElementVNode("small", null, _toDisplayString((item.match_tags || []).slice(0, 2).join(' · ') || mediaTypeLabel(item.media_type)), 1)
-                              ])
-                            ], 8, _hoisted_44)
-                          ], 2))
-                        }), 128))
+                  ? (_openBlock(), _createElementBlock("div", _hoisted_49, [
+                      _cache[47] || (_cache[47] = _createElementVNode("strong", null, "你的口味 DNA", -1)),
+                      _createElementVNode("div", _hoisted_50, [
+                        (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(positiveTags.value.slice(0, 5), (tag) => {
+                          return (_openBlock(), _createBlock(_component_VChip, {
+                            key: 'positive-' + tag,
+                            size: "small",
+                            variant: "tonal"
+                          }, {
+                            default: _withCtx(() => [
+                              _createTextVNode(_toDisplayString(tag), 1)
+                            ]),
+                            _: 2
+                          }, 1024))
+                        }), 128)),
+                        (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(negativeTags.value.slice(0, 3), (tag) => {
+                          return (_openBlock(), _createBlock(_component_VChip, {
+                            key: 'negative-' + tag,
+                            size: "small",
+                            variant: "outlined"
+                          }, {
+                            default: _withCtx(() => [
+                              _createTextVNode("避雷：" + _toDisplayString(tag), 1)
+                            ]),
+                            _: 2
+                          }, 1024))
+                        }), 128)),
+                        (!positiveTags.value.length && !negativeTags.value.length)
+                          ? (_openBlock(), _createElementBlock("span", _hoisted_51, "尚无画像标签"))
+                          : _createCommentVNode("", true)
                       ]),
-                      _createElementVNode("div", _hoisted_49, [
-                        _cache[47] || (_cache[47] = _createElementVNode("strong", null, "你的口味 DNA", -1)),
-                        _createElementVNode("div", _hoisted_50, [
-                          (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(positiveTags.value.slice(0, 5), (tag) => {
-                            return (_openBlock(), _createBlock(_component_VChip, {
-                              key: 'positive-' + tag,
-                              size: "small",
-                              variant: "tonal"
-                            }, {
-                              default: _withCtx(() => [
-                                _createTextVNode(_toDisplayString(tag), 1)
-                              ]),
-                              _: 2
-                            }, 1024))
-                          }), 128)),
-                          (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(negativeTags.value.slice(0, 3), (tag) => {
-                            return (_openBlock(), _createBlock(_component_VChip, {
-                              key: 'negative-' + tag,
-                              size: "small",
-                              variant: "outlined"
-                            }, {
-                              default: _withCtx(() => [
-                                _createTextVNode("避雷：" + _toDisplayString(tag), 1)
-                              ]),
-                              _: 2
-                            }, 1024))
-                          }), 128)),
-                          (!positiveTags.value.length && !negativeTags.value.length)
-                            ? (_openBlock(), _createElementBlock("span", _hoisted_51, "尚无画像标签"))
-                            : _createCommentVNode("", true)
-                        ]),
-                        _createVNode(_component_VBtn, {
-                          variant: "tonal",
-                          size: "small",
-                          "append-icon": "mdi-arrow-right",
-                          onClick: _cache[12] || (_cache[12] = $event => (openWorkbench('profile')))
-                        }, {
-                          default: _withCtx(() => [...(_cache[46] || (_cache[46] = [
-                            _createTextVNode("调整画像标签", -1)
-                          ]))]),
-                          _: 1
-                        })
-                      ])
-                    ], 64))
+                      _createVNode(_component_VBtn, {
+                        variant: "tonal",
+                        size: "small",
+                        "append-icon": "mdi-arrow-right",
+                        onClick: _cache[12] || (_cache[12] = $event => (openWorkbench('profile')))
+                      }, {
+                        default: _withCtx(() => [...(_cache[46] || (_cache[46] = [
+                          _createTextVNode("调整画像标签", -1)
+                        ]))]),
+                        _: 1
+                      })
+                    ]))
                   : _createCommentVNode("", true)
               ], 512), [
                 [_vShow, viewMode.value === 'discovery' || activeTab.value === 'board']
@@ -4697,7 +4701,7 @@ return (_ctx, _cache) => {
 }
 
 };
-const Component = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-9a8e2862"]]);
+const Component = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-cb62159b"]]);
 
 const _sfc_main = createHostEntry(Component, { closeContainer: true });
 

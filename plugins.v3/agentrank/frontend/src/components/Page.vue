@@ -1090,9 +1090,7 @@ defineExpose({ handleBack })
               <RecommendationEvidence v-if="viewMode === 'detail'" :analysis="focusedAnalysis" :item="selectedItem" :score-text="fitScoreText(selectedItem)" :agent-name="agentName" :loading="analysisLoading" :error="analysisError" @comment="openEvidenceComment" @retry="retryFocusedAnalysis" />
             </article>
             <RecommendationEvidence v-if="viewMode === 'discovery' && selectedItem" compact :analysis="focusedAnalysis" :item="selectedItem" :score-text="fitScoreText(selectedItem)" :agent-name="agentName" :loading="analysisLoading" :error="analysisError" class="ar-cinema__pod" @comment="openEvidenceComment" @retry="retryFocusedAnalysis" @detail="openWorkbench('board')" />
-          </div>
-          <template v-if="viewMode === 'discovery'">
-            <div class="ar-filmstrip" role="group" aria-label="本轮精选前 5 名，方向键可切换">
+            <div v-if="viewMode === 'discovery'" class="ar-filmstrip" role="group" aria-label="本轮精选前 5 名，方向键可切换">
               <article v-for="(item, index) in recommendations" ref="recommendationCards" :key="item.candidate_id" class="ar-filmstrip__card" :class="{ 'ar-filmstrip__card--selected': selectedIndex === index }">
                 <button type="button" :aria-pressed="selectedIndex === index" :aria-label="'选择 ' + item.title" @click="selectItem(index)">
                   <span class="ar-filmstrip__thumb">
@@ -1103,12 +1101,12 @@ defineExpose({ handleBack })
                 </button>
               </article>
             </div>
-            <div class="ar-taste-ribbon">
-              <strong>你的口味 DNA</strong>
-              <div class="ar-taste-ribbon__tags"><VChip v-for="tag in positiveTags.slice(0, 5)" :key="'positive-' + tag" size="small" variant="tonal">{{ tag }}</VChip><VChip v-for="tag in negativeTags.slice(0, 3)" :key="'negative-' + tag" size="small" variant="outlined">避雷：{{ tag }}</VChip><span v-if="!positiveTags.length && !negativeTags.length">尚无画像标签</span></div>
-              <VBtn variant="tonal" size="small" append-icon="mdi-arrow-right" @click="openWorkbench('profile')">调整画像标签</VBtn>
-            </div>
-          </template>
+          </div>
+          <div v-if="viewMode === 'discovery'" class="ar-taste-ribbon">
+            <strong>你的口味 DNA</strong>
+            <div class="ar-taste-ribbon__tags"><VChip v-for="tag in positiveTags.slice(0, 5)" :key="'positive-' + tag" size="small" variant="tonal">{{ tag }}</VChip><VChip v-for="tag in negativeTags.slice(0, 3)" :key="'negative-' + tag" size="small" variant="outlined">避雷：{{ tag }}</VChip><span v-if="!positiveTags.length && !negativeTags.length">尚无画像标签</span></div>
+            <VBtn variant="tonal" size="small" append-icon="mdi-arrow-right" @click="openWorkbench('profile')">调整画像标签</VBtn>
+          </div>
         </section>
         <section v-show="viewMode === 'detail' && activeTab === 'profile'" class="ar-page__pane">
           <div class="ar-page__section-head">
@@ -1535,7 +1533,7 @@ defineExpose({ handleBack })
 .ar-page__inspector--cinema { min-width: 0; display: flex; border-radius: 18px; overflow: hidden; border: 1px solid rgba(255, 255, 255, .14); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .18), 0 18px 40px rgba(0, 0, 0, .28); }
 .ar-page__inspector--cinema .ar-page__hero { width: 100%; min-height: clamp(430px, 50vh, 520px); padding: 26px 28px; border-radius: inherit; display: flex; align-items: flex-end; }
 .ar-page .ar-cinema__pod.ar-cinema__pod { position: relative; align-self: stretch; min-width: 0; }
-.ar-filmstrip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-top: 18px; padding: 4px 0; overflow-x: auto; scrollbar-width: none; }
+.ar-filmstrip { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; padding: 4px 0; overflow-x: auto; scrollbar-width: none; }
 .ar-filmstrip::-webkit-scrollbar { display: none; }
 .ar-filmstrip__card { min-width: 0; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 12px; overflow: hidden; background: rgba(var(--v-theme-on-surface), .04); backdrop-filter: blur(12px); transition: border-color .18s, box-shadow .18s, transform .18s; }
 .ar-filmstrip__card--selected { border-color: rgba(var(--v-theme-primary), .85); box-shadow: 0 5px 20px rgba(var(--v-theme-primary), .24), inset 0 1px 0 rgba(255, 255, 255, .16); transform: translateY(-2px); }
@@ -1690,6 +1688,9 @@ defineExpose({ handleBack })
 @container ar-page (max-width: 1050px) {
   .ar-master-detail { grid-template-columns: minmax(0, 1fr); }
   .ar-cinema { grid-template-columns: minmax(0, 1fr); }
+  .ar-cinema__stage { order: 1; }
+  .ar-filmstrip { order: 2; }
+  .ar-page .ar-cinema__pod.ar-cinema__pod { order: 3; }
   .ar-page .ar-page__profile-pill { display: none; }
 }
 @container ar-page (max-width: 760px) {
@@ -1697,7 +1698,8 @@ defineExpose({ handleBack })
   .ar-page__workspace--discovery { grid-template-rows: minmax(0, 1fr); }
   .ar-page__tabs { min-height: 40px; overflow-x: auto; overflow-y: hidden; border-right: 0; border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); }
   .ar-page .ar-page__tab-list { width: max-content; min-width: max-content; flex-wrap: nowrap; flex-direction: row; padding: 4px 8px; }
-  .ar-filmstrip { grid-template-columns: repeat(5, minmax(160px, 1fr)); }
+  .ar-filmstrip { grid-template-columns: repeat(5, minmax(132px, 1fr)); gap: 8px; }
+  .ar-filmstrip__info { padding: 7px 8px; }
   .ar-page__icon { display: none; }
   .ar-page .ar-page__profile-body { grid-template-columns: minmax(0, 1fr); }
   .ar-page__profile-groups { grid-template-columns: minmax(0, 1fr); }
