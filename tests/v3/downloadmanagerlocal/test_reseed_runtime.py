@@ -217,6 +217,8 @@ def test_pieces_failure_counts_only_formal_site_errors(environment, monkeypatch,
     execute(environment, preview=preview)
     assert environment.stored.get('pieces_stats', {}).get('today_fail', 0) == failures
     assert 'iyuu_stats' not in environment.stored
+    if not preview and error:
+        assert environment.stored.get('reseed_empty_matches', {}) == {}
 
 
 @pytest.mark.parametrize(('receipt', 'expected_fail'), [(False, 2), (None, 0)])

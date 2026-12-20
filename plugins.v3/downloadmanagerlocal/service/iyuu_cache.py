@@ -100,7 +100,8 @@ def remember_failure(plugin, info_hash, *, permanent=False, site=None, diagnosti
 def site_fingerprint(site):
     """只持久化不可逆摘要；字段值及带凭据 URL 永不进入缓存。"""
     values = {key: site.get(key) for key in (
-        "is_active", "enabled", "url", "domain", "cookie", "apikey", "token", "passkey", "rss", "proxy",
+        "id", "is_active", "enabled", "url", "domain", "query_path", "interval",
+        "cookie", "apikey", "token", "passkey", "rss", "proxy",
     )}
     return hashlib.sha256(json.dumps(values, sort_keys=True, default=str).encode()).hexdigest()[:32]
 
@@ -113,15 +114,18 @@ def failure_entry(plugin, key, site=None):
     details = times.get("details")
     detail = details.get(key, {}) if isinstance(details, dict) else {}
     detail = detail if isinstance(detail, dict) else {}
-    if (site is not None and detail.get("cause_category") in {"configuration", "unknown"}
-            and detail.get("site_fingerprint") != site_fingerprint(site)):
+    cached_failure = any(key in getattr(plugin, attr) for _, attr, *_ in _KINDS)
+    revalidate_site = detail.get("cause_category") in {"configuration", "unknown"} or str(key).startswith("pieces::")
+    if site is not None and cached_failure and revalidate_site \
+            and detail.get("site_fingerprint") != site_fingerprint(site):
         times = cache_times(plugin)
+        details = times.setdefault("details", {})
         for kind, attr, *_ in _KINDS:
             values = getattr(plugin, attr)
             if key in values:
                 values.remove(key)
             times[kind].pop(key, None)
-        times["details"].pop(key, None)
+        details.pop(key, None)
         plugin._iyuu_failure_cache_times = times
         return None
     for kind, attr, setting, default, unit, maximum in _KINDS:

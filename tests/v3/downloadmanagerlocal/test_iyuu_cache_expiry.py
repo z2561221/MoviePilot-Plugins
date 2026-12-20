@@ -210,3 +210,28 @@ def test_new_failure_updates_large_cache_without_deepcopy(monkeypatch):
     assert len(plugin._iyuu_failure_cache_times["transient"]) == 10000
     assert "cached-0" not in plugin._iyuu_failure_cache_times["transient"]
     assert plugin._iyuu_failure_cache_times["transient"]["new-failure"] == NOW
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("query_path", "/api/v2/pieces"),
+    ("interval", 5),
+    ("passkey", "synthetic-passkey-two"),
+])
+def test_pieces_failure_cache_invalidates_when_query_contract_changes(field, value):
+    """查询路径、间隔或凭据变更后，旧 Pieces 失败冷却不再生效。"""
+    site = {"id": 7, "url": "https://tracker.invalid/", "query_path": "/api/v1/pieces",
+            "passkey": "fixture-passkey-one", "interval": 3, "is_active": True}
+    plugin, _ = owner({})
+    key = "pieces::7::source::candidate"
+    failure = iyuu_cache.remember_failure(
+        plugin,
+        key,
+        site=site,
+        diagnostics={"cause_category": "transient", "reason_code": "site_rate_limited", "http_status": 429},
+    )
+    assert failure and failure["retry_at"]
+
+    changed_site = {**site, field: value}
+    assert iyuu_cache.failure_entry(plugin, key, changed_site) is None
+    assert key not in plugin._iyuu_error_caches
+    assert key not in plugin._iyuu_failure_cache_times["transient"]
