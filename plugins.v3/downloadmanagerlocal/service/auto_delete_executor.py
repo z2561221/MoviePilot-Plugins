@@ -230,6 +230,10 @@ def execute_job(runtime, job, rule, snapshot, *, existing=False):
         job.update(state="review", error=safe_error(error))
         store.save(job)
         store.protect(job)
+    except Exception as error:  # noqa: BLE001 - normalize unknown SDK failures into manual review
+        job.update(state="review", error=safe_error(error))
+        store.save(job)
+        store.protect(job)
     return job
 
 

@@ -703,6 +703,7 @@ def test_retirement_protects_old_source_but_accepts_new_source(monkeypatch):
 def test_same_round_retires_two_children_from_one_iyuu_relation(monkeypatch):
     """同一母种的两个子种在同轮处理时都必须退出关系。"""
     from types import SimpleNamespace
+
     from app.plugins.downloadmanagerlocal.service.auto_delete_relations import (
         capture_relations,
         retire_relations,
@@ -742,6 +743,26 @@ def test_remove_timeout_is_never_automatically_repeated(monkeypatch):
     current.run(now=1300)
     current.run(now=1600)
     assert adapter.actions.count("remove") == 1 and current.store.get(job.id)["state"] == "review"
+
+
+def test_unknown_downloader_exception_settles_pausing_job_for_review(monkeypatch):
+    """下载器 SDK 未知异常也必须结束 pausing 中间态并保留保护。"""
+    _, runtime, adapter, _ = setup_runtime(monkeypatch, name_include="Example")
+
+    class UnexpectedDownloaderError(Exception):
+        """模拟宿主 SDK 新增且未列入旧异常白名单的错误。"""
+
+    def fail_pause(_expected):
+        raise UnexpectedDownloaderError("new SDK failure")
+
+    adapter.pause = fail_pause
+    result = runtime.run(now=1300)
+
+    assert result.items[0].state == "review"
+    stored = runtime.store.get(result.items[0].id)
+    assert stored["state"] == "review"
+    assert "new SDK failure" in stored["error"]
+    assert result.items[0].id in runtime.store.blocks()
 
 
 def test_fixed_interval_keeps_anchor_and_manual_sample_does_not_move_it(monkeypatch):
