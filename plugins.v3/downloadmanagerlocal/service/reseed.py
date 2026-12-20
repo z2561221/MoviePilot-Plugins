@@ -92,6 +92,7 @@ def start(plugin, request_id="", preview=False, *,
         current = _load(plugin, TASK_KEY)
         if current.get("status") in ACTIVE or getattr(plugin, "_reseed_worker", None) is not None:
             return status(plugin)
+        archived_current = current if current.get("task_id") else None
         if current.get("task_id"):
             previous_rows = _result_rows(plugin, current)
             reseed_history.archive(plugin, current, previous_rows)
@@ -103,6 +104,8 @@ def start(plugin, request_id="", preview=False, *,
                 "created_at": time.time(), "updated_at": time.time()}
         plugin._reseed_cancel = threading.Event()
         plugin.save_data(TASK_KEY, task)
+        if archived_current:
+            reseed_history.clear_active_pages(plugin, archived_current)
         remembered[request_id] = dict(task)
         plugin.save_data(REQUESTS_KEY, dict(list(remembered.items())[-20:]))
         try:

@@ -97,6 +97,20 @@ def archive(plugin, task, items):
             logger.warning(f"辅种历史：过期归档页清理未完成，保留原数据（{type(error).__name__}）")
 
 
+def clear_active_pages(plugin, task):
+    """新轮次登记成功后，清理已安全归档轮次占用的旧活动页键。"""
+    delete = getattr(plugin, "del_data", None)
+    if not callable(delete):
+        return
+    count = int(task.get("result_count", 0))
+    pages = (count + PAGE_SIZE - 1) // PAGE_SIZE
+    for page in range(pages):
+        try:
+            delete(f"reseed_result_{page}")
+        except _STORAGE_ERRORS as error:
+            logger.warning(f"辅种历史：旧活动页清理未完成，已保留归档副本（{type(error).__name__}）")
+
+
 def receipts(plugin, task_id):
     """后续回执与原轮次关联，不复用其他轮次相同 hash 的结果。"""
     with _RECEIPT_LOCK:

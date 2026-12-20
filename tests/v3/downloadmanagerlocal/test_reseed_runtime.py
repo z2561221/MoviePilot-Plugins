@@ -10,7 +10,13 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from app.plugins.downloadmanagerlocal.service import iyuu, notification_format, pieces, recheck, reseed
+from app.plugins.downloadmanagerlocal.service import (
+    iyuu,
+    notification_format,
+    pieces,
+    recheck,
+    reseed,
+)
 from app.plugins.downloadmanagerlocal.utils import torrent_adapter
 from app.plugins.downloadmanagerlocal.utils.config import (
     PLUGIN_CONFIG_DEFAULTS,
@@ -53,7 +59,7 @@ def environment(monkeypatch):
     plugin.iyuu_helper = SimpleNamespace(ensure_ready=lambda: (True, ""))
     plugin.get_data = lambda key=None: deepcopy(stored.get(key))
     plugin.save_data = lambda key, value: stored.__setitem__(key, deepcopy(value))
-    plugin.get_config = lambda: {}
+    plugin.get_config = dict
     plugin.update_config = Mock()
     for name in ("get_hash", "get_save_path", "get_label", "get_torrent_size", "get_category"):
         setattr(plugin, name, getattr(torrent_adapter, name))
@@ -881,6 +887,32 @@ def test_history_retention_cleans_only_own_expired_pages(environment, monkeypatc
         reseed_history.archive(environment.plugin, task, [{"state": "skipped", "message": "重复"}])
     assert len(reseed_history.index(environment.plugin)) == 2
     assert len(deleted) == 2 and all(key.startswith("reseed_history_") for key in deleted)
+
+
+def test_new_round_cleans_previous_active_result_pages_after_archiving(environment):
+    """新轮次登记后，旧轮活动高页只留在归档键空间。"""
+    execute(environment, preview=True)
+    from app.plugins.downloadmanagerlocal.storage import reseed_history
+    stored = environment.stored
+    previous_task = stored[reseed.TASK_KEY]
+    previous_id = previous_task["task_id"]
+    original = stored["reseed_result_0"]["items"][0]
+    previous_task["result_count"] = 250
+    for page, count in enumerate((100, 100, 50)):
+        stored[f"reseed_result_{page}"] = {
+            "task_id": previous_id,
+            "items": [deepcopy(original) for _ in range(count)],
+        }
+    deleted = []
+    environment.plugin.del_data = lambda key: deleted.append(key) or stored.pop(key, None)
+
+    new_task = reseed.start(environment.plugin, "archive-before-next-round", preview=True)
+
+    assert new_task["task_id"] != previous_id
+    assert stored[reseed.TASK_KEY]["task_id"] == new_task["task_id"]
+    assert all(f"reseed_result_{page}" in deleted for page in range(3))
+    assert all(reseed_history.page_key(previous_id, page) in stored for page in range(3))
+    assert all(f"reseed_result_{page}" not in stored for page in range(3))
 
 
 @pytest.mark.parametrize(("receipt", "state"), [(False, "failed"), (None, "pending")])
