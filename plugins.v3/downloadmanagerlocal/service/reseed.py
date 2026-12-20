@@ -259,6 +259,8 @@ class ReseedRun:
             current = _load(self.plugin, TASK_KEY)
             if current.get("task_id") != self.task["task_id"] or current.get("status") == "interrupted":
                 return
+            if current.get("status") == "cancelling" and self.task.get("status") not in {"cancelled", "failed"}:
+                self.task["status"] = "cancelling"
             if phase:
                 self.task["phase"] = phase
             self.task["updated_at"] = time.time()

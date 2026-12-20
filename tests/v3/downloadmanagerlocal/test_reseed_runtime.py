@@ -932,6 +932,18 @@ def test_pieces_scan_does_not_export_metadata_after_addition_limit_is_reached(mo
     )
 
 
+def test_reseed_progress_save_cannot_overwrite_cancelling_status(environment):
+    task, _ = execute(environment, preview=True)
+    stored = environment.stored
+    stored[reseed.TASK_KEY]["status"] = "cancelling"
+    execution = reseed.ReseedRun(environment.plugin, task)
+
+    execution.save("正在导出 Pieces 元数据")
+
+    assert stored[reseed.TASK_KEY]["status"] == "cancelling"
+    assert stored[reseed.TASK_KEY]["phase"] == "正在导出 Pieces 元数据"
+
+
 @pytest.mark.parametrize(("receipt", "state"), [(False, "failed"), (None, "pending")])
 def test_submission_failure_and_unknown_are_visible_separately(environment, receipt, state):
     """未知提交不落入失败/跳过，明确拒绝独立展示。"""
