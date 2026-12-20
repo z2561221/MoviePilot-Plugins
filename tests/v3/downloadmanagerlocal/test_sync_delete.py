@@ -325,7 +325,7 @@ def test_runtime_retries_three_times_without_notifying_until_exhausted(monkeypat
         assert finished.wait(5)
         assert notified.wait(2)
         job = runtime.store.get(job_id)
-        assert job["state"] == "failed" and job["needs_review"] is False
+        assert job["state"] == "failed" and job["needs_review"] is True
         assert job["auto_retry_count"] == 3 and job["auto_retry_limit"] == 3
         assert "已自动重试 3 次" in job["error"]
         assert len(attempts) == 4
@@ -335,6 +335,80 @@ def test_runtime_retries_three_times_without_notifying_until_exhausted(monkeypat
         worker.join(2)
     assert not worker.is_alive()
     assert runtime.retry_thread is None or not runtime.retry_thread.is_alive()
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_store_get_read_failure_retries_once_then_settles_or_surfaces(monkeypatch, persistent):
+    """详情单次读错会短暂重读；持续读错会停止并显示未决错误。"""
+    plugin = Plugin()
+    runtime = service.DeleteRuntime(plugin, retry_delays=(), settle_delay=0)
+    plugin._sync_delete_runtime = runtime
+    job_id = runtime.submit(event())
+    original_get = runtime.store.get
+    attempts = []
+    processed = Event()
+
+    def flaky_get(target):
+        if target == job_id:
+            attempts.append(target)
+            if persistent or len(attempts) == 1:
+                raise RuntimeError("temporary store read failure")
+        return original_get(target)
+
+    runtime.store.get = flaky_get
+
+    def execute(job, adapter=None):
+        job.update(state="completed", completed_at=1)
+        runtime.save(job)
+        processed.set()
+
+    runtime.execute = execute
+    worker = Thread(target=runtime.run)
+    worker.start()
+    try:
+        if persistent:
+            deadline = __import__("time").time() + 2
+            while __import__("time").time() < deadline:
+                job = original_get(job_id)
+                if job["state"] == "failed":
+                    break
+                Event().wait(0.01)
+            assert job["state"] == "failed" and job["needs_review"] is True
+            assert attempts == [job_id, job_id]
+            total, rows = runtime.store.page(1, 10, pending_only=True)
+            assert total == 1 and [row["id"] for row in rows] == [job_id]
+        else:
+            assert processed.wait(2)
+            assert attempts == [job_id, job_id]
+            assert runtime.store.get(job_id)["state"] == "completed"
+    finally:
+        service.stop_runtime(plugin, join_timeout=2)
+        worker.join(2)
+
+
+def test_exhausted_retry_is_in_pending_review_view(monkeypatch):
+    """自动重试耗尽后任务进入人工待处理视图。"""
+    plugin = Plugin()
+    runtime = service.DeleteRuntime(plugin, retry_delays=(0,), settle_delay=0)
+    plugin._sync_delete_runtime = runtime
+    job_id = runtime.submit(event())
+    runtime.execute = lambda job, adapter=None: (_ for _ in ()).throw(DeleteRetryable("offline"))
+    worker = Thread(target=runtime.run)
+    worker.start()
+    try:
+        deadline = __import__("time").time() + 2
+        while __import__("time").time() < deadline:
+            job = runtime.store.get(job_id)
+            if job["state"] == "failed":
+                break
+            Event().wait(0.01)
+        assert job["state"] == "failed"
+        assert job["needs_review"] is True
+        total, rows = runtime.store.page(1, 10, pending_only=True)
+        assert total == 1 and [row["id"] for row in rows] == [job_id]
+    finally:
+        service.stop_runtime(plugin, join_timeout=2)
+        worker.join(2)
 
 
 def test_runtime_stops_long_retry_wait_without_orphan_scheduler():

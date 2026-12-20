@@ -132,6 +132,7 @@ class DeleteRuntime:
         self.retry_delays = tuple(max(0.0, float(delay)) for delay in retry_delays)
         self.settle_delay = max(0.0, float(settle_delay))
         self.retry_due = {}
+        self.known_jobs = {}
 
     def jobs(self):
         """读取持久任务，损坏的数据不解释为空历史。"""
@@ -145,6 +146,10 @@ class DeleteRuntime:
             except Exception:
                 self.stop.set()
                 raise
+            if job.get("state") in TERMINAL_STATES or job.get("state") == "failed":
+                self.known_jobs.pop(job["id"], None)
+            else:
+                self.known_jobs[job["id"]] = deepcopy(job)
 
     def check(self, config):
         """写入前确认当前实例、开关和执行配置仍然有效。"""
@@ -286,7 +291,24 @@ class DeleteRuntime:
                 if not acquired:
                     continue
                 try:
-                    job = self.store.get(job_id)
+                    try:
+                        job = self.store.get(job_id)
+                    except Exception as first_error:  # noqa: BLE001 -- retry one transient detail read before stopping.
+                        logger.warning(f"同步删除任务读取失败，短暂重读 [{job_id}]：{type(first_error).__name__}")
+                        if self.stop.wait(0.05):
+                            continue
+                        try:
+                            job = self.store.get(job_id)
+                        except Exception as second_error:  # retain the unresolved queue and expose runtime failure.
+                            known = self.known_jobs.get(job_id)
+                            if known is None:
+                                raise DeleteRejected(
+                                    f"同步删除任务详情持续不可读（{type(second_error).__name__}），保留未决队列"
+                                ) from second_error
+                            job = deepcopy(known)
+                            raise DeleteRejected(
+                                f"任务详情持续不可读（{type(second_error).__name__}），保留已确认检查点供复核"
+                            ) from second_error
                     if job:
                         if job.get("auto_retry_count"):
                             config = config_for(self.plugin)
@@ -324,7 +346,10 @@ class DeleteRuntime:
                         else:
                             transient = isinstance(error, DeleteRetryable) or not isinstance(error, DeleteRejected)
                             rejection = self._side_effect_rejection(job)
-                            needs_review = (not transient) or bool(rejection)
+                            retries_exhausted = transient and job.get("auto_retry_count", 0) >= job.get(
+                                "auto_retry_limit", len(self.retry_delays)
+                            )
+                            needs_review = (not transient) or bool(rejection) or retries_exhausted
                             if rejection:
                                 message += f"；{rejection}"
                             if transient:
@@ -336,6 +361,10 @@ class DeleteRuntime:
                     except Exception as storage_error:  # noqa: BLE001 -- 持久化故障保留原记录并停止 worker。
                         self.stop.set()
                         logger.error(f"同步删除状态保存失败 [{job_id}]：{type(storage_error).__name__}")
+                else:
+                    self.error = f"同步删除任务详情读取失败，保留未决队列（{type(error).__name__}）"
+                    self.stop.set()
+                    logger.error(f"同步删除 worker 停止，任务保持未决 [{job_id}]：{type(error).__name__}")
             finally:
                 self.queue.task_done()
             if (job and job.get("state") in {"completed", "failed"} and not self.stop.is_set()
