@@ -709,25 +709,34 @@ def submit_verified_torrent(plugin, content, expected_hash, service, save_path, 
     submitted = False
     explicitly_rejected = False
     confirmed_absent = False
+    pre_submit_rejected = False
+
+    def reject_prepare(state, message, code):
+        nonlocal pre_submit_rejected
+        pre_submit_rejected = True
+        return rejected(state, message, "prepare", code)
 
     @coordinated
     def submit(owner, send):
         """在锁内重新认出原任务与目的下载器，然后登记意图并实际提交。"""
         nonlocal submitted, explicitly_rejected
         if _transfer_stopped(owner, generation):
-            return None
+            return reject_prepare("skipped", "任务已停止，未提交", "stopped")
         target = owner.service_info(service.name)
         source = target if source_service.name == service.name else owner.service_info(source_service.name)
         if not target or not source or binding_of(target) != target_binding or binding_of(source) != source_binding:
-            return None
+            return reject_prepare("skipped", "来源或目标下载器发生变化，未提交", "downloader_changed")
         if source_hash:
             rows = source.instance.get_completed_torrents(ids=[source_hash])
             if not rows or len(rows) != 1 or not source_added_at or not save_path:
-                return None
+                return reject_prepare("skipped", "来源下载任务不可用，未提交", "source_unavailable")
             current = normalize_torrent(rows[0], source.name, source.type)
-            if ((current.torrent_hash, current.added_at, current.save_path) != (source_hash, source_added_at, source_path or save_path)
-                    or task_blocked(owner, source.name, rows[0], source.type)):
-                return None
+            if (current.torrent_hash, current.added_at, current.save_path) != (
+                source_hash, source_added_at, source_path or save_path,
+            ):
+                return reject_prepare("skipped", "来源下载任务发生变化，未提交", "source_changed")
+            if task_blocked(owner, source.name, rows[0], source.type):
+                return reject_prepare("skipped", "来源下载任务受保护，未提交", "protected")
             if verified_metadata:
                 from ..adapter.reseed import verify_data_files
 
@@ -735,33 +744,30 @@ def submit_verified_torrent(plugin, content, expected_hash, service, save_path, 
                 if source.name != target.name:
                     target_rows = target.instance.get_completed_torrents(ids=[source_hash])
                     if not target_rows or len(target_rows) != 1:
-                        return None
+                        return reject_prepare("skipped", "目标下载器缺少可核验来源任务，未提交", "target_source_unavailable")
                     target_source = normalize_torrent(target_rows[0], target.name, target.type)
-                    if target_source.save_path != save_path or task_blocked(owner, target.name, target_rows[0], target.type):
-                        return None
+                    if target_source.save_path != save_path:
+                        return reject_prepare("skipped", "目标下载器来源路径发生变化，未提交", "target_source_changed")
+                    if task_blocked(owner, target.name, target_rows[0], target.type):
+                        return reject_prepare("skipped", "目标下载器来源任务受保护，未提交", "protected")
                     verify_data_files(target, source_hash, verified_metadata)
         expected = seed["info_hash"]
         existing, error = target.instance.get_torrents(ids=[expected])
         if error or existing is None:
-            rejected("pending", "无法确认目标下载器状态，未提交", "prepare", "target_unavailable")
-            return None
+            return reject_prepare("failed", "无法确认目标下载器状态，未提交", "target_unavailable")
         if existing:
-            rejected("skipped", "目标任务已存在", "prepare", "already_exists")
-            return None
+            return reject_prepare("skipped", "目标任务已存在", "already_exists")
         if target_retired(owner, target.name, expected, source_hash, source_added_at, source.name):
-            rejected("skipped", "目标受删除保护，未提交", "prepare", "protected")
-            return None
+            return reject_prepare("skipped", "目标受删除保护，未提交", "protected")
         pending = _load_iyuu_pending(owner)
         if pending_key in pending:
-            rejected("pending", "已有提交意图，等待回查与后处理", "submission", "pending_submission")
-            return None
+            return reject_prepare("pending", "已有提交意图，等待回查与后处理", "pending_submission")
         if _transfer_stopped(owner, generation):
-            rejected("skipped", "任务已停止，未提交", "prepare", "stopped")
-            return None
+            return reject_prepare("skipped", "任务已停止，未提交", "stopped")
         from .reseed_state import reserve_submission
 
         if not reserve_submission(owner, generation):
-            return None
+            return reject_prepare("skipped", "本轮新增名额已用完，未提交", "limit")
         pending[pending_key] = {"downloader": target.name, "source_hash": source_hash,
                                 "expected_hash": expected, "download_id": None, "binding": target_binding,
                                 "source_downloader": source.name, "source_added_at": source_added_at,
@@ -772,7 +778,13 @@ def submit_verified_torrent(plugin, content, expected_hash, service, save_path, 
             pending[pending_key]["reseed_task_id"] = execution.task["task_id"]
         owner.save_data(IYUU_PENDING_KEY, pending)
         if _transfer_stopped(owner, generation):
-            return None
+            pending.pop(pending_key, None)
+            owner.save_data(IYUU_PENDING_KEY, pending)
+            if execution is not None:
+                from .reseed_state import release_submission
+
+                release_submission(owner, generation)
+            return reject_prepare("skipped", "任务已停止，未提交", "stopped")
         submitted = True
         receipt = send(target.instance)
         if target.type == "qbittorrent":
@@ -815,7 +827,7 @@ def submit_verified_torrent(plugin, content, expected_hash, service, save_path, 
             download_id = None
     if not download_id:
         if _transfer_stopped(plugin, generation):
-            return False
+            return rejected("skipped", "任务已停止，未提交", "prepare", "stopped")
         if explicitly_rejected:
             if provider == "pieces":
                 count_pieces_result(plugin, success=False)
@@ -828,7 +840,9 @@ def submit_verified_torrent(plugin, content, expected_hash, service, save_path, 
             return rejected("failed", "下载器明确拒绝添加，已回查目标不存在", "submission", "submission_rejected")
         if submitted:
             return rejected("pending", "提交结果未知，等待按目标 hash 回查", "submission", "submission_unknown")
-        return False
+        if pre_submit_rejected:
+            return False
+        return rejected("failed", "下载器适配器未提交候选", "prepare", "submission_not_started")
 
     finished = _record_accepted(plugin, pending_key, download_id, service, generation)
     if not finished:

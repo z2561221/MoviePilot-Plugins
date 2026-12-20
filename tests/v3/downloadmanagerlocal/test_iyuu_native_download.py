@@ -154,6 +154,27 @@ def test_success_cache_is_scoped_to_the_target_downloader(monkeypatch, cached_do
     assert candidates == ([seed] if expected_candidates else [])
 
 
+def test_pre_submit_source_change_returns_a_structured_non_pending_reason(monkeypatch):
+    from app.plugins.downloadmanagerlocal.model.reseed_outcome import capture
+
+    plugin, service, config, _, _ = runtime_case(monkeypatch, "piggo")
+    service.instance.get_completed_torrents = lambda **_: []
+    monkeypatch.setattr(iyuu, "iyuu_download", lambda *_, **kwargs: kwargs["submit"](
+        lambda _downloader: pytest.fail("source change must stop before add")))
+
+    with capture() as outcome:
+        result = iyuu.submit_verified_torrent(
+            plugin, b"torrent", TARGET_HASH, service, "/seed", "", config,
+            "mother", service, 12, iyuu.binding_of(service), 0, source_path="/seed",
+        )
+
+    assert result is False
+    assert outcome["state"] == "skipped"
+    assert outcome["stage"] == "prepare"
+    assert outcome["reason_code"] == "source_unavailable"
+    assert "pending" not in outcome["state"]
+
+
 @pytest.mark.parametrize("kind", ["piggo", "hxpt"])
 def test_native_seeding_downloads_once_without_cookie_or_https_suffix(monkeypatch, kind):
     plugin, service, config, downloads, additions = runtime_case(monkeypatch, kind)
