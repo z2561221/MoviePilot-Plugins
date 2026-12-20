@@ -17,6 +17,8 @@ def relation_records(plugin) -> dict:
         if not isinstance(key, str):
             continue
         if isinstance(value, dict) and value.get("to_download"):
+            if value.get("auto_delete_retired"):
+                continue
             result[key] = {field: value.get(field) for field in
                            ("to_download", "to_download_id", "delete_source", "delete_duplicate", "transfer_state")
                            if field in value}

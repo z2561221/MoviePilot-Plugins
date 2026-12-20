@@ -56,8 +56,7 @@ def check_download_references(adapter, path, nodes):
             continue
         torrent_hash = text(row.get("download_hash"))
         downloader = text(row.get("downloader"))
-        if (torrent_hash not in hashes or
-                (downloader and (downloader, torrent_hash) not in nodes)):
+        if torrent_hash not in hashes or not downloader or (downloader, torrent_hash) not in nodes:
             raise DeleteSkipped("关联文件已被其它下载引用，保留新下载")
 
 
@@ -75,13 +74,15 @@ def build_source_plan(plugin, event, config, adapter=None):
         raise DeleteSkipped("源文件仍存在或已被新下载重新创建")
     relationships = relation_records(plugin)
     source_hash = text(event.get("source_hash"))
+    requested = text(event.get("source_downloader"))
     entries = [row for row in adapter.download_files(path=source)
-               if text(row.get("download_hash")) == source_hash]
+               if row.get("state") == 1 and text(row.get("download_hash")) == source_hash
+               and (not requested or text(row.get("downloader")) == requested)]
     owners = {text(row.get("downloader")) for row in entries if row.get("downloader")}
     relation_owners = {key[:-(len(source_hash) + 1)] for key, value in relationships.items()
                        if isinstance(value, dict) and value.get("to_download")
-                       and key.endswith("-" + source_hash)}
-    requested = text(event.get("source_downloader"))
+                       and key.endswith("-" + source_hash)
+                       and (not requested or key[:-(len(source_hash) + 1)] == requested)}
     if requested:
         if owners and requested not in owners:
             raise DeleteRejected("源删除事件下载器与下载记录不一致")

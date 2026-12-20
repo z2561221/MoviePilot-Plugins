@@ -168,6 +168,13 @@ def event_snapshot(data) -> dict:
         raise DeleteRejected("季删除通知缺少季号")
     if kind == "season" and not str(season).isdigit():
         raise DeleteRejected("季删除通知季号无效")
+    if kind == "episode":
+        if not text(get("media_source")) or not text(get("media_id")):
+            raise DeleteRejected("单集删除通知缺少剧集来源或 ID")
+        if season in (None, "") or not str(season).isdigit():
+            raise DeleteRejected("单集删除通知缺少有效季号")
+        if episode in (None, "") or not str(episode).isdigit():
+            raise DeleteRejected("单集删除通知缺少有效集号")
     return {"event": text(get("event")).lower(), "channel": text(get("channel")).lower(),
             "server": text(get("server_name")), "paths": sorted(set(paths)),
             "name": text(get("item_name")), "kind": kind, "item_id": text(get("item_id")),

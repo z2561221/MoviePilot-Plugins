@@ -136,6 +136,52 @@ def test_existing_transfer_and_iyuu_records_clean_full_chain():
     assert sum(call[0] == "file" and call[1] == "local" for call in adapter.calls) == 1
 
 
+def test_directory_episode_event_matches_series_season_and_episode_exactly():
+    plugin, adapter = Plugin(), Adapter()
+    adapter.records = [
+        {"id": 1, "src": "", "dest": "/media/Series/Season 01/E02.mkv",
+         "dest_storage": "115网盘Plus", "media_source": "themoviedb",
+         "media_id": "123", "seasons": "S01", "episodes": "E02"},
+        {"id": 2, "src": "", "dest": "/media/Series/Season 01/E03.mkv",
+         "dest_storage": "115网盘Plus", "media_source": "themoviedb",
+         "media_id": "123", "seasons": "S01", "episodes": "E03"},
+        {"id": 3, "src": "", "dest": "/media/Series/Season 01/E02-alt.mkv",
+         "dest_storage": "115网盘Plus", "media_source": "themoviedb",
+         "media_id": "123", "seasons": "S02", "episodes": "E02"},
+        {"id": 4, "src": "", "dest": "/media/Series/Season 01/E02-other.mkv",
+         "dest_storage": "115网盘Plus", "media_source": "themoviedb",
+         "media_id": "999", "seasons": "S01", "episodes": "E02"},
+    ]
+    plugin._sync_delete_cloud = False
+    plugin._sync_delete_source = False
+    plugin._sync_delete_torrents = False
+    snapshot = event_snapshot({
+        "event": "deep.delete", "channel": "emby", "server_name": "Emby",
+        "item_path": "/emby/Series/Season 01", "media_type": "episode",
+        "media_source": "themoviedb", "media_id": "123",
+        "season_id": 1, "episode_id": 2,
+    })
+
+    plan = service.build_plan(plugin, snapshot, service.config_for(plugin), adapter)
+
+    assert [row["id"] for row in plan["records"]] == [1]
+
+
+def test_same_hash_download_root_inference_requires_downloader_identity():
+    plugin, adapter = Plugin(), Adapter()
+    plugin.data = {"TR-shared": {"to_download": "TR2", "to_download_id": "independent"}}
+    adapter.records[0].update(downloader="QB1", download_hash="shared")
+    adapter.download_files = lambda **_: [{
+        "id": 12, "downloader": "QB1", "download_hash": "shared",
+        "fullpath": "/downloads/A.mkv", "savepath": "/downloads", "state": 1,
+    }]
+
+    plan = service.build_plan(plugin, event(), service.config_for(plugin), adapter)
+
+    assert {tuple(node) for node in plan["related_nodes"]} == {("QB1", "shared")}
+    assert not any(task["downloader"] in {"TR", "TR2"} for task in plan["tasks"])
+
+
 def test_episode_in_pack_preserves_other_files_and_pauses_all_relatives():
     plugin, adapter = Plugin(), Adapter()
     adapter.put("local", "/downloads/B.mkv")
@@ -487,12 +533,113 @@ def test_description_multiline_paths_replace_parent_scope():
     assert event_snapshot(payload)["paths"] == ["/emby/Series/A.strm", "/emby/Series/B.strm"]
 
 
-def test_missing_downloader_recovers_existing_transfer_record():
+def test_missing_original_download_identity_blocks_automatic_cleanup():
     plugin, adapter = Plugin(), Adapter()
     adapter.records[0]["downloader"] = None
     adapter.download_files = lambda **_: []
+    with pytest.raises(DeleteRejected, match="身份"):
+        service.build_plan(plugin, event(), service.config_for(plugin), adapter)
+    assert not adapter.calls
+
+
+@pytest.mark.parametrize("missing", ["downloader", "download_hash"])
+def test_history_without_original_download_identity_blocks_automatic_cleanup(missing):
+    plugin, adapter = Plugin(), Adapter()
+    adapter.records[0][missing] = None
+    adapter.download_files = lambda **_: []
+
+    with pytest.raises(DeleteRejected, match="身份"):
+        service.build_plan(plugin, event(), service.config_for(plugin), adapter)
+    assert not adapter.calls
+
+
+@pytest.mark.parametrize("change", ["record_identity", "new_target_reference"])
+def test_emby_retry_revalidates_history_identity_and_new_target_references(change):
+    plugin, adapter = Plugin(), Adapter()
+    runtime, job = queued(plugin)
+    job["plan"] = service.build_plan(plugin, event(), service.config_for(plugin), adapter)
+    if change == "record_identity":
+        adapter.records[0]["src"] = "/downloads/replaced.mkv"
+    else:
+        adapter.records.append({
+            **adapter.records[0], "id": 2, "src": "/downloads/new.mkv",
+        })
+
+    with pytest.raises(DeleteRejected, match="整理记录"):
+        runtime.execute(job, adapter)
+    assert not adapter.calls
+
+
+@pytest.mark.parametrize("when", ["planning", "execution"])
+@pytest.mark.parametrize("state", ["downloading", "checking", "missingFiles"])
+def test_incomplete_related_download_is_protected_before_mutation(when, state):
+    plugin, adapter = Plugin(), Adapter()
+    runtime, job = queued(plugin)
+    if when == "execution":
+        job["plan"] = service.build_plan(plugin, event(), service.config_for(plugin), adapter)
+    adapter.tasks[("QB2", "target")]["state"] = state
+
+    with pytest.raises(DeleteRejected, match="未完成"):
+        if when == "planning":
+            service.build_plan(plugin, event(), service.config_for(plugin), adapter)
+        else:
+            runtime.execute(job, adapter)
+    assert not adapter.calls
+
+
+@pytest.mark.parametrize("state", ["downloading", "checking", "missingFiles", "error"])
+def test_incomplete_state_overrides_complete_progress_snapshot(state):
+    plugin, adapter = Plugin(), Adapter()
+    adapter.tasks[("QB2", "target")].update(
+        state=state, state_category="completed", complete=True,
+        total_bytes=100, downloaded_bytes=100,
+    )
+
+    with pytest.raises(DeleteRejected, match="未完成"):
+        service.build_plan(plugin, event(), service.config_for(plugin), adapter)
+    assert not adapter.calls
+
+
+def test_emby_retry_recalculates_newly_added_retained_collection_files():
+    plugin, adapter = Plugin(), Adapter()
+    runtime, job = queued(plugin)
+    job["plan"] = service.build_plan(plugin, event(), service.config_for(plugin), adapter)
+    adapter.put("local", "/downloads/B.mkv")
+    for task in adapter.tasks.values():
+        task["files"].append("/downloads/B.mkv")
+
+    runtime.execute(job, adapter)
+
+    assert adapter.items[("local", "/downloads/B.mkv")]
+    assert not any(call[0] == "remove" for call in adapter.calls)
+    assert all(task["action"] == "pause" and task["status"] == "paused"
+               for task in job["plan"]["tasks"])
+
+
+def test_auto_delete_retired_transfer_is_excluded_from_sync_delete_graph():
+    plugin = Plugin()
+    plugin.data = {"QB1-source": {
+        "to_download": "QB2", "to_download_id": "target",
+        "auto_delete_retired": {"job_id": "retired-job", "target_identity": ["QB2", "target"]},
+    }}
+
+    records = service.relation_records(plugin)
+
+    assert records == {}
+    assert service.related_nodes(records, {("QB1", "source")}) == {("QB1", "source")}
+
+
+def test_sidecars_shared_by_a_retained_media_version_are_preserved():
+    plugin, adapter = Plugin(), Adapter()
+    adapter.put("local", "/downloads/A.srt")
+    adapter.put("local", "/downloads/A.nfo")
+    adapter.put("local", "/downloads/A.1080p.mkv")
+
     plan = service.build_plan(plugin, event(), service.config_for(plugin), adapter)
-    assert {task["id"] for task in plan["tasks"]} == {"target", "seed"}
+
+    paths = {target["path"] for target in plan["source_files"]}
+    assert "/downloads/A.srt" not in paths
+    assert "/downloads/A.nfo" not in paths
 
 
 def test_completed_relations_retire_but_partial_pack_relations_remain():

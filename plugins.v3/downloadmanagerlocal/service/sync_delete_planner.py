@@ -36,6 +36,112 @@ def _dest_matches(dest: str, target: str, file_scope: bool) -> bool:
     return False
 
 
+def _numbered_field_matches(value, expected, prefix: str) -> bool:
+    """只从对应媒体字段读取完整季号或集号，避免部分数字命中。"""
+    if expected in (None, "") or not str(expected).isdigit():
+        return False
+    raw = text(value)
+    marked = re.findall(rf"{prefix}0*(\d+)", raw, re.IGNORECASE)
+    values = marked or re.findall(r"(?<!\d)0*(\d+)(?!\d)", raw)
+    return str(int(expected)) in {str(int(item)) for item in values}
+
+
+def require_completed_task(task: dict) -> None:
+    """只有下载完整且状态可信的任务才可进入关联删除计划。"""
+    state = text(task.get("state")).replace("_", "").replace(" ", "").lower()
+    incomplete_states = {
+        "downloading", "forceddl", "stalleddl", "queueddl", "queued",
+        "downloadpending", "seedpending", "checking", "checkingdl",
+        "checkingup", "checkingresumedata", "checkpending",
+        "missingfiles", "error", "unknown", "isolated",
+    }
+    if state in incomplete_states or text(task.get("state_category")).lower() in {"active", "queued", "checking", "error"}:
+        raise DeleteSkipped("关联下载尚未完成或处于校验/缺失状态，保留任务")
+    complete = task.get("complete")
+    if complete is False:
+        raise DeleteSkipped("关联下载尚未完成或处于校验/缺失状态，保留任务")
+    category = text(task.get("state_category")).lower()
+    if category:
+        if category == "completed" and complete is not False:
+            return
+        if category == "paused" and state in {"stoppedup", "pausedup"} and complete is True:
+            return
+        raise DeleteSkipped("关联下载尚未完成或处于校验/缺失状态，保留任务")
+    if complete is True:
+        return
+    total, downloaded = task.get("total_bytes"), task.get("downloaded_bytes")
+    if isinstance(total, int) and not isinstance(total, bool) and total > 0 and \
+            isinstance(downloaded, int) and not isinstance(downloaded, bool) and downloaded >= total:
+        return
+    if state in {"uploading", "forcedup", "stalledup", "seeding", "completed",
+                 "stoppedup", "pausedup"}:
+        return
+    raise DeleteSkipped("关联下载尚未完成或处于校验/缺失状态，保留任务")
+
+
+def _same_record_identity(current: dict, expected: dict) -> bool:
+    fields = ("id", "src", "dest", "src_storage", "dest_storage", "downloader",
+              "download_hash", "media_source", "media_id", "mode", "seasons", "episodes",
+              "type", "title", "status")
+    return (all(text(current.get(field)) == text(expected.get(field)) for field in fields)
+            and current.get("src_fileitem") == expected.get("src_fileitem")
+            and current.get("dest_fileitem") == expected.get("dest_fileitem"))
+
+
+def check_history_plan(plan: dict, adapter, completed_record_ids=()) -> None:
+    """重验原整理行身份，并拒绝云端或源文件新增的整理引用。"""
+    record_ids = {record["id"] for record in plan.get("records", [])}
+    completed = set(completed_record_ids)
+    for record in plan.get("records", []):
+        if record["id"] in completed:
+            continue
+        matches = [row for row in adapter.histories(search=path_text(record.get("dest")))
+                   if row.get("id") == record["id"]]
+        if len(matches) != 1 or not _same_record_identity(matches[0], record):
+            raise DeleteSkipped("整理记录身份已变化或无法唯一复核，停止旧删除任务")
+    for target in plan.get("cloud_files", []):
+        for row in adapter.histories(search=target["path"]):
+            if (path_text(row.get("dest")) == target["path"]
+                    and text(row.get("dest_storage") or "local") == target["storage"]
+                    and row.get("id") not in record_ids):
+                raise DeleteSkipped("网盘目标出现新增整理记录引用，停止旧任务重试")
+    for target in plan.get("source_files", []):
+        for row in adapter.histories(search=target["path"]):
+            if (path_text(row.get("dest")) == target["path"]
+                    and text(row.get("dest_storage") or "local") == target["storage"]
+                    and row.get("id") not in record_ids):
+                raise DeleteSkipped("本地目标出现新增整理记录引用，停止旧任务重试")
+        for row in adapter.histories(source=target["path"]):
+            if row.get("id") not in record_ids:
+                raise DeleteSkipped("源文件出现新增整理记录引用，停止旧任务重试")
+
+
+def _stems_related(left: str, right: str) -> bool:
+    return left == right or left.startswith(right + ".") or right.startswith(left + ".")
+
+
+def check_sidecar_references(plan: dict, adapter) -> None:
+    """字幕/NFO 仍与未纳入删除计划的媒体版本同前缀时停止删除。"""
+    files = plan.get("source_files", [])
+    media_paths = {item["path"] for item in files
+                   if PurePosixPath(item["path"]).suffix.lower() in MEDIA_EXTENSIONS}
+    for sidecar in files:
+        sidecar_path = PurePosixPath(sidecar["path"])
+        if sidecar_path.suffix.lower() not in SIDECAR_EXTENSIONS:
+            continue
+        parent_path = str(sidecar_path.parent)
+        parent = adapter.lookup("local", parent_path, sidecar["root"])
+        if parent is None:
+            continue
+        for child in adapter.children(parent):
+            child_path = path_text(child["path"])
+            child_stem = PurePosixPath(child_path).stem
+            if (child["type"] == "file" and child_path not in media_paths
+                    and PurePosixPath(child_path).suffix.lower() in MEDIA_EXTENSIONS
+                    and _stems_related(sidecar_path.stem, child_stem)):
+                raise DeleteSkipped("字幕或 NFO 仍被其它保留媒体版本共用")
+
+
 def check_source_download_references(plan, adapter):
     """下载历史的同路径新引用不能被吸收为本次待删除对象。"""
     nodes = {tuple(node) for node in plan.get("related_nodes", [])}
@@ -60,6 +166,12 @@ def _matching_histories(adapter, target, storage, event, file_scope):
             continue
         if event.get("media_id") and row.get("media_id") and (
                 text(row["media_id"]) != event["media_id"] or text(row.get("media_source")) != event["media_source"]):
+            continue
+        if (event.get("kind") == "episode"
+                and (text(row.get("media_id")) != text(event.get("media_id"))
+                     or text(row.get("media_source")) != text(event.get("media_source"))
+                     or not _numbered_field_matches(row.get("seasons"), event.get("season"), "S")
+                     or not _numbered_field_matches(row.get("episodes"), event.get("episode"), "E"))):
             continue
         if event.get("kind") == "season" and f"S{int(event['season']):02d}" not in re.findall(r"S\d+", text(row.get("seasons"))):
             continue
@@ -145,6 +257,10 @@ def build_plan(plugin, event: dict, config: dict, adapter=None, *, preview=False
                     bridge_targets[row["id"]] = cloud_file
             found.extend(bridged)
         targets_by_record = {row["id"]: bridge_paths.get(row["id"], row["dest"]) for row in found}
+        if event.get("kind") == "episode" and not file_scope and not found:
+            raise DeleteRejected("单集目录通知没有唯一整理记录，转人工复核")
+        if event.get("kind") == "episode" and not file_scope and len(set(targets_by_record.values())) != 1:
+            raise DeleteRejected("单集目录通知无法唯一定位整理目标，转人工复核")
         if file_scope and len(set(targets_by_record.values())) > 1:
             raise DeleteRejected("删除路径对应多个版本，需明确具体目标")
         for row in found:
@@ -187,6 +303,8 @@ def build_plan(plugin, event: dict, config: dict, adapter=None, *, preview=False
             src = text(row.get("src"))
             if not src:
                 continue
+            if not text(row.get("downloader")) or not text(row.get("download_hash")):
+                raise DeleteRejected("整理记录缺少原始下载器或 hash 身份")
             if text(row.get("src_storage") or "local") != "local":
                 raise DeleteRejected("非本地下载源需要单独核验存储映射")
             src = paths.checked(src)
@@ -207,13 +325,12 @@ def build_plan(plugin, event: dict, config: dict, adapter=None, *, preview=False
             if config["sync_delete_source"]:
                 plan["sources"].append(src)
             row_roots = set()
-            if row.get("downloader") and row.get("download_hash"):
-                row_roots.add((text(row["downloader"]), text(row["download_hash"])))
+            row_identity = (text(row["downloader"]), text(row["download_hash"]))
+            row_roots.add(row_identity)
             entries = adapter.download_files(path=src)
             for entry in entries:
-                if row.get("download_hash") and text(entry.get("download_hash")) != text(row["download_hash"]):
-                    continue
-                if row.get("downloader") and text(entry.get("downloader")) != text(row["downloader"]):
+                if (text(entry.get("download_hash")), text(entry.get("downloader"))) != (
+                        row_identity[1], row_identity[0]):
                     continue
                 if entry.get("downloader") and entry.get("download_hash"):
                     node = (text(entry["downloader"]), text(entry["download_hash"]))
@@ -226,20 +343,8 @@ def build_plan(plugin, event: dict, config: dict, adapter=None, *, preview=False
                     if (entry.get("state") == 1
                             and (text(entry.get("downloader")), text(entry.get("download_hash"))) in row_roots):
                         captured[entry["id"]] = dict(entry)
-            if row.get("download_hash"):
-                torrent_hash = text(row["download_hash"])
-                for key, value in relationships.items():
-                    if isinstance(value, dict) and value.get("to_download") and key.endswith("-" + torrent_hash):
-                        row_roots.add((key[:-(len(torrent_hash) + 1)], torrent_hash))
-                if not any(node[1] == torrent_hash for node in row_roots):
-                    for entry in adapter.download_files(torrent_hash=torrent_hash):
-                        if entry.get("downloader"):
-                            node = (text(entry["downloader"]), torrent_hash)
-                            row_roots.add(node)
-                            if entry.get("savepath"):
-                                known_roots[node] = paths.checked(entry["savepath"])
-                if not any(node[1] == torrent_hash for node in row_roots):
-                    raise DeleteRejected("有下载 hash 但无法确认源下载器，保留关联待核验")
+            # The recorded source pair is authoritative; never infer another
+            # downloader root from a matching hash suffix.
             roots.update(row_roots)
             source_nodes.setdefault(src, set()).update(row_roots)
     if roots:
@@ -270,6 +375,7 @@ def build_plan(plugin, event: dict, config: dict, adapter=None, *, preview=False
                 relative_paths.setdefault(node, set()).update(relative)
                 exact_paths.setdefault(node, set()).add(source)
         for task in tasks:
+            require_completed_task(task)
             node = (task["downloader"], task["id"])
             matching = {path for path in task["files"] if path in exact_paths.get(node, set())}
             matching.update(path for path in task["files"]
@@ -287,24 +393,35 @@ def build_plan(plugin, event: dict, config: dict, adapter=None, *, preview=False
                         and adapter.lookup("local", path, adapter.source_root(path)) is not None):
                     remaining.append(path)
             task.update(action="pause" if remaining or not config["sync_delete_torrents"] else "remove",
-                        status="pending", remaining=len(remaining))
+                        status="pending", remaining=len(remaining), delete_files=sorted(matching))
             plan["tasks"].append(task)
     for path, item in library_files.items():
         if any(ref["id"] not in records for ref in adapter.histories(source=path)):
             raise DeleteSkipped("本地整理副本仍被其它保留记录引用")
         source_paths[path] = item
-    # 只删除同名字幕/NFO，保留影片共用海报等无法确定归属的文件。
-    for source in list(source_paths) if config["sync_delete_source"] else []:
+    # 同名字幕/NFO 只随其唯一媒体版本删除；其它保留版本共享时保留附件。
+    media_sources = {path for path in source_paths
+                     if PurePosixPath(path).suffix.lower() in MEDIA_EXTENSIONS}
+    for source in list(media_sources) if config["sync_delete_source"] else []:
         parent = adapter.lookup("local", str(PurePosixPath(source).parent), source_paths[source]["root"])
         if parent:
             stem = PurePosixPath(source).stem
-            for child in adapter.children(parent):
+            children = adapter.children(parent)
+            retained_media = {path_text(item["path"]) for item in children
+                              if item["type"] == "file"
+                              and PurePosixPath(path_text(item["path"])).suffix.lower() in MEDIA_EXTENSIONS
+                              and path_text(item["path"]) not in media_sources}
+            for child in children:
                 child_path = path_text(child["path"])
                 if (child["type"] == "file" and PurePosixPath(child_path).suffix.lower() in SIDECAR_EXTENSIONS
                         and PurePosixPath(child_path).stem == stem):
+                    sidecar_stem = PurePosixPath(child_path).stem
+                    if any(_stems_related(sidecar_stem, PurePosixPath(path).stem) for path in retained_media):
+                        continue
                     source_paths[child_path] = _snapshot_file(adapter, "local", child_path, source_paths[source]["root"])
     plan["source_files"] = list(source_paths.values()) if config["sync_delete_source"] else []
     plan["source_record_snapshots"] = {path: list(rows.values()) for path, rows in source_record_snapshots.items()}
+    check_sidecar_references(plan, adapter)
     check_source_download_references(plan, adapter)
     if len(plan["cloud_files"]) + len(plan["source_files"]) > MAX_TARGETS:
         raise DeleteRejected("待删除文件超过单次上限")

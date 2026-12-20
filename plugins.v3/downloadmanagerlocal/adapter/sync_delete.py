@@ -363,6 +363,11 @@ class SyncDeleteAdapter:
             raise DeleteRejected("下载任务缺少可核验的 hash 或创建时间")
         return {"downloader": downloader, "id": torrent_id, "hash": torrent.torrent_hash,
                 "save_path": save_path, "files": sorted(set(paths)), "state": torrent.state,
+                "state_category": torrent.state_category, "total_bytes": torrent.total_bytes,
+                "downloaded_bytes": torrent.downloaded_bytes,
+                "complete": (torrent.state_category == "completed" or
+                              text(torrent.state).replace("_", "").replace(" ", "").lower()
+                              in {"stoppedup", "pausedup"}),
                 "identity": [torrent.torrent_hash, torrent.added_at, save_path]}
 
     def prune_local_parents(self, snapshot: dict) -> None:
