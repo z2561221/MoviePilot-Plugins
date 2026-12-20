@@ -346,9 +346,8 @@ class DeleteRuntime:
                         else:
                             transient = isinstance(error, DeleteRetryable) or not isinstance(error, DeleteRejected)
                             rejection = self._side_effect_rejection(job)
-                            retries_exhausted = transient and job.get("auto_retry_count", 0) >= job.get(
-                                "auto_retry_limit", len(self.retry_delays)
-                            )
+                            retries_exhausted = bool(job.get("auto_retry_limit", len(self.retry_delays))) and transient \
+                                and job.get("auto_retry_count", 0) >= job.get("auto_retry_limit", len(self.retry_delays))
                             needs_review = (not transient) or bool(rejection) or retries_exhausted
                             if rejection:
                                 message += f"；{rejection}"

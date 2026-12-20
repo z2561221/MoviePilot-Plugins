@@ -27,7 +27,7 @@ def test_all_plugin_routes_declare_concrete_v3_models() -> None:
 
     routes = plugin.get_api()
 
-    assert len(routes) == 48
+    assert len(routes) == 49
     assert {route["path"] for route in routes} == {
         "/transfer/status",
         "/transfer/run",
@@ -35,6 +35,7 @@ def test_all_plugin_routes_declare_concrete_v3_models() -> None:
         "/reseed/history",
         "/reseed/results",
         "/reseed/stop",
+        "/reseed/run",
         "/permissions",
         "/downloaders",
         "/rename_history",

@@ -17,6 +17,40 @@ class StaleProtection(ValueError):
     """扫描所得保护代次已被人工解除或替换。"""
 
 
+def select_formal_delete_rule(runtime, snapshot, *, existing=False):
+    """按当前顺序复核保护规则、完整条件和正式确认，返回第一条可执行删种规则。"""
+    related = [rule for rule in runtime.settings.rules
+               if rule.enabled and snapshot.downloader in rule.downloaders]
+
+    def evaluate(rule):
+        """暂停任务的实时速度不代表暂停前动态证据。"""
+        candidate = rule
+        if existing:
+            candidate = rule.model_copy(deep=True)
+            candidate.conditions.upload_kib_max = None
+            candidate.conditions.tracker_error = ""
+        return match_rule(candidate, snapshot, time())
+
+    for rule in related:
+        if rule.mode == "debug" and evaluate(rule).status != "no_match":
+            return None, "调试规则命中或无法判断，当前种子受保护"
+
+    for rule in related:
+        if rule.mode != "delete":
+            continue
+        judgment = evaluate(rule)
+        if judgment.status == "unknown":
+            return None, "正式规则优先级中的条件无法判断，保留任务"
+        if judgment.status == "no_match":
+            continue
+        try:
+            runtime.validate_approval(rule)
+        except ValueError:
+            return None, "优先命中的正式规则尚未确认或确认已失效"
+        return rule, ""
+    return None, "当前没有已命中的正式删种规则"
+
+
 @contextmanager
 def operation_guard(runtime, *, recovery=False):
     """等锁期间也检查停止，取消请求不能在新周期继续执行。"""
@@ -97,8 +131,6 @@ def validate_live_match(runtime, job, rule, current, *, existing):
     if judgment.status != "match":
         raise ValueError("操作前规则复核未通过：" + "；".join(judgment.reasons[-2:]))
     if rule.mode == "delete":
-        from .auto_delete import select_formal_delete_rule
-
         selected, reason = select_formal_delete_rule(runtime, current, existing=existing)
         if selected is None or selected.id != rule.id or selected.revision != rule.revision:
             raise ValueError(reason or "正式规则优先级已变化，停止旧删除候选")

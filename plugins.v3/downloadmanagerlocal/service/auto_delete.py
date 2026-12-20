@@ -41,7 +41,12 @@ from ..model.auto_delete_policy import (
 )
 from ..model.upload_limit import torrent_state_key
 from ..storage.auto_delete_jobs import AutoDeleteStore, StorageError
-from .auto_delete_executor import create_job, execute_job, refetch
+from .auto_delete_executor import (
+    create_job,
+    execute_job,
+    refetch,
+    select_formal_delete_rule,
+)
 from .auto_delete_matcher import compile_rule, match_rule
 from .coordination import operation_stopped
 from .notification_format import Card, field, send_card
@@ -54,40 +59,6 @@ PREVIEW_MAX_ITEMS = 500
 def sample_requirement(rule):
     """波动条件需要用户指定的有效采样次数，静态条件一次即可。"""
     return rule.consecutive if rule.conditions.upload_kib_max is not None or rule.conditions.tracker_error else 1
-
-
-def select_formal_delete_rule(runtime, snapshot, *, existing=False):
-    """按当前顺序复核保护规则、完整条件和正式确认，返回第一条可执行删种规则。"""
-    related = [rule for rule in runtime.settings.rules
-               if rule.enabled and snapshot.downloader in rule.downloaders]
-
-    def evaluate(rule):
-        """暂停任务的实时速度不代表暂停前动态证据。"""
-        candidate = rule
-        if existing:
-            candidate = rule.model_copy(deep=True)
-            candidate.conditions.upload_kib_max = None
-            candidate.conditions.tracker_error = ""
-        return match_rule(candidate, snapshot, time())
-
-    for rule in related:
-        if rule.mode == "debug" and evaluate(rule).status != "no_match":
-            return None, "调试规则命中或无法判断，当前种子受保护"
-
-    for rule in related:
-        if rule.mode != "delete":
-            continue
-        judgment = evaluate(rule)
-        if judgment.status == "unknown":
-            return None, "正式规则优先级中的条件无法判断，保留任务"
-        if judgment.status == "no_match":
-            continue
-        try:
-            runtime.validate_approval(rule)
-        except ApprovalInvalid:
-            return None, "优先命中的正式规则尚未确认或确认已失效"
-        return rule, ""
-    return None, "当前没有已命中的正式删种规则"
 
 
 class AutoDeleteRuntime:
