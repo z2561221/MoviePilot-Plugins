@@ -561,6 +561,38 @@ def test_dedup_is_path_scoped_and_instance_isolated():
     assert len(right.jobs()) == 1
 
 
+def test_different_season_events_at_same_directory_are_not_deduplicated():
+    plugin = Plugin()
+    runtime = service.DeleteRuntime(plugin)
+    base = {
+        "event": "deep.delete", "channel": "emby", "server_name": "Emby",
+        "item_path": "/emby/Series/Season", "item_name": "Season",
+        "media_type": "season",
+    }
+    season_one = event_snapshot({**base, "season_id": 1})
+    season_two = event_snapshot({**base, "season_id": 2})
+
+    first = runtime.submit(season_one)
+    second = runtime.submit(season_two)
+
+    assert second != first
+    assert runtime.submit(season_one) == first
+
+
+def test_downloader_no_response_is_not_treated_as_missing_torrent():
+    from app.plugins.downloadmanagerlocal.adapter.sync_delete import SyncDeleteAdapter
+
+    responses = iter([(None, None), ([], None)])
+    instance = SimpleNamespace(get_torrents=lambda **_: next(responses))
+    plugin = SimpleNamespace(service_info=lambda _: SimpleNamespace(type="qbittorrent", instance=instance))
+    adapter = object.__new__(SyncDeleteAdapter)
+    adapter.plugin = plugin
+
+    with pytest.raises(DeleteRetryable, match="查询失败"):
+        adapter.torrent("QB1", "missing-hash")
+    assert adapter.torrent("QB1", "missing-hash") is None
+
+
 def test_disabled_or_stopped_runtime_cannot_submit_or_continue():
     plugin, adapter = Plugin(), Adapter()
     runtime, job = queued(plugin)

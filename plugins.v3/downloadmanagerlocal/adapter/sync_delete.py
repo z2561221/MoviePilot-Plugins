@@ -25,7 +25,7 @@ from ..model.sync_delete import (
     text,
     within,
 )
-from ..utils.torrent_adapter import normalize_torrent
+from ..utils.torrent_adapter import poll_downloader
 
 
 def plain(value) -> dict:
@@ -330,14 +330,14 @@ class SyncDeleteAdapter:
         service = self.plugin.service_info(downloader)
         if not service:
             raise DeleteRetryable(f"下载器不可用：{downloader}")
-        response = service.instance.get_torrents(ids=[torrent_id])
-        if not isinstance(response, tuple) or len(response) != 2 or response[1]:
+        result = poll_downloader(service.instance, downloader, service.type, ids=[torrent_id])
+        if not result.success:
             raise DeleteRetryable(f"下载器查询失败：{downloader}")
-        if not response[0]:
+        if not result.items:
             return None
-        if len(response[0]) != 1:
+        if len(result.items) != 1:
             raise DeleteRejected("下载任务定位不唯一")
-        torrent = normalize_torrent(response[0][0], downloader, service.type)
+        torrent = result.items[0]
         # 使用实际任务字段与宿主的路径反向映射，不使用当前默认目录猜测。
         save_path = torrent.save_path
         mappings = getattr(getattr(service, "config", None), "path_mapping", None) or []
