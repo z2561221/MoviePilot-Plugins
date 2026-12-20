@@ -8,7 +8,11 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from app.plugins.downloadmanagerlocal.service import notification_format, speed_actions, speed_monitor
+from app.plugins.downloadmanagerlocal.service import (
+    notification_format,
+    speed_actions,
+    speed_monitor,
+)
 from app.schemas.message import Message, MessageResponse
 from app.schemas.types import MessageType, NotificationChannel
 from app.sdk.services import ServiceConfigHelper
@@ -83,8 +87,8 @@ def test_direct_alert_edits_same_message_with_both_buttons_for_each_bot(rig):
 
 
 @pytest.mark.parametrize("case", ["no-method", "no-receipt", "no-address", "edit-false", "edit-throws", "cannot-withdraw"])
-def test_speed_alert_fallback_keeps_buttons_and_any_orphan_address(rig, case):
-    """回退只对失败实例进行，无法撤回的无按钮卡保留地址待终态收束。"""
+def test_speed_alert_only_falls_back_before_any_direct_send(rig, case):
+    """直发已尝试后禁止重复通知，无法撤回的原卡仍保留定位。"""
     if case == "no-method":
         rig.chain.send_direct_message = None
     elif case == "no-receipt":
@@ -97,8 +101,12 @@ def test_speed_alert_fallback_keeps_buttons_and_any_orphan_address(rig, case):
             rig.chain.run_module.side_effect = RuntimeError("too soon")
         rig.chain.delete_message.return_value = case != "cannot-withdraw"
     rig.scan(21)
-    telegram, other, web = rig.posts
-    assert telegram["source"] == "bot" and telegram["parse_mode"] == "HTML" and len(telegram["buttons"][0]) == 2
+    if case == "no-method":
+        telegram, other, web = rig.posts
+        assert telegram["source"] == "bot" and telegram["parse_mode"] == "HTML" and len(telegram["buttons"][0]) == 2
+    else:
+        other, web = rig.posts
+        assert rig.chain.send_direct_message.call_count == 1
     assert other["parse_mode"] == web["parse_mode"] == "plain" and "buttons" not in web and "buttons" not in other
     assert rig.chain.delete_message.call_count == int(case in {"edit-false", "edit-throws", "cannot-withdraw"})
     assert rig.alert()["telegram_messages"] == ([REF] if case == "cannot-withdraw" else [])

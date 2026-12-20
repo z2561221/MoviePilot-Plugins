@@ -226,6 +226,7 @@ def cleanup_temporary_tags_for_event(plugin, event) -> dict:
 def _managed_tag_anchors(plugin) -> set:
     """返回可证明旧随机标签来自下载中心的业务锚点标签。"""
     managed = normalize_tags(getattr(plugin, "_torrent_tags", []) or [])
+    managed.add("已整理")
     if label := official_label(plugin):
         managed.add(label)
     iyuu_tags = str(getattr(plugin, "_iyuu_labelsafterseed", "") or "").split(",")
@@ -459,6 +460,7 @@ def scan_and_clean_tags(plugin, downloader_names: Iterable[str]) -> dict:
     auto_removed = []
     skipped = []
     errors = []
+    cleanup_candidates = []
 
     for downloader_name in names:
         if operation_stopped(plugin, generation):
@@ -501,28 +503,50 @@ def scan_and_clean_tags(plugin, downloader_names: Iterable[str]) -> dict:
                 "samples": snapshot["samples"],
             }
             if is_auto_removable(kind):
-                cleanup = _coordinated_tag_cleanup(plugin, service, tag, item["hashes"], generation)
-                cleanup = cleanup or _cancelled_tag_cleanup(item["hashes"])
-                if cleanup["ok"]:
-                    if cleanup["removed"]:
-                        auto_removed.append({"downloader": downloader_name, **item, **cleanup})
-                    else:
-                        skipped.append({
-                            "downloader": downloader_name,
-                            **item,
-                            "hashes": cleanup.get("skipped_hashes") or item["hashes"],
-                            "message": "扫描期间任务或标签已不存在，无需清理",
-                        })
-                    continue
-                item["cleanup_error"] = cleanup.get("error") or "自动清理失败"
+                cleanup_candidates.append((downloader_name, service, item, remaining))
+                continue
             remaining.append(item)
 
-        downloader_results.append({
+        downloader_result = {
             "name": downloader_name,
             "type": service.type,
             "task_count": len(torrents),
             "tags": remaining,
-        })
+        }
+        downloader_results.append(downloader_result)
+
+    from ..model.api import TagCleanupScanResult
+
+    preview = {
+        "code": 0 if downloader_results else 1,
+        "msg": "扫描完成" if downloader_results else "未能扫描所选下载器",
+        "downloaders": downloader_results,
+        "auto_removed": [
+            {"downloader": downloader_name, **item}
+            for downloader_name, _service, item, _remaining in cleanup_candidates
+        ],
+        "skipped": skipped,
+        "errors": errors,
+    }
+    TagCleanupScanResult.model_validate(preview)
+
+    for downloader_name, service, item, remaining in cleanup_candidates:
+        if operation_stopped(plugin, generation):
+            break
+        cleanup = _coordinated_tag_cleanup(plugin, service, item["tag"], item["hashes"], generation)
+        cleanup = cleanup or _cancelled_tag_cleanup(item["hashes"])
+        if cleanup["ok"]:
+            if cleanup["removed"]:
+                auto_removed.append({"downloader": downloader_name, **item, **cleanup})
+            else:
+                skipped.append({
+                    "downloader": downloader_name,
+                    **item,
+                    "hashes": cleanup.get("skipped_hashes") or item["hashes"],
+                    "message": "扫描期间任务或标签已不存在，无需清理",
+                })
+            continue
+        remaining.append({**item, "cleanup_error": cleanup.get("error") or "自动清理失败"})
 
     if auto_removed:
         logger.info(

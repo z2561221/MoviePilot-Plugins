@@ -15,6 +15,7 @@ from ..model.state import (
 from ..model.sync_delete import DEFAULTS as SYNC_DELETE_DEFAULTS
 from ..utils.config import (
     PLUGIN_CONFIG_DEFAULTS,
+    normalize_bool,
     normalize_pieces_site_keys,
     normalize_speed_monitor_config,
     normalize_upload_limit_config,
@@ -39,9 +40,12 @@ DEFAULT_TRACKER_MAPPINGS = (
 )
 
 
-def initialize_runtime_config(plugin, config: dict = None) -> dict:
+def initialize_runtime_config(plugin, config: dict | None = None) -> dict:
     """根据插件配置初始化运行时字段并返回可继续持久化的配置。"""
     config = deepcopy(config) if isinstance(config, dict) else {}
+    for key, default in {**SYNC_DELETE_DEFAULTS, **PLUGIN_CONFIG_DEFAULTS}.items():
+        if isinstance(default, bool):
+            config[key] = normalize_bool(config.get(key, default), default)
     for key, default in SYNC_DELETE_DEFAULTS.items():
         setattr(plugin, "_" + key, deepcopy(config.get(key, default)))
     plugin.downloader_helper = create_downloader_helper()
@@ -61,6 +65,9 @@ def initialize_runtime_config(plugin, config: dict = None) -> dict:
     config.update(monitor_config)
     config.update(upload_limit_config)
     defaults = PLUGIN_CONFIG_DEFAULTS
+    for key, default in {**SYNC_DELETE_DEFAULTS, **defaults}.items():
+        if isinstance(default, bool):
+            config[key] = normalize_bool(config.get(key, default), default)
 
     plugin._enabled = config.get("enabled", defaults["enabled"])
     plugin._transfer_enabled = config.get("transfer_enabled", defaults["transfer_enabled"])

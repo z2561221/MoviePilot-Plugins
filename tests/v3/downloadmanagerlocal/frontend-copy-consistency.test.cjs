@@ -11,6 +11,15 @@ const templateCompiler = requireFrontend('@vue/compiler-dom')
 const componentRoot = path.join(frontend, 'src/components')
 const sourceOf = name => fs.readFileSync(path.join(componentRoot, name), 'utf8')
 
+test('IYUU post-seed defaults and field hint retain the processed media protection tag', () => {
+  assert.match(sourceOf('Config.vue'), /iyuu_labelsafterseed:\s*'已整理,🌱铺种'/)
+  assert.match(sourceOf('Config.vue'), /v-model="form\.iyuu_labelsafterseed"[^>]*placeholder="已整理,🌱铺种"/)
+  const entry = fs.readFileSync(path.join(frontend, '../__init__.py'), 'utf8')
+  assert.match(entry, /_iyuu_labelsafterseed:\s*str\s*=\s*"已整理,🌱铺种"/)
+  const defaults = fs.readFileSync(path.join(frontend, '../utils/config.py'), 'utf8')
+  assert.match(defaults, /"iyuu_labelsafterseed":\s*"已整理,🌱铺种"/)
+})
+
 function attributes(node) {
   return Object.fromEntries(node.props.filter(property => property.type === 6)
     .map(property => [property.name, property.value?.content ?? true]))

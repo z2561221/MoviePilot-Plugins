@@ -329,7 +329,7 @@ def test_sync_delete_silent_states_on_new_host(rich, monkeypatch, state):
 
 
 @pytest.mark.parametrize('delete_ok', [True, False])
-def test_button_failure_cleans_before_resending_and_keeps_live_reference(rich, monkeypatch, delete_ok):
+def test_button_failure_never_resends_and_keeps_live_reference(rich, monkeypatch, delete_ok):
     monkeypatch.setattr(ServiceConfigHelper, 'get_notification_configs', lambda: [
         SimpleNamespace(name='bot', type='telegram', enabled=True, switchs=['插件'])])
     chain = Mock()
@@ -347,14 +347,10 @@ def test_button_failure_cleans_before_resending_and_keeps_live_reference(rich, m
             refs.remove(ref)
 
     card = fmt.Card('告警', ('原文',), notice_type='speed_monitor')
-    if delete_ok:
-        assert fmt.send_card(plugin, card, buttons=[[{'text': '确认'}]], return_tg_refs=True, on_reference=remember) == [REF]
-        assert chain.send_direct_message.call_count == 2
-    else:
-        with pytest.raises(fmt.DeliveryError):
-            fmt.send_card(plugin, card, buttons=[[{'text': '确认'}]], return_tg_refs=True, on_reference=remember)
-        assert chain.send_direct_message.call_count == 1
-    assert refs == [REF]
+    with pytest.raises(fmt.DeliveryError):
+        fmt.send_card(plugin, card, buttons=[[{'text': '确认'}]], return_tg_refs=True, on_reference=remember)
+    assert chain.send_direct_message.call_count == 1
+    assert refs == ([] if delete_ok else [REF])
     assert all(call.kwargs.get('channel') == NotificationChannel.Web for call in plugin.post_message.call_args_list)
 
 
@@ -369,6 +365,8 @@ def test_speed_callback_result_uses_correct_editor(rig, rich, monkeypatch, actio
     monkeypatch.setattr(speed_actions, 'delete_torrent_with_files', delete)
     event = confirm_event(rig)
     event['text'] = f"dmsm:{rig.alert()['token']}:{'confirm' if action == 'failed' else action}"
+    if action != 'close':
+        event['text'] += f".{rig.alert()['confirmation_nonce']}"
     rig.chain.post_message.reset_mock()
     rig.chain.run_module.reset_mock()
     rig.posts.clear()

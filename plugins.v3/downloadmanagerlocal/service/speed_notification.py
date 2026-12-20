@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import secrets
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from typing import Any
 
 from .notification_format import (
     Card,
@@ -40,11 +41,15 @@ class CallbackValidation:
     action: str = ""
 
 
-def build_speed_monitor_callback(plugin_id: str, token: str, action: str) -> str:
+def build_speed_monitor_callback(plugin_id: str, token: str, action: str, *, nonce: str = "") -> str:
     """生成符合 MoviePilot 插件格式且不超过 64 字节的回调数据。"""
     clean_plugin_id = str(plugin_id or "").strip()
     clean_token = str(token or "").strip()
     clean_action = str(action or "").strip()
+    if nonce:
+        if not str(nonce).isascii() or not all(char.isalnum() or char in "_-" for char in str(nonce)):
+            raise ValueError("invalid confirmation nonce")
+        clean_action = f"{clean_action}.{nonce}"
     if not clean_plugin_id or not clean_token or not clean_action:
         raise ValueError("plugin_id、token 和 action 不能为空")
     if ":" in clean_token or ":" in clean_action or "|" in clean_plugin_id:
@@ -58,7 +63,7 @@ def build_speed_monitor_callback(plugin_id: str, token: str, action: str) -> str
     return callback_data
 
 
-def parse_speed_monitor_callback(text: Any) -> Optional[tuple[str, str]]:
+def parse_speed_monitor_callback(text: Any) -> tuple[str, str] | None:
     """解析 MoviePilot MessageAction 已拆出的速度监控回调正文。"""
     parts = str(text or "").split(":", 2)
     if len(parts) != 3 or parts[0] != SPEED_MONITOR_CALLBACK_PREFIX:
@@ -270,7 +275,7 @@ def _send_claimed_alert(plugin, alert, session, now, token_factory, notification
     telegram_userid = _resolve_telegram_userid(plugin)
     kwargs = {}
     with guard:
-        if alert.get("status", "pending") != "pending":
+        if alert.get("status", "pending") != "pending" or alert.get("notification_uncertain"):
             return False
         if telegram_userid:
             token = str(alert.get("token") or token_factory() or "").strip()
@@ -312,6 +317,7 @@ def _send_claimed_alert(plugin, alert, session, now, token_factory, notification
 
 def queue_speed_terminal(runtime, alert, session, status):
     """在转换前记下实际发送状态和本次速度，不扫描旧终态来猜测是否通知过。"""
+    alert.pop("confirmation_nonce", None)
     sent = alert.get("status") in {"notified", "confirming"}
     if status in {"recovered", "completed"} and (sent or _io_count(runtime, alert)):
         alert["terminal_delivery"] = {"sent": sent, "sample": dict(session.decision), "retired": []}
@@ -397,7 +403,7 @@ def dispatch_pending_speed_alerts(
         if (_notification_stopped(plugin, generation)
                 or getattr(plugin, "_speed_monitor_runtime", runtime) is not runtime):
             break
-        if not isinstance(alert, dict) or alert.get("status") != "pending":
+        if not isinstance(alert, dict) or alert.get("status") != "pending" or alert.get("notification_uncertain"):
             continue
         session_key = (
             f"{alert.get('downloader_id')}:{alert.get('torrent_hash')}"
@@ -416,6 +422,11 @@ def dispatch_pending_speed_alerts(
                 runtime=runtime,
             ):
                 sent += 1
+        except DeliveryError as error:
+            alert["notification_error"] = str(error)
+            if error.uncertain:
+                alert["notification_uncertain"] = True
+            alert["updated_at"] = float(now)
         except Exception as error:
             alert["notification_error"] = str(error)
             alert["updated_at"] = float(now)

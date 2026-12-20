@@ -90,13 +90,25 @@ def test_recovery_retracts_or_edits_each_original_before_announcing(monkeypatch,
 
 
 @pytest.mark.parametrize("direct", [None, Mock(return_value=None)])
-def test_missing_direct_receipt_falls_back_once_without_fake_reference(monkeypatch, direct):
+def test_missing_direct_receipt_never_resends_after_attempt(monkeypatch, direct):
     plugin = plugin_with_routes(monkeypatch, "bot")
     plugin.chain.send_direct_message = direct
     state = {}
     fail_rounds(plugin, state, limiter.UPLOAD_LIMIT_FAILURE_NOTIFY_THRESHOLD)
-    assert [call.kwargs["parse_mode"] for call in plugin.post_message.call_args_list] == ["HTML", "plain"]
-    assert state["failures"]["QB<&>"]["tg_refs"] == []
+    expected = ["HTML", "plain"] if direct is None else ["plain"]
+    assert [call.kwargs["parse_mode"] for call in plugin.post_message.call_args_list] == expected
+    if direct is not None:
+        assert direct.call_count == 1
+        item = state["failures"]["QB<&>"]
+        assert item["notification_uncertain"] is True
+        assert item["notified"] is True
+    else:
+        item = state["failures"]["QB<&>"]
+    assert item["tg_refs"] == []
+    limiter._record_downloader_failure(plugin, state, "QB<&>", "仍然失败", 100 + limiter.UPLOAD_LIMIT_FAILURE_NOTIFY_THRESHOLD)
+    assert [call.kwargs["parse_mode"] for call in plugin.post_message.call_args_list] == expected
+    if direct is not None:
+        assert direct.call_count == 1
     limiter._clear_downloader_failure(plugin, state, "QB<&>")
     plugin.chain.delete_message.assert_not_called()
     assert "无可撤回的消息引用" in plugin.post_message.call_args.kwargs["text"]

@@ -253,6 +253,7 @@ def test_telegram_target_gets_short_close_and_delete_callbacks(monkeypatch):
 
     assert sent == 1
     assert message["targets"] == {"telegram_userid": "10001"}
+    assert message["private_delivery"] is True
     assert callbacks == [
         "[PLUGIN]FakePlugin|dmsm:abc123:close",
         "[PLUGIN]FakePlugin|dmsm:abc123:delete",

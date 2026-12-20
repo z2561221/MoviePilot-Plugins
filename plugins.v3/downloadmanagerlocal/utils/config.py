@@ -7,6 +7,22 @@ from ..model.auto_delete import config_values as auto_delete_values
 from ..model.sync_delete import DEFAULTS as SYNC_DELETE_CONFIG_DEFAULTS
 from .official_tag import DEFAULT_OFFICIAL_MAPPINGS
 
+
+def normalize_bool(value, default: bool = False) -> bool:
+    """解析配置布尔值，避免非空字符串 false/0/no 被 Python 当作 True。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value != 0
+    if isinstance(value, str):
+        normalized = value.strip().casefold()
+        if normalized in {"true", "1", "yes", "y", "on"}:
+            return True
+        if normalized in {"false", "0", "no", "n", "off", ""}:
+            return False
+    return default
+
+
 SPEED_MONITOR_CONFIG_DEFAULTS = {
     "speed_monitor_enabled": False,
     "speed_monitor_downloaders": [],
@@ -78,7 +94,7 @@ PLUGIN_CONFIG_DEFAULTS = {
     "iyuu_nopaths": "",
     "iyuu_size": 0,
     "iyuu_auto_category": False,
-    "iyuu_labelsafterseed": "🌱铺种",
+    "iyuu_labelsafterseed": "已整理,🌱铺种",
     "iyuu_categoryafterseed": "",
     "seed_autostart": True,
     "seed_skipverify": False,
@@ -217,12 +233,10 @@ def normalize_speed_monitor_config(config: dict | None) -> dict:
     if mode not in {"auto", "manual"}:
         mode = SPEED_MONITOR_CONFIG_DEFAULTS["speed_monitor_mode"]
 
-    notify = source.get("speed_monitor_notify")
-    if not isinstance(notify, bool):
-        notify = SPEED_MONITOR_CONFIG_DEFAULTS["speed_monitor_notify"]
+    notify = normalize_bool(source.get("speed_monitor_notify"), SPEED_MONITOR_CONFIG_DEFAULTS["speed_monitor_notify"])
 
     return {
-        "speed_monitor_enabled": bool(source.get("speed_monitor_enabled", False)),
+        "speed_monitor_enabled": normalize_bool(source.get("speed_monitor_enabled"), False),
         "speed_monitor_downloaders": downloaders,
         "speed_monitor_exclude_categories": ",".join(
             _category_keywords(source.get("speed_monitor_exclude_categories"))
@@ -265,7 +279,7 @@ def normalize_upload_limit_config(config: dict | None) -> dict:
         ):
             downloaders.append(downloader.strip())
     return {
-        "upload_limit_enabled": bool(source.get("upload_limit_enabled", False)),
+        "upload_limit_enabled": normalize_bool(source.get("upload_limit_enabled"), False),
         "upload_limit_downloaders": downloaders,
         "upload_limit_downloader_limits_kib": _positive_integer_mapping(
             source.get("upload_limit_downloader_limits_kib")

@@ -253,7 +253,7 @@ def _run_upload_pane(script):
           useId:()=>id,defineProps:()=>props,defineEmits:()=>()=>{},defineExpose:()=>{},
           onMounted:()=>{},onBeforeUnmount:fn=>cleanups.push(fn),isApiRequestCancellation:requestCancelled,postPluginJsonApi:request};
         const state = scope.run(()=>new Function(...Object.keys(bindings),source+
-          ';return {queueUploadSiteRulesSave,reallocateUploadLimits,scanUploadSites,clearUploadSiteRules,uploadClearDialog,uploadMessage,uploadMessageStatus}')(...Object.values(bindings)));
+          ';return {queueUploadSiteRulesSave,reallocateUploadLimits,scanUploadSites,clearUploadSiteRules,uploadClearDialog,uploadMessage,uploadMessageStatus,uploadSiteScanErrors}')(...Object.values(bindings)));
         return {props,state,pending,close(){cleanups.forEach(fn=>fn());scope.stop()}};
       }
     '''
@@ -283,6 +283,47 @@ def test_config_waiting_actions_never_write_to_a_new_instance() -> None:
       }
     '''
     result = _run_upload_pane(script)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_upload_site_scan_keeps_structured_partial_errors() -> None:
+    """站点扫描的部分失败按下载器保留并展示结构化错误。"""
+    script = r'''
+      const {state,pending,close}=mountUpload('scan-instance',{
+        upload_limit_downloaders:['QB','TR'],upload_limit_site_rules:{}
+      });
+      const work=state.scanUploadSites();
+      await tick();
+      assert.equal(pending.length,1);
+      assert.equal(pending[0].path,'upload_limit_site_tags');
+      const errors=[{downloader:'TR',message:'下载器不可用'}];
+      pending[0].resolve({code:2,msg:'部分下载器失败，已保留成功结果',items:[{name:'Example'}],rules:{Example:{limit_kib:0}},errors});
+      await work;
+      assert.deepEqual(state.uploadSiteScanErrors.value,errors);
+      assert.equal(state.uploadMessageStatus.value,'warning');
+      close();
+    '''
+    result = _run_upload_pane(script)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_tag_cleanup_partial_scan_uses_warning_state() -> None:
+    """实际组件表达式把 code=2 的部分成功显示为警告。"""
+    component = API_MODULE.parent / "TagToolsPane.vue"
+    script = f"""
+      import {{readFileSync}} from 'node:fs';
+      import assert from 'node:assert/strict';
+      const source=readFileSync({str(component)!r},'utf8');
+      const scan=source.slice(source.indexOf('async function scanCleanupTags() {{'));
+      const match=[...scan.matchAll(/cleanupStatus\\.value\\s*=\\s*([\\s\\S]*?)\\n\\s*cleanupMessage\\.value\\s*=/g)]
+        .find(item=>item[1].includes('response?.code'));
+      assert.ok(match,'cleanup status expression must remain in the component');
+      const status=new Function('response','errorCount','return (' + match[1] + ')');
+      assert.equal(status({{code:2}},1),'warning');
+      assert.equal(status({{code:1}},0),'error');
+      assert.equal(status({{code:0}},0),'success');
+    """
+    result = _run_node(script)
     assert result.returncode == 0, result.stdout + result.stderr
 
 

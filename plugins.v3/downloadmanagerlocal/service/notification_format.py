@@ -61,6 +61,10 @@ def sanitize_template_vars(variables):
 class DeliveryError(RuntimeError):
     """通知适配器失败，只将异常类型传出消息边界。"""
 
+    def __init__(self, message, *, uncertain=False):
+        super().__init__(message)
+        self.uncertain = uncertain
+
 
 def delivery_call(callback, *args, **kwargs):
     """隔离第三方渠道异常，避免凭据或原始服务响应出现在通知中。"""
@@ -206,7 +210,7 @@ def retire_telegram(plugin, ref, card, checkpoint=None, *, marked="已标记恢�
     return "未能更新"
 
 
-def _direct_telegram(plugin, payload, refs, on_reference, *, allow_resend=True):
+def _direct_telegram(plugin, payload, refs, on_reference):
     """已发送但回执缺少定位字段时不重复发，也不伪造引用。"""
     from app.schemas.message import Message
     from app.schemas.types import NotificationChannel
@@ -220,15 +224,17 @@ def _direct_telegram(plugin, payload, refs, on_reference, *, allow_resend=True):
         response = delivery_call(send, Message(channel=NotificationChannel.Telegram, **direct))
     except DeliveryError as error:
         logger.warning("Telegram 直发未取得回执：%s", error)
-        return False
-    if response is None or not getattr(response, "success", True):
-        return False
+        raise DeliveryError("telegram_receipt_unknown", uncertain=True) from None
+    if response is None:
+        raise DeliveryError("telegram_receipt_unknown", uncertain=True)
+    if getattr(response, "success", None) is not True:
+        raise DeliveryError("telegram_send_unconfirmed", uncertain=getattr(response, "success", None) is not False)
     source = getattr(response, "source", None) or payload["source"]
     ref = telegram_ref(source, getattr(response, "chat_id", None), getattr(response, "message_id", None))
     buttons = payload.get("buttons")
     if not ref or source != payload["source"]:
-        if payload.get('rich_content'):
-            raise DeliveryError('telegram_reference_unavailable')
+        if buttons:
+            raise DeliveryError('telegram_reference_unavailable', uncertain=True)
         return not buttons
     refs.append(ref)
     if on_reference:
@@ -246,15 +252,9 @@ def _direct_telegram(plugin, payload, refs, on_reference, *, allow_resend=True):
             refs.remove(ref)
             if on_reference:
                 on_reference(ref, False)
-            if payload.get('rich_content') and allow_resend:
-                return _direct_telegram(plugin, payload, refs, on_reference, allow_resend=False)
-            if payload.get('rich_content'):
-                raise DeliveryError('telegram_buttons_unconfirmed')
-            return False
-        # 原卡仍存在时保留引用，不能再发第二条无法撤回的告警。
-        if payload.get('rich_content'):
             raise DeliveryError('telegram_buttons_unconfirmed')
-        return False
+        # 原卡仍存在时保留引用，不能再发第二条无法撤回的告警。
+        raise DeliveryError('telegram_buttons_unconfirmed', uncertain=True)
     return True
 
 
@@ -331,6 +331,8 @@ def send_card(plugin, card, *, buttons=None, targets=None, return_tg_refs=False,
                 payload["buttons"] = buttons
             if targets:
                 payload["targets"] = targets
+                if isinstance(targets, dict) and str(targets.get("telegram_userid") or "").strip():
+                    payload["private_delivery"] = True
         try:
             direct = dict(payload, _legacy_html=card.render(True)) if rich else payload
             if not (telegram and return_tg_refs and _direct_telegram(plugin, direct, refs, on_reference)):

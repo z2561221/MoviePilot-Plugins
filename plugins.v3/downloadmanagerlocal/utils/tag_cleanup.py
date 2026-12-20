@@ -3,9 +3,10 @@
 import re
 from typing import Dict, Iterable, Set
 
-
 TEMP_TAG_PREFIX = "DML_TMP_"
-LEGACY_TEMP_TAG_PATTERN = re.compile(r"^[A-Za-z0-9]{10}$")
+# Old random tags may be exactly ten alphanumerics; readable word + year labels
+# such as Family2026 are excluded from legacy temporary-tag classification.
+LEGACY_TEMP_TAG_PATTERN = re.compile(r"^(?![A-Za-z]{3,}\d{3,}$)[A-Za-z0-9]{10}$")
 
 
 def normalize_tags(values: Iterable[str]) -> Set[str]:

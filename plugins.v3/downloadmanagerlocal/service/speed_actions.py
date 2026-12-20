@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 import time
 from contextlib import nullcontext
 from typing import Any
@@ -16,6 +17,7 @@ from ..utils.torrent_adapter import (
 from .coordination import operation_lock, operation_stopped, task_blocked
 from .notification_format import (
     Card,
+    DeliveryError,
     edit_rich_telegram,
     field,
     plugin_notification_type,
@@ -61,20 +63,20 @@ def _find_alert_by_token(runtime: Any, token: str) -> dict | None:
     return None
 
 
-def _action_buttons(plugin_id: str, token: str, confirming: bool) -> list[list[dict]]:
+def _action_buttons(plugin_id: str, token: str, confirming: bool, nonce: str = "") -> list[list[dict]]:
     """按普通或二次确认状态生成 Telegram 按钮。"""
     if confirming:
         return [[
             {
                 "text": "确认删除全部数据",
                 "callback_data": build_speed_monitor_callback(
-                    plugin_id, token, "confirm"
+                    plugin_id, token, "confirm", nonce=nonce
                 ),
             },
             {
                 "text": "取消",
                 "callback_data": build_speed_monitor_callback(
-                    plugin_id, token, "cancel"
+                    plugin_id, token, "cancel", nonce=nonce
                 ),
             },
         ]]
@@ -151,6 +153,10 @@ def _post_action_card(
     }
     if _edit_action_card(plugin, edit_kwargs):
         return
+    if all(edit_kwargs.get(key) for key in ("channel", "message_id", "chat_id")) and callable(
+        getattr(getattr(plugin, "chain", None), "run_module", None)
+    ):
+        raise DeliveryError("telegram_action_edit_failed", uncertain=True)
     if rich:
         # 无按钮时 post_message 会丢弃原消息编号；编辑失败也不能另发重复终态。
         return
@@ -202,6 +208,8 @@ def _mark_alert(
     alert["status"] = status
     alert["last_action"] = action
     alert["updated_at"] = now
+    if status != "confirming":
+        alert.pop("confirmation_nonce", None)
     if status not in {"notified", "confirming"}:
         alert["handled_at"] = now
 
@@ -258,6 +266,7 @@ def process_speed_message_action(
     if not parsed:
         return False
     token, action = parsed
+    action, _, callback_nonce = action.partition(".")
     runtime = ensure_speed_monitor_runtime(plugin)
     alert = _find_alert_by_token(runtime, token)
     if alert is None:
@@ -283,6 +292,9 @@ def process_speed_message_action(
         now=observed_at,
     )
     if not validation.accepted:
+        if validation.reason == "expired":
+            with runtime.session_lock(session_key):
+                alert.pop("confirmation_nonce", None)
         reply = event_data if validation.reason == "expired" else {
             "source": event_data.get("source"), "channel": event_data.get("channel")}
         _post_action_card(
@@ -304,6 +316,9 @@ def process_speed_message_action(
     guard = operation_lock(plugin) if action == "confirm" else nullcontext()
     with guard, runtime.session_lock(session_key):
         session = runtime.sessions.get(session_key)
+        nonce_matches = bool(callback_nonce and alert.get("confirmation_nonce")) and secrets.compare_digest(
+            callback_nonce, str(alert.get("confirmation_nonce") or "")
+        )
         ref = telegram_ref(event_data.get("source"), event_data.get("original_chat_id"), event_data.get("original_message_id"))
         if ref and alert.get("status") in {"notified", "confirming"}:
             alert["telegram_messages"] = telegram_refs(*alert.get("telegram_messages", []), ref)
@@ -311,6 +326,8 @@ def process_speed_message_action(
                 alert["confirmation_message"] = ref
         if session is None or session.status != SESSION_ACTIVE:
             text = "任务已经完成、删除或不再可操作。"
+        elif action in {"confirm", "cancel"} and not nonce_matches:
+            text = "删除确认已经失效，请使用当前确认卡片。"
         elif action == "close":
             if alert.get("status") in {"notified", "confirming"}:
                 _mark_alert(
@@ -323,6 +340,7 @@ def process_speed_message_action(
             text = "仅关闭本次告警；下载任务保持不变。"
         elif action == "delete":
             if alert.get("status") == "notified":
+                alert["confirmation_nonce"] = secrets.token_hex(6)
                 _mark_alert(
                     alert,
                     status="confirming",
@@ -330,11 +348,13 @@ def process_speed_message_action(
                     now=observed_at,
                 )
             if alert.get("status") == "confirming":
+                if not alert.get("confirmation_nonce"):
+                    alert["confirmation_nonce"] = secrets.token_hex(6)
                 title = "⚠️ 下载中心 · 确认删除种子及全部数据"
                 text = "请核对下载器与任务名后再确认。"
                 risk = "此操作会删除该种子及已经下载的全部数据，且不可恢复。"
                 buttons = _action_buttons(
-                    plugin.__class__.__name__, token, True
+                    plugin.__class__.__name__, token, True, alert["confirmation_nonce"]
                 )
             else:
                 text = "该速度告警已经处理，无法再发起删除。"
@@ -358,6 +378,8 @@ def process_speed_message_action(
             if alert.get("status") != "confirming":
                 text = "删除确认已经失效或处理完成。"
             else:
+                # 在会话锁内消费，重复点击或取消后重开都不能复用旧按钮。
+                alert.pop("confirmation_nonce", None)
                 try:
                     instance = _current_delete_target(plugin, session, alert)
                     if (operation_stopped(plugin, generation)
@@ -385,6 +407,7 @@ def process_speed_message_action(
                     title = "⚠️ 下载中心 · 删除确认已失效"
                     text = str(error)
                 except Exception as error:
+                    alert["confirmation_nonce"] = secrets.token_hex(6)
                     _mark_alert(
                         alert,
                         status="confirming",
@@ -394,7 +417,7 @@ def process_speed_message_action(
                     alert["deletion_result"] = {
                         "success": False,
                         "delete_file": True,
-                        "error": str(error),
+                        "error": safe_text(error),
                         "failed_at": observed_at,
                     }
                     title = "❌ 下载中心 · 删除失败"
@@ -402,7 +425,7 @@ def process_speed_message_action(
                     detail = safe_text(error) or type(error).__name__
                     risk = "再次确认将删除种子和本地全部数据，且不可恢复。"
                     buttons = _action_buttons(
-                        plugin.__class__.__name__, token, True
+                        plugin.__class__.__name__, token, True, alert["confirmation_nonce"]
                     )
         else:
             text = "无法识别该速度告警操作。"
@@ -418,6 +441,11 @@ def process_speed_message_action(
         _post_action_card(plugin, event_data, title=title, text=text, identity=identity, risk=risk,
                           detail=detail, buttons=buttons, telegram_userid=str(alert.get("telegram_userid") or ""),
                           notification_type=notification_type)
+    except DeliveryError as error:
+        with runtime.session_lock(session_key):
+            alert["notification_error"] = str(error)
+        if current():
+            persist_speed_monitor_runtime(plugin, runtime, observed_at)
     finally:
         if buttons:
             with runtime.session_lock(session_key):

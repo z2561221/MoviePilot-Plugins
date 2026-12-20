@@ -12,7 +12,6 @@ from types import SimpleNamespace
 
 import pytest
 
-
 PLUGIN_DIR = Path(
     os.environ.get("DOWNLOADMANAGERLOCAL_PLUGIN_DIR")
     or Path(__file__).resolve().parents[1]
@@ -175,6 +174,8 @@ def _runtime(status="notified", downloader_type="qbittorrent"):
         "handled_at": 0,
         "decision": {"is_anomalous": True},
     }
+    if status == "confirming":
+        alert["confirmation_nonce"] = "fixture-nonce"
     return monitor.SpeedMonitorRuntime(
         sessions={"qb-main:abc123": session},
         alerts={"qb-main:abc123:1": alert},
@@ -198,6 +199,11 @@ def _event(action, **overrides):
 
 def _process(actions, plugin, action, now=100, **overrides):
     """以固定通知分类处理一次回调。"""
+    if action in {"confirm", "cancel"} and "text" not in overrides:
+        alert = plugin._speed_monitor_runtime.alerts["qb-main:abc123:1"]
+        nonce = alert.get("confirmation_nonce")
+        if nonce:
+            overrides["text"] = f"dmsm:abc123:{action}.{nonce}"
     return actions.process_speed_message_action(
         plugin,
         _event(action, **overrides),
@@ -398,3 +404,48 @@ def test_obsolete_target_never_reaches_delete(change):
     _process(actions, plugin, "confirm")
     assert downloader.delete_calls == []
     assert runtime.alerts["qb-main:abc123:1"]["status"] == "expired"
+
+
+def test_cancel_then_reopen_rejects_old_confirmation_button():
+    actions = _load("service.speed_actions")
+    runtime = _runtime()
+    downloader = FakeDownloader()
+    plugin = FakePlugin(runtime, downloader)
+    _process(actions, plugin, "delete")
+    alert = runtime.alerts["qb-main:abc123:1"]
+    old_nonce = alert.get("confirmation_nonce")
+    assert old_nonce
+    old_text = f"dmsm:abc123:confirm.{old_nonce}"
+    _process(actions, plugin, "cancel")
+    assert not alert.get("confirmation_nonce")
+    _process(actions, plugin, "delete")
+    assert alert["confirmation_nonce"] != old_nonce
+    _process(actions, plugin, "confirm", text=old_text)
+    assert downloader.delete_calls == []
+    assert alert["status"] == "confirming"
+    _process(actions, plugin, "confirm")
+    assert downloader.delete_calls == [(["abc123"], True)]
+    assert not alert.get("confirmation_nonce")
+
+
+def test_failed_delete_consumes_nonce_and_requires_fresh_retry():
+    actions = _load("service.speed_actions")
+    runtime = _runtime("confirming")
+    downloader = FakeDownloader(error=RuntimeError("offline"))
+    plugin = FakePlugin(runtime, downloader)
+    alert = runtime.alerts["qb-main:abc123:1"]
+    old_text = f"dmsm:abc123:confirm.{alert['confirmation_nonce']}"
+    _process(actions, plugin, "confirm", text=old_text)
+    assert len(downloader.delete_calls) == 1
+    assert alert["confirmation_nonce"] != "fixture-nonce"
+    _process(actions, plugin, "confirm", text=old_text)
+    assert len(downloader.delete_calls) == 1
+
+
+def test_legacy_confirmation_without_nonce_never_deletes():
+    actions = _load("service.speed_actions")
+    runtime = _runtime("confirming")
+    downloader = FakeDownloader()
+    plugin = FakePlugin(runtime, downloader)
+    _process(actions, plugin, "confirm", text="dmsm:abc123:confirm")
+    assert downloader.delete_calls == []

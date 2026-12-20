@@ -21,6 +21,7 @@ const { getApi, postJsonApi, configRequestScope } = useConfigPane(props)
 const controlId = useId()
 const refreshOverview = () => props.refreshOverview()
 const uploadSiteItems = ref([])
+const uploadSiteScanErrors = ref([])
 const uploadScanningSites = ref(false)
 const uploadActionRunning = ref('')
 const uploadMessage = ref('')
@@ -191,6 +192,8 @@ async function clearUploadSiteRules() {
     const response = await queueUploadSiteRulesSave({})
     if (!owns() || !response) return
     form.value.upload_limit_site_rules = {}
+    uploadSiteItems.value = []
+    uploadSiteScanErrors.value = []
     uploadClearDialog.value = false
     uploadMessageStatus.value = 'success'
     uploadMessage.value = '站点策略已清空并立即生效；所有任务仅受下载器全局上限约束'
@@ -274,6 +277,7 @@ watch([activeMain, activeSub], syncUploadStatusAutoRefresh, { flush: 'post' })
 async function scanUploadSites() {
   const owns = configRequestScope()
   uploadMessage.value = ''
+  uploadSiteScanErrors.value = []
   if (!form.value.upload_limit_downloaders?.length) {
     uploadMessageStatus.value = 'warning'
     uploadMessage.value = '请先选择限速下载器'
@@ -293,6 +297,7 @@ async function scanUploadSites() {
     const response = await scanOperation
     if (!owns()) return
     uploadSiteItems.value = response?.items || []
+    uploadSiteScanErrors.value = Array.isArray(response?.errors) ? response.errors : []
     form.value.upload_limit_site_rules = response?.rules || form.value.upload_limit_site_rules || {}
     uploadMessageStatus.value = response?.code === 0 ? 'success' : (response?.code === 2 ? 'warning' : 'error')
     uploadMessage.value = response?.msg || `扫描到 ${uploadSiteItems.value.length} 个站点标签，策略已立即生效`
@@ -370,6 +375,7 @@ watch(() => [props.draftRevision, props.pluginId, props.api], () => {
   uploadSiteRulesError.value = ''
   uploadSiteRulesRevision++
   uploadSiteItems.value = []
+  uploadSiteScanErrors.value = []
   uploadActionRunning.value = ''
   uploadScanningSites.value = false
   uploadMessage.value = ''
@@ -520,6 +526,11 @@ defineExpose({ flushPendingSave, busy, handleBack, dirty: uploadSiteRulesDirty, 
                 @click:close="uploadMessage = ''">{{ uploadMessage }}</VAlert>
               <VAlert v-for="error in uploadLimit.errors || []" :key="error" type="warning" variant="tonal" density="compact" class="mt-2">
                 {{ error }}
+              </VAlert>
+
+              <VAlert v-for="item in uploadSiteScanErrors" :key="item.downloader + ':' + item.message"
+                type="warning" variant="tonal" density="compact" class="mt-2">
+                {{ item.downloader }} · {{ item.message }}
               </VAlert>
 
               <div class="dm-upload-summary mt-4">

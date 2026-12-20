@@ -115,7 +115,9 @@ async function scanCleanupTags() {
     resetCleanupSelection(response?.downloaders || [])
     const errorCount = response?.errors?.length || 0
     const skippedCount = response?.skipped?.length || 0
-    cleanupStatus.value = response?.code === 0 ? (errorCount ? 'warning' : 'success') : 'error'
+    cleanupStatus.value = response?.code === 0
+      ? (errorCount ? 'warning' : 'success')
+      : (response?.code === 2 ? 'warning' : 'error')
     cleanupMessage.value = response?.code === 0
       ? `扫描完成 · 自动清理 ${response?.auto_removed?.length || 0} 个临时标签 · ${skippedCount} 项无需处理`
       : (response?.msg || '扫描失败')

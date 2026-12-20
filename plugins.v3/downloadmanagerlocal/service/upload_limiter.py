@@ -655,9 +655,11 @@ def _record_downloader_failure(
     item["count"] = int(item.get("count") or 0) + 1
     item["last_error"] = field(safe_text(error or "未知错误"), 480)
     item["updated_at"] = timestamp
-    if item["count"] < UPLOAD_LIMIT_FAILURE_NOTIFY_THRESHOLD or item.get("notified"):
+    if (item["count"] < UPLOAD_LIMIT_FAILURE_NOTIFY_THRESHOLD
+            or item.get("notified") or item.get("notification_uncertain")):
         return
     try:
+        item["tg_refs"] = []
         _cycle_checkpoint()
         card = Card("🚨 下载中心 · 上传限速异常", (f"{field(downloader_id)} · 连续失败 {item['count']} 次",),
                     (item["last_error"],), notice_type='upload_limit', details_title='报错详情',
@@ -667,6 +669,9 @@ def _record_downloader_failure(
         item["tg_refs"] = send_card(plugin, card, return_tg_refs=True)
         item["notified"] = True
     except DeliveryError as delivery_error:
+        if delivery_error.uncertain:
+            item["notification_uncertain"] = True
+            item["notified"] = True
         logger.warning("发送上传限速异常通知失败：%s", delivery_error)
 
 

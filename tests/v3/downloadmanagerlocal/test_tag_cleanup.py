@@ -7,7 +7,6 @@ from types import SimpleNamespace
 
 import pytest
 
-
 PLUGIN_DIR = Path(
     os.environ.get("DOWNLOADMANAGERLOCAL_PLUGIN_DIR")
     or Path(__file__).resolve().parents[1]
@@ -260,6 +259,42 @@ def test_non_legacy_user_tag_remains_untouched():
     ) == "other"
 
 
+def test_family_year_label_is_not_mistaken_for_old_random_tag():
+    """十位用户标签 Family2026 即使旁边有管理标签也不得被认作旧随机标签。"""
+    cleanup = _load_tag_cleanup()
+    torrent_tags = {"qb-hash": {"⏩转种", "Family2026"}}
+
+    kind = cleanup.classify_tag("Family2026", ["qb-hash"], torrent_tags, {"⏩转种"}, set())
+
+    assert kind == "other"
+    assert cleanup.is_auto_removable(kind) is False
+
+
+def test_arranged_label_is_protected_even_when_instance_has_no_custom_labels():
+    """默认业务标签「已整理」始终进入人工标签清理保护集合。"""
+    service = _load_site_tag("MoviePilot")
+    plugin = SimpleNamespace(_torrent_tags=[], _iyuu_labelsafterseed="")
+
+    assert "已整理" in service._managed_tag_anchors(plugin)
+
+
+def test_scan_error_models_preserve_downloader_and_message_fields():
+    """标签清理和上传限速扫描错误均按结构化下载器归属返回。"""
+    from app.plugins.downloadmanagerlocal.model.api import (
+        TagCleanupScanResult,
+        UploadLimitSiteTagsResult,
+    )
+
+    error = {"downloader": "QB1", "message": "下载器不可用"}
+    cleanup = TagCleanupScanResult.model_validate({"errors": [error]})
+    upload = UploadLimitSiteTagsResult.model_validate({"errors": [error]})
+
+    assert cleanup.errors[0].downloader == "QB1"
+    assert cleanup.errors[0].message == "下载器不可用"
+    assert upload.errors[0].downloader == "QB1"
+    assert upload.errors[0].message == "下载器不可用"
+
+
 def test_download_added_event_cleans_selected_source_and_target_downloaders():
     """下载新增事件应清理来源和目标 qBittorrent 的新临时标签。"""
     service = _load_site_tag("MoviePilot")
@@ -374,6 +409,23 @@ def test_transmission_scan_groups_labels_and_auto_removes_only_temporary(monkeyp
     assert transmission.torrents[1].labels == ["DML_TMP_active", "用户标签"]
     assert transmission.writes == [(["tr-1"], ["保种", "站点/Example"])]
     assert transmission.definition_calls == []
+
+
+def test_tag_scan_validates_response_shape_before_auto_cleanup(monkeypatch):
+    """响应快照校验失败时不应先移除临时标签。"""
+    service = _load_site_tag("MoviePilot")
+    transmission = FakeTransmission([_transmission_torrent("tr-1", ["DML_TMP_stale"])])
+    plugin = EventPlugin({"TR": SimpleNamespace(type="transmission", instance=transmission)})
+    from app.plugins.downloadmanagerlocal.model.api import TagCleanupScanResult
+
+    def reject_response(cls, *_args, **_kwargs):
+        raise ValueError("invalid fixture response")
+
+    monkeypatch.setattr(TagCleanupScanResult, "model_validate", classmethod(reject_response))
+    with pytest.raises(ValueError, match="invalid fixture response"):
+        service.scan_and_clean_tags(plugin, ["TR"])
+    assert transmission.writes == []
+    assert transmission.torrents[0].labels == ["DML_TMP_stale"]
 
 
 def test_transmission_manual_cleanup_preserves_other_labels():

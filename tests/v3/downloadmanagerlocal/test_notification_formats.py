@@ -2,6 +2,7 @@
 
 from html.parser import HTMLParser
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from app.plugins.downloadmanagerlocal.service import (
@@ -135,3 +136,38 @@ def test_filter_routes_and_bound_fields_before_escaping(monkeypatch):
     assert notification_format.field("🔬🔬🧪", 4) == "🔬…"
     assert notification_format.field("\r\n&\t🔬", 4) == "& 🔬"
     assert "blockquote" not in card.render(True)
+
+
+@pytest.mark.parametrize('response', [None, SimpleNamespace(success=True), SimpleNamespace(success=False)])
+def test_attempted_direct_send_with_incomplete_receipt_never_resends(monkeypatch, response):
+    monkeypatch.setattr(ServiceConfigHelper, 'get_notification_configs', lambda: [
+        SimpleNamespace(name='tg', type='telegram', enabled=True, switchs=['插件'])])
+    plugin = SimpleNamespace(chain=SimpleNamespace(send_direct_message=Mock(return_value=response)), post_message=Mock())
+    with pytest.raises(notification_format.DeliveryError):
+        notification_format.send_card(plugin, notification_format.Card('告警', ('Fixture',)),
+                                      buttons=[[{'text': '关闭'}]], return_tg_refs=True)
+    assert plugin.chain.send_direct_message.call_count == 1
+    assert all(call.kwargs.get('channel') == NotificationChannel.Web for call in plugin.post_message.call_args_list)
+
+
+@pytest.mark.parametrize('deleted', [True, False])
+def test_button_edit_failure_never_sends_another_card(monkeypatch, deleted):
+    monkeypatch.setattr(ServiceConfigHelper, 'get_notification_configs', lambda: [
+        SimpleNamespace(name='tg', type='telegram', enabled=True, switchs=['插件'])])
+    ref = {'source': 'tg', 'chat_id': '1001', 'message_id': 7}
+    chain = SimpleNamespace(send_direct_message=Mock(return_value=SimpleNamespace(success=True, **ref)),
+                            run_module=Mock(return_value=False), delete_message=Mock(return_value=deleted))
+    plugin = SimpleNamespace(chain=chain, post_message=Mock())
+    with pytest.raises(notification_format.DeliveryError):
+        notification_format.send_card(plugin, notification_format.Card('告警', ('Fixture',)),
+                                      buttons=[[{'text': '关闭'}]], return_tg_refs=True)
+    assert chain.send_direct_message.call_count == 1
+    assert all(call.kwargs.get('channel') == NotificationChannel.Web for call in plugin.post_message.call_args_list)
+
+
+def test_action_edit_failure_does_not_fall_through_to_send():
+    plugin = SimpleNamespace(chain=SimpleNamespace(run_module=Mock(return_value=False)), post_message=Mock())
+    with pytest.raises(notification_format.DeliveryError):
+        speed_actions._post_action_card(plugin, {'source': 'tg', 'original_message_id': 7, 'original_chat_id': '1001'},
+                                       title='确认', text='Fixture', buttons=None, telegram_userid='1001')
+    plugin.post_message.assert_not_called()
