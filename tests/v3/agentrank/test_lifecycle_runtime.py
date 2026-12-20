@@ -129,13 +129,17 @@ def _config(**overrides):
 def test_runtime_wires_configured_critic_and_persona_prompts_into_agent_services():
     """运行时把扩展提示词和独立人设注入反馈、对话与处理结果。"""
     source = (PLUGIN_DIR / "service" / "runtime.py").read_text(encoding="utf-8")
+    actions_source = (
+        PLUGIN_DIR / "service" / "runtime_actions.py"
+    ).read_text(encoding="utf-8")
 
     assert source.count('critic_prompt=str(config.get("critic_prompt") or "")') == 2
-    assert source.count("persona_prompt=effective_persona_prompt(") == 4
+    assert source.count("persona_prompt=effective_persona_prompt(") == 3
+    assert actions_source.count("persona_prompt=effective_persona_prompt(") == 1
     assert source.count(
         'config.get("persona_preset"), config.get("persona_prompt")'
     ) == 3
-    assert source.count(
+    assert actions_source.count(
         'self.config.get("persona_preset"), self.config.get("persona_prompt")'
     ) == 1
 

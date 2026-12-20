@@ -2,6 +2,9 @@
 
 import copy
 from typing import Any, Dict, Iterable, List, Mapping, Optional
+from ..model.analysis import RecommendationAnalysis
+from ..model.archive import ArchiveFeedback
+from ..model.profile import UserProfile
 from ..model.board import RecommendationBoard
 from ..model.feedback import BoardConsumption
 from ..model.outcome import OutcomeAttribution
@@ -355,3 +358,189 @@ def annotate_run(
     if changed:
         self._plugin.save_data(key=key, value=updated[: self._history_limit])
     return changed
+
+
+def save_board_with_recommendation_analyses(
+    self,
+    board: RecommendationBoard,
+    analyses: Iterable[RecommendationAnalysis],
+    *,
+    limit: int = 500,
+    archive: ArchiveFeedback = None,
+) -> None:
+    """原子保存榜单与同轮分析，并可一并替换忽略归档。"""
+    if archive is not None and archive.profile_id != board.profile_id:
+        raise ValueError("board and archive profile_id mismatch")
+    values = list(analyses or ())
+    expected = {item.candidate_id: item.analysis_id for item in board.recommendations}
+    actual: Dict[str, str] = {}
+    for analysis in values:
+        if not isinstance(analysis, RecommendationAnalysis):
+            raise TypeError("analyses must contain RecommendationAnalysis")
+        if analysis.profile_id != board.profile_id or analysis.run_id != board.run_id:
+            raise ValueError("board and recommendation analysis scope mismatch")
+        actual[analysis.candidate_id] = analysis.analysis_id
+    if (
+        actual != expected
+        or len(actual) != len(values)
+        or len(expected) != len(board.recommendations)
+    ):
+        raise ValueError("board recommendation analyses are incomplete")
+    keep_limit = max(len(values), min(max(1, int(limit)), 100000))
+    board_key = self._profile_key("recommendation_board", board.profile_id)
+    analysis_key = self._learning_key("agent_analysis", board.profile_id)
+    with self._board_archive_lock, self._feedback_lock(board.profile_id):
+        raw = self._plugin.get_data(key=analysis_key)
+        if raw is None:
+            items: List[Any] = []
+        elif isinstance(raw, list):
+            items = list(raw)
+        else:
+            self._record_recovery(
+                analysis_key,
+                "ignored_corrupt_data",
+                "agent analysis must be a list",
+            )
+            raise ValueError("agent analysis data is corrupt")
+        replacement_ids = {analysis.analysis_id for analysis in values}
+        retained = [
+            item
+            for item in items
+            if not (
+                isinstance(item, Mapping)
+                and str(item.get("record_type") or "")
+                == "recommendation_analysis"
+                and str(item.get("analysis_id") or "") in replacement_ids
+            )
+        ]
+        retained.extend(analysis.to_dict() for analysis in values)
+        updates = {
+            board_key: board.to_dict(),
+            analysis_key: retained[-keep_limit:],
+            self._board_history_key(board.profile_id): self._board_history_after_save(
+                board
+            ),
+        }
+        if archive is not None:
+            updates[self._profile_key("archive", board.profile_id)] = (
+                archive.to_dict()
+            )
+        self._atomic_raw_update(
+            updates=updates,
+            recovery_key=analysis_key,
+            action="recommendation_analysis_write_failed",
+        )
+
+
+def save_board_and_archive(
+    self, board: RecommendationBoard, archive: ArchiveFeedback
+) -> None:
+    """原子替换同一用户的榜单和归档，失败时恢复两者。"""
+    if board.profile_id != archive.profile_id:
+        raise ValueError("board and archive profile_id mismatch")
+    board_key = self._profile_key("recommendation_board", board.profile_id)
+    archive_key = self._profile_key("archive", archive.profile_id)
+    history_key = self._board_history_key(board.profile_id)
+    with self._board_archive_lock, self._feedback_lock(board.profile_id):
+        self._atomic_raw_update(
+            updates={
+                board_key: board.to_dict(),
+                archive_key: archive.to_dict(),
+                history_key: self._board_history_after_save(board),
+            },
+            recovery_key=board_key,
+            action="board_archive_write_failed",
+        )
+
+def capture_board_archive_raw(self, profile_id: str) -> Dict[str, Any]:
+    """捕获榜单和归档原始值，供复合反馈失败时逐字段恢复。"""
+    board_key = self._profile_key("recommendation_board", profile_id)
+    archive_key = self._profile_key("archive", profile_id)
+    return {
+        board_key: self._plugin.get_data(key=board_key),
+        archive_key: self._plugin.get_data(key=archive_key),
+    }
+
+def restore_board_archive_raw(
+    self, profile_id: str, values: Mapping[str, Any]
+) -> None:
+    """原子恢复同一 profile 的榜单和归档原始状态。"""
+    expected_keys = {
+        self._profile_key("recommendation_board", profile_id),
+        self._profile_key("archive", profile_id),
+    }
+    if set(values) != expected_keys:
+        raise ValueError("board archive rollback snapshot is invalid")
+    updates = {key: value for key, value in values.items() if value is not None}
+    deletes = [key for key, value in values.items() if value is None]
+    self._atomic_raw_update(
+        updates=updates,
+        delete_keys=deletes,
+        recovery_key=self._profile_key("feedback_action", profile_id),
+        action="feedback_action_board_rollback_failed",
+    )
+
+def capture_feedback_action_raw(self, profile_id: str) -> Dict[str, Any]:
+    """捕获反馈动作涉及的榜单、归档和结构化分析原始值。"""
+    keys = (
+        self._profile_key("recommendation_board", profile_id),
+        self._profile_key("archive", profile_id),
+        self._board_history_key(profile_id),
+        self._learning_key("agent_analysis", profile_id),
+    )
+    return {key: self._plugin.get_data(key=key) for key in keys}
+
+def restore_feedback_action_raw(
+    self, profile_id: str, values: Mapping[str, Any]
+) -> None:
+    """原子恢复反馈动作涉及的榜单、归档和结构化分析。"""
+    expected_keys = {
+        self._profile_key("recommendation_board", profile_id),
+        self._profile_key("archive", profile_id),
+        self._board_history_key(profile_id),
+        self._learning_key("agent_analysis", profile_id),
+    }
+    if set(values) != expected_keys:
+        raise ValueError("feedback action rollback snapshot is invalid")
+    updates = {key: value for key, value in values.items() if value is not None}
+    deletes = [key for key, value in values.items() if value is None]
+    self._atomic_raw_update(
+        updates=updates,
+        delete_keys=deletes,
+        recovery_key=self._profile_key("feedback_action", profile_id),
+        action="feedback_action_rollback_failed",
+    )
+
+def save_profile_and_board(
+    self, profile: UserProfile, board: RecommendationBoard
+) -> None:
+    """原子替换同一用户的画像与榜单，失败时恢复两者。"""
+    if profile.profile_id != board.profile_id:
+        raise ValueError("profile and board profile_id mismatch")
+    profile_key = self._profile_key("profile_snapshot", profile.profile_id)
+    board_key = self._profile_key("recommendation_board", board.profile_id)
+    history_key = self._board_history_key(board.profile_id)
+    with self._board_archive_lock, self._feedback_lock(board.profile_id):
+        self._atomic_raw_update(
+            updates={
+                profile_key: profile.to_dict(),
+                board_key: board.to_dict(),
+                history_key: self._board_history_after_save(board),
+            },
+            recovery_key=board_key,
+            action="profile_board_write_failed",
+        )
+
+def clear_profile_and_board(self, profile_id: str) -> None:
+    """原子删除当前用户画像和榜单，失败时恢复原始数据。"""
+    profile_key = self._profile_key("profile_snapshot", profile_id)
+    board_key = self._profile_key("recommendation_board", profile_id)
+    old_profile = self._plugin.get_data(key=profile_key)
+    old_board = self._plugin.get_data(key=board_key)
+    try:
+        self._plugin.del_data(key=profile_key)
+        self._plugin.del_data(key=board_key)
+    except Exception:
+        self._restore_raw(profile_key, old_profile)
+        self._restore_raw(board_key, old_board)
+        raise

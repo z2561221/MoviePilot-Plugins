@@ -351,6 +351,8 @@ def test_memory_projection_uses_repository_cas_without_agent_side_effects():
     """确认服务只消费已确认提案，并通过仓储事务执行 CAS 投影。"""
     source = _source("service/memory_projection.py")
     repository_source = _source("storage/repository.py")
+    memory_store_source = _source("storage/memory_store.py")
+    profile_store_source = _source("storage/profile_store.py")
     runtime_source = _source("service/runtime.py")
     for contract in (
         "class MemoryProjectionService",
@@ -362,7 +364,17 @@ def test_memory_projection_uses_repository_cas_without_agent_side_effects():
         "projected_memory_item_ids",
         "already_confirmed",
     ):
-        assert contract in source or contract in repository_source
+        assert any(
+            contract in module_source
+            for module_source in (
+                source,
+                repository_source,
+                memory_store_source,
+                profile_store_source,
+            )
+        )
+    assert "expected_revision=current.expected_memory_revision" in memory_store_source
+    assert "expected_memory_revision: int" in profile_store_source
     assert "MemoryProjectionService" in runtime_source
     assert "_atomic_raw_update" in repository_source
     for forbidden_capability in (
