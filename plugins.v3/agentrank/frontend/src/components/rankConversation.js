@@ -63,7 +63,7 @@ export function createRankConversation({
       async ({ isCurrent }) => {
         const result = await getApi('conversation/status', {
           profile_id: targetProfile,
-        }) || emptyConversationStatus(targetProfile)
+        }, { feedback: 'silent' }) || emptyConversationStatus(targetProfile)
         if (isCurrent() && selectedProfileId.value === targetProfile) {
           if (revision === statusRevision) conversationStatus.value = result
         }

@@ -10,7 +10,7 @@ _DOMAINS = {
         "rankDisplay.js", "ProfilePanel.vue", "ArchivePanel.vue", "RunHistoryPanel.vue",
         "BoardHistoryPanel.vue", "historyDisplay.js",
     ),
-    "Dashboard.vue": ("rankDisplay.js",),
+    "Dashboard.vue": ("rankDisplay.js", "rankCache.js"),
     "Config.vue": (
         "configModel.js", "ConfigOverview.vue", "ConfigBasic.vue", "ConfigPlayback.vue",
         "ConfigAgent.vue", "ConfigAdvanced.vue",
@@ -1040,6 +1040,16 @@ def test_config_uses_frozen_candidate_target_and_tournament_pipeline():
     assert "title: '池内排序'" not in config
 
 
+def test_preview_candidate_pool_uses_the_legal_config_default():
+    """预览配置使用与正式配置相同的 10-15 候选目标默认值。"""
+    config = _read("Config.vue")
+    preview = (COMPONENT_DIR.parent / "PreviewApp.vue").read_text(encoding="utf-8")
+
+    assert "candidate_pool_size: 15" in config
+    assert "candidate_pool_size: 15" in preview
+    assert "candidate_pool_size: 100" not in preview
+
+
 def test_profile_filter_aliases_are_removed_from_user_configuration():
     """长期画像不再在配置页展示固定检索过滤别名。"""
     config = _read("Config.vue")
@@ -1070,6 +1080,14 @@ def test_dashboard_fills_host_height_and_preserves_reachable_compact_content():
     assert ".ar-dashboard .ar-dashboard__footer.ar-dashboard__footer { flex: 0 0 auto" in dashboard
     assert "@container ar-dashboard (max-width: 680px)" in dashboard
     assert "@container ar-dashboard (max-width: 520px) or (max-height: 430px)" in dashboard
+
+
+def test_dashboard_forces_board_reload_when_completed_run_id_is_newer():
+    """Dashboard 缓存榜单落后于已结束运行时，初始化必须重新读取。"""
+    dashboard = _read("Dashboard.vue")
+
+    assert "boardNeedsRefreshAfterRun(state.board.value, progress)" in dashboard
+    assert "state.loadProfileData(profileId, { force: true })" in dashboard
 
 
 def test_discovery_document_flow_and_hero_never_clip_the_evidence_or_actions():

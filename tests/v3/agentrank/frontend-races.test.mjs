@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { useAgentRankState } from '../../../plugins.v3/agentrank/frontend/src/components/useAgentRankState.js'
+import { boardNeedsRefreshAfterRun } from '../../../plugins.v3/agentrank/frontend/src/components/rankCache.js'
 import { cleanTags, fitScoreText } from '../../../plugins.v3/agentrank/frontend/src/components/rankDisplay.js'
 import { formatDuration } from '../../../plugins.v3/agentrank/frontend/src/components/historyDisplay.js'
 import { supportText } from '../../../plugins.v3/agentrank/frontend/src/components/evidenceText.js'
@@ -44,6 +45,14 @@ test('shared state retains its complete public surface and reactive types', t =>
     assert.ok(check(state[key]), key)
   }
   for (const key of methods) assert.equal(typeof state[key], 'function', key)
+})
+
+test('dashboard refreshes a cached board only after a different completed run', () => {
+  const board = { run_id: 'run-old' }
+  assert.equal(boardNeedsRefreshAfterRun(board, { run_id: 'run-new', active: false }), true)
+  assert.equal(boardNeedsRefreshAfterRun(board, { run_id: 'run-new', active: true }), false)
+  assert.equal(boardNeedsRefreshAfterRun(board, { run_id: 'run-old', active: false }), false)
+  assert.equal(boardNeedsRefreshAfterRun(board, { active: false }), false)
 })
 
 test('late progress cannot overwrite newer reads, a new run, A-B-A or a stopped scope', async t => {

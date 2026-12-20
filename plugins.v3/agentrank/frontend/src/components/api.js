@@ -74,10 +74,10 @@ function pluginApiPath(pluginId, path = '') {
 /**
  * 调用当前插件实例的 GET 接口，并通过 injected client 自动携带 bearer。
  */
-export async function getPluginApi(api, pluginId, path, params = {}) {
+export async function getPluginApi(api, pluginId, path, params = {}, options = {}) {
   if (!api?.get) throw new Error('MoviePilot 插件 API 未就绪')
   try {
-    return unwrapResponse(await api.get(pluginApiPath(pluginId, path), { params }))
+    return unwrapResponse(await api.get(pluginApiPath(pluginId, path), { ...options, params }))
   } catch (error) {
     throw normalizeApiError(error)
   }
@@ -86,10 +86,10 @@ export async function getPluginApi(api, pluginId, path, params = {}) {
 /**
  * 调用当前插件实例的 POST 接口，并通过 injected client 自动携带 bearer。
  */
-export async function postPluginApi(api, pluginId, path, payload = {}) {
+export async function postPluginApi(api, pluginId, path, payload = {}, options = {}) {
   if (!api?.post) throw new Error('MoviePilot 插件 API 未就绪')
   try {
-    return unwrapResponse(await api.post(pluginApiPath(pluginId, path), payload))
+    return unwrapResponse(await api.post(pluginApiPath(pluginId, path), payload, options))
   } catch (error) {
     throw normalizeApiError(error)
   }

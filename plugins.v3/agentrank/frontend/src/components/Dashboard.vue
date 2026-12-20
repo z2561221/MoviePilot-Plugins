@@ -2,6 +2,7 @@
 import { isPluginHostSDK } from '../sdk/moviepilot/v1/index.js'
 import { isApiRequestCancellation } from './api'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { boardNeedsRefreshAfterRun } from './rankCache.js'
 import { useAgentRankState } from './useAgentRankState'
 import { cleanTags, fitScoreText, formatTime, statusMetaFor } from './rankDisplay.js'
 import RecommendationActions from './RecommendationActions.vue'
@@ -56,7 +57,18 @@ async function initialize(force = false) {
       state.selectedProfileId.value = props.config.default_profile_id
     }
     if (state.selectedProfileId.value) {
-      await Promise.all([state.loadProfileData(state.selectedProfileId.value, { force }), state.loadRunProgress()])
+      const profileId = state.selectedProfileId.value
+      const [, progress] = await Promise.all([
+        state.loadProfileData(profileId, { force }),
+        state.loadRunProgress(profileId),
+      ])
+      if (
+        !disposed
+        && state.selectedProfileId.value === profileId
+        && boardNeedsRefreshAfterRun(state.board.value, progress)
+      ) {
+        await state.loadProfileData(profileId, { force: true })
+      }
       scheduleRunProgressPoll(1000, true)
     }
   } catch (_) { /* 卡片内显示共享错误 */ }

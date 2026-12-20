@@ -57,7 +57,7 @@ const config = {
   discovery_sources: { douban: true, tmdb_movies: true, tmdb_tv: true, bangumi: true, anilist: true },
   weights,
   minimum_samples: 5,
-  candidate_pool_size: 100,
+  candidate_pool_size: 15,
   confidence_threshold: 0.6,
   action_mode: 'notify',
   interaction_mode: 'auto',

@@ -13,8 +13,8 @@ const OPERATION_CACHE_LIMIT = 128
  */
 export function useAgentRankState(api, pluginId, { boardOnly = false } = {}) {
   const sharedCache = sharedCacheFor(api, pluginId)
-  const getApi = (path, params = {}) => getPluginApi(api, pluginId, path, params)
-  const postApi = (path, payload = {}) => postPluginApi(api, pluginId, path, payload)
+  const getApi = (path, params = {}, options = {}) => getPluginApi(api, pluginId, path, params, options)
+  const postApi = (path, payload = {}, options = {}) => postPluginApi(api, pluginId, path, payload, options)
   const options = ref({ emby_identities: [], default_profile_id: '', config: {} })
   const selectedProfileId = ref('')
   const overview = ref(null)
@@ -239,7 +239,7 @@ export function useAgentRankState(api, pluginId, { boardOnly = false } = {}) {
     requireCurrentProfile(profileId)
     ensureSecondaryScope(profileId)
     const revision = ++progressRevision
-    const result = await getApi('run-progress', { profile_id: profileId })
+    const result = await getApi('run-progress', { profile_id: profileId }, { feedback: 'silent' })
     if (disposed || revision !== progressRevision || selectedProfileId.value !== profileId) return null
     runProgress.value = {
       ...emptyRunProgress(profileId, selectedIdentity.value?.username || ''),

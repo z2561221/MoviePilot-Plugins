@@ -3,6 +3,14 @@ const PROFILE_CACHE_TTL_MS = 60 * 1000
 const cacheByApi = new WeakMap()
 const fallbackCacheByPlugin = new Map()
 
+export function boardNeedsRefreshAfterRun(board, progress) {
+  return Boolean(
+    progress?.run_id
+    && !progress.active
+    && board?.run_id !== progress.run_id,
+  )
+}
+
 function createSharedCache() {
   return {
     options: null,
