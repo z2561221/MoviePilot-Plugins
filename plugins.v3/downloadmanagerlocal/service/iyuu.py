@@ -998,7 +998,7 @@ def iyuu_download(plugin, service: ServiceInfo, content: bytes,
                     logger.warning(f"IYUU辅种：按 expected_hash 查询任务失败：{expected_hash}（{type(err).__name__}）")
             try:
                 torrent_hash = service.instance.get_torrent_id_by_tag(tags=tag)
-                if torrent_hash:
+                if torrent_hash and (not expected_hash or str(torrent_hash).lower() == expected_hash.lower()):
                     return torrent_hash
             except Exception as err:
                 logger.warning(f"IYUU辅种：按临时标签查询任务失败：tag={tag}（{type(err).__name__}）")

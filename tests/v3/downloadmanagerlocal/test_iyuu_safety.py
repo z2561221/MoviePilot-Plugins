@@ -72,3 +72,42 @@ def test_stop_during_seed_lookup_blocks_followup(monkeypatch):
     monkeypatch.setattr(iyuu, "iyuu_download_torrent", lambda *a, **kw: calls.append(kw))
     iyuu.iyuu_seed_torrents(plugin, [{"hash": "mother"}], SimpleNamespace(name="QB1"))
     assert calls == []
+
+
+def test_temporary_tag_for_another_hash_cannot_confirm_expected_target(monkeypatch):
+    class ImmediatePoll:
+        @staticmethod
+        def is_set():
+            return False
+
+        @staticmethod
+        def wait(_timeout):
+            return True
+
+    expected_hash = "a" * 40
+    other_hash = "b" * 40
+    queries = []
+    instance = SimpleNamespace(
+        add_torrent=lambda **_: True,
+        get_torrents=lambda **kwargs: (queries.append(kwargs) or [], None),
+        get_torrent_id_by_tag=lambda **_: other_hash,
+    )
+    plugin = SimpleNamespace(
+        _event=ImmediatePoll(), _iyuu_labelsafterseed="IYUU", _seed_skipverify=False,
+    )
+    released = []
+    forgotten = []
+    monkeypatch.setattr(iyuu, "create_temporary_tag", lambda _: "temporary")
+    monkeypatch.setattr(iyuu, "release_temporary_tag", lambda *args: released.append(args))
+    monkeypatch.setattr(iyuu, "forget_temporary_tag", lambda *args: forgotten.append(args))
+    monkeypatch.setattr(iyuu, "official_label", lambda _: False)
+
+    result = iyuu.iyuu_download(
+        plugin, SimpleNamespace(type="qbittorrent", name="QB", instance=instance),
+        b"torrent", "/download", "", "site", expected_hash=expected_hash,
+    )
+
+    assert result is None
+    assert queries == [{"ids": [expected_hash]}]
+    assert released == []
+    assert len(forgotten) == 1
