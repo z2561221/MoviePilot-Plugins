@@ -267,7 +267,7 @@ class ReseedRun:
             self.plugin.save_data(TASK_KEY, self.task)
 
     def record(self, state, message, source=None, site=None, target_hash="", downloader="", *,
-               stage="", reason_code="", provider="iyuu", **diagnostics):
+               stage="", reason_code="", provider="iyuu", defer_flush=False, **diagnostics):
         """缓冲脱敏结果，完整页落盘并更新进度。"""
         self.task[state] = self.task.get(state, 0) + 1
         message = reseed_history.safe_text(message)
@@ -293,7 +293,7 @@ class ReseedRun:
         self.buffer.append(row)
         category = row["cause_category"]
         self.task["cause_counts"][category] = self.task["cause_counts"].get(category, 0) + 1
-        if len(self.buffer) == PAGE_SIZE:
+        if len(self.buffer) == PAGE_SIZE and not defer_flush:
             self.flush()
         return row
 
@@ -325,7 +325,7 @@ class ReseedRun:
         if cause != "not_applicable" and not self.task["preview"] and not self.stopped():
             pieces.count_result(self.plugin, success=False)
         return self.record("skipped" if cause == "not_applicable" else "failed", message,
-                           source, site, provider="pieces", **diagnostics)
+                           source, site, provider="pieces", defer_flush=True, **diagnostics)
 
     def wait_budget(self, key, interval):
         """在请求前保存下次允许时间，重载与手动运行共享限额。"""
@@ -714,7 +714,7 @@ def _query_pieces(execution, service, sources, source_rows, sites, matched_sites
         except Exception as error:
             message = str(error) if isinstance(error, ValueError) else "来源元数据读取失败"
             diagnostics = {"reason_code": error.reason_code, **error.diagnostics} if isinstance(error, SiteDownloadError) else {}
-            row = execution.record("skipped", message, source, provider="pieces", **diagnostics)
+            row = execution.record("skipped", message, source, provider="pieces", defer_flush=True, **diagnostics)
             if not isinstance(error, _TorrentFileUnavailable):
                 _cache_pieces_failure(execution, source_key, source_site, row)
     for site in sites:
@@ -915,8 +915,12 @@ def _pieces_cached(execution, key, source, site):
 
 def _cache_pieces_failure(execution, key, site, row):
     if execution.task["preview"] or execution.stopped():
+        if len(execution.buffer) >= PAGE_SIZE:
+            execution.flush()
         return
     with _lock(execution.plugin):
         cached = remember_failure(execution.plugin, key, site=site, diagnostics=row)
     if cached:
         row["retry_at"] = cached["retry_at"]
+    if len(execution.buffer) >= PAGE_SIZE:
+        execution.flush()

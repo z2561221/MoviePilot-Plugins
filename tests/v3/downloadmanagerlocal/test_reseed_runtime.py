@@ -944,6 +944,23 @@ def test_reseed_progress_save_cannot_overwrite_cancelling_status(environment):
     assert stored[reseed.TASK_KEY]["phase"] == "正在导出 Pieces 元数据"
 
 
+def test_pieces_retry_deadline_is_saved_before_full_result_page_flush(environment):
+    task, _ = execute(environment)
+    execution = reseed.ReseedRun(environment.plugin, task)
+    site = {"id": 1, "name": "站点A", "url": "https://site.invalid/", "interval": 1}
+    for _ in range(reseed.PAGE_SIZE - 1):
+        execution.record("skipped", "普通跳过")
+
+    row = execution.pieces_failure("HTTP 503", site=site, reason_code="site_unavailable")
+    reseed._cache_pieces_failure(execution, "pieces::retry-boundary", site, row)
+
+    saved = environment.stored["reseed_result_0"]["items"][-1]
+    assert saved["reason_code"] == "site_unavailable"
+    assert saved["retry_at"] is not None, (row, environment.plugin._iyuu_error_caches,
+                                           environment.plugin._iyuu_failure_cache_times)
+    assert saved["retry_at"] > 0
+
+
 @pytest.mark.parametrize(("receipt", "state"), [(False, "failed"), (None, "pending")])
 def test_submission_failure_and_unknown_are_visible_separately(environment, receipt, state):
     """未知提交不落入失败/跳过，明确拒绝独立展示。"""
