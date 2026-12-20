@@ -46,6 +46,10 @@ QUERY_RETRY_DELAYS = (6, 15)
 ACTIVE = {"queued", "running", "cancelling"}
 
 
+class _TorrentFileUnavailable(ValueError):
+    """Transmission 查询暂未提供种子文件字段，不能缓存为 Pieces 失败。"""
+
+
 def _load(plugin, key):
     """读取轻量状态，拒绝覆盖格式损坏的数据。"""
     value = plugin.get_data(key)
@@ -407,6 +411,10 @@ def run(plugin, task_id):
 
 def _completed_sources(service):
     """读取完整任务列表并保留已暂停但数据完整的来源。"""
+    if service.type == "transmission":
+        fields_requested = getattr(service.instance, "_trarg", None)
+        if isinstance(fields_requested, (list, tuple)) and "torrentFile" not in fields_requested:
+            service.instance._trarg = [*fields_requested, "torrentFile"]
     rows, error = service.instance.get_torrents()
     if error or rows is None:
         raise ValueError("读取下载器任务失败")
@@ -627,6 +635,18 @@ def _query_iyuu(execution, service, sources, matched_sites):
     return False
 
 
+def _transmission_torrent_file(row):
+    """安全读取 TR 的两种字段拼写，缺失或异常视为可重试字段缺失。"""
+    for field_name in ("torrent_file", "torrentFile"):
+        try:
+            value = row.get(field_name, "") if isinstance(row, dict) else getattr(row, field_name, "")
+        except (AttributeError, KeyError, TypeError):
+            continue
+        if isinstance(value, str) and value.strip():
+            return value
+    raise _TorrentFileUnavailable("Transmission 未返回种子文件字段")
+
+
 def _source_metadata(execution, service, source, row):
     """按下载器绑定与源 hash 缓存元数据，TR 仅使用已配置的可读目录。"""
     key = source["source_binding"] + ":" + source["hash"]
@@ -646,8 +666,10 @@ def _source_metadata(execution, service, source, row):
                                     reason_code="source_directory_unconfigured", cause_category="configuration",
                                     action_hint="配置 Transmission 可读种子绝对目录")
         root = Path(directory).resolve(strict=True)
-        remote = str(getattr(row, "torrent_file", "") or getattr(row, "torrentFile", ""))
+        remote = _transmission_torrent_file(row)
         filename = remote.replace("\\", "/").rsplit("/", 1)[-1]
+        if not filename:
+            raise _TorrentFileUnavailable("Transmission 种子文件字段无效")
         candidate = (root / filename).resolve(strict=True)
         if not filename or not candidate.is_relative_to(root) or candidate.stat().st_size > pieces.MAX_TORRENT_BYTES:
             raise ValueError("Transmission 种子路径无效")
@@ -686,7 +708,8 @@ def _query_pieces(execution, service, sources, source_rows, sites, matched_sites
             message = str(error) if isinstance(error, ValueError) else "来源元数据读取失败"
             diagnostics = {"reason_code": error.reason_code, **error.diagnostics} if isinstance(error, SiteDownloadError) else {}
             row = execution.record("skipped", message, source, provider="pieces", **diagnostics)
-            _cache_pieces_failure(execution, source_key, source_site, row)
+            if not isinstance(error, _TorrentFileUnavailable):
+                _cache_pieces_failure(execution, source_key, source_site, row)
     for site in sites:
         if execution.stopped():
             return

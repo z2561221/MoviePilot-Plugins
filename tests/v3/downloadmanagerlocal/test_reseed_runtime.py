@@ -1,8 +1,11 @@
 """通用辅助铺种的协议、任务、文件核验与恢复回归。"""
 
 import hashlib
+import os
 import threading
 from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -216,7 +219,7 @@ def test_pieces_failure_counts_only_formal_site_errors(environment, monkeypatch,
     assert 'iyuu_stats' not in environment.stored
 
 
-@pytest.mark.parametrize(('receipt', 'expected_fail'), [(False, 1), (None, 0)])
+@pytest.mark.parametrize(('receipt', 'expected_fail'), [(False, 2), (None, 0)])
 def test_pieces_rejected_and_uncertain_submissions_are_distinct(environment, receipt, expected_fail):
     """明确拒绝且回读未添加才记失败，未知回执既不算 IYUU 失败也不算 Pieces 成功。"""
     environment.plugin._reseed_max_additions = 1
@@ -359,6 +362,64 @@ def test_info_hash_uses_original_dictionary_bytes():
     """非排序 info 字典仍按原始编码计算 hash，避免重编码产生错误身份。"""
     raw = b"d6:pieces20:aaaaaaaaaaaaaaaaaaaa4:name9:movie.mkv6:lengthi5e12:piece lengthi16ee"
     assert pieces.torrent_metadata(b"d4:info" + raw + b"e")["hash"] == hashlib.sha1(raw).hexdigest()
+
+
+def test_transmission_source_scan_requests_torrent_file_on_instance_copy():
+    """TR 的批量 RPC 请求补上 torrentFile，且不改写类级共享列表。"""
+    fields_requested = ["id", "hashString", "percentDone"]
+    instance = SimpleNamespace(_trarg=fields_requested,
+                               get_torrents=Mock(return_value=([SimpleNamespace(percent_done=1)], False)))
+
+    rows = reseed._completed_sources(SimpleNamespace(type="transmission", instance=instance))
+
+    assert len(rows) == 1 and "torrentFile" in instance._trarg
+    assert fields_requested == ["id", "hashString", "percentDone"]
+    assert instance._trarg == [*fields_requested, "torrentFile"]
+
+
+def test_transmission_pieces_metadata_reads_requested_torrent_file(monkeypatch, tmp_path):
+    """TR 请求回传的 torrentFile 可安全定位种子文件并继续 Pieces 指纹核验。"""
+    archive_root = Path(os.environ.get("MP_TEST_ARTIFACTS", tmp_path))
+    archive_root.mkdir(parents=True, exist_ok=True)
+    content = torrent()
+    expected_hash = pieces.torrent_metadata(content)["hash"]
+    plugin = SimpleNamespace(_pieces_torrent_paths="")
+    service = SimpleNamespace(name="TR", type="transmission")
+    source = {"hash": expected_hash, "source_binding": "https://tr.invalid"}
+    execution = SimpleNamespace(plugin=plugin, metadata={})
+
+    with TemporaryDirectory(dir=archive_root, prefix="transmission-") as directory:
+        plugin._pieces_torrent_paths = f"TR={directory}"
+        Path(directory, f"{expected_hash}.torrent").write_bytes(content)
+        row = SimpleNamespace(torrentFile=f"/remote/{expected_hash}.torrent")
+        metadata = reseed._source_metadata(execution, service, source, row)
+
+    assert metadata["hash"] == expected_hash
+
+
+def test_transmission_missing_torrent_file_does_not_poison_pieces_failure_cache(monkeypatch, tmp_path):
+    """字段缺失或属性 KeyError 保留可见跳过结果，但不缓存成空命中。"""
+    class BrokenTorrent:
+        @property
+        def torrent_file(self):
+            raise KeyError("torrentFile")
+
+    plugin = SimpleNamespace(_pieces_torrent_paths=f"TR={tmp_path}", save_data=Mock(), get_data=lambda _: None)
+    execution = SimpleNamespace(
+        plugin=plugin, task={"preview": False}, metadata={}, empty_matches={},
+        stopped=lambda: False, save=Mock(), filtered=Mock(), record=Mock(return_value={}),
+    )
+    source = {"hash": "a" * 40, "source_binding": "https://tr.invalid"}
+    service = SimpleNamespace(name="TR", type="transmission", instance=SimpleNamespace())
+    monkeypatch.setattr(reseed, "_pieces_cached", lambda *_: False)
+    monkeypatch.setattr(reseed, "pieces_hash_url", lambda _: "https://site.invalid/lookup")
+
+    reseed._query_pieces(execution, service, [source], {source["hash"]: BrokenTorrent()},
+                         [{"id": 1, "url": "https://site.invalid", "passkey": "fixture-key"}], {})
+
+    execution.record.assert_called_once()
+    assert "Transmission 未返回种子文件字段" in execution.record.call_args.args[1]
+    plugin.save_data.assert_not_called()
 
 
 @pytest.mark.parametrize("name", [b"../movie", b"/movie", b"..", b"a\\b"])
@@ -827,8 +888,26 @@ def test_submission_failure_and_unknown_are_visible_separately(environment, rece
     environment.service.instance.add_torrent = Mock(return_value=receipt)
     task, result = execute(environment)
     assert result["items"][0]["state"] == state
-    assert task[state] == 1 and task["skipped"] == 0
+    assert task[state] == (2 if receipt is False else 1) and task["skipped"] == 0
     assert result["items"][0]["downloader"] == "QB"
+
+
+@pytest.mark.parametrize("receipt", [(False, []), False])
+def test_qb_explicit_add_rejection_releases_pending_intent_and_round_quota(environment, receipt):
+    """qB 的假值回执立即失败、清除续办意图并归还本轮新增名额。"""
+    from app.plugins.downloadmanagerlocal.model.state import IYUU_PENDING_KEY
+
+    environment.plugin._reseed_max_additions = 1
+    environment.service.instance.add_torrent = Mock(return_value=receipt)
+
+    task, result = execute(environment)
+
+    assert result["counts"]["failed"] >= 1
+    assert result["counts"]["pending"] == 0
+    assert all(item["reason_code"] == "submission_rejected" for item in result["items"])
+    assert task["submission_count"] == 0 and task["added"] == 0
+    assert environment.stored.get(IYUU_PENDING_KEY, {}) == {}
+    assert environment.service.instance.add_torrent.call_count == 2
 
 
 def test_iyuu_fetch_failure_survives_boolean_return_into_task_results(environment, monkeypatch):

@@ -68,6 +68,33 @@ IYUU_QUERY_CHUNK_SIZE = 100
 _IYUU_LOCK_INIT = threading.Lock()
 IYUU_QUERY_BATCH_DELAY_SECONDS = 6
 IYUU_SCAN_PROGRESS_INTERVAL = 500
+
+
+def _normalize_qb_add_receipt(receipt, expected_hash=None):
+    """规范化 qB 添加回执；None、拒绝元组与真实 hash 不可混为一谈。"""
+    if receipt is None:
+        return None, None
+    if receipt is False:
+        return False, None
+    if isinstance(receipt, tuple):
+        if len(receipt) == 2 and receipt[0] is False:
+            return False, None
+        if len(receipt) != 2 or receipt[0] is not True or not isinstance(receipt[1], list):
+            return None, None
+        hashes = receipt[1]
+        if expected_hash:
+            expected = str(expected_hash).lower()
+            if any(str(value).lower() == expected for value in hashes if value):
+                return True, str(expected_hash)
+        return True, None
+    if isinstance(receipt, str):
+        value = receipt.strip()
+        if expected_hash and value.lower() != str(expected_hash).lower():
+            return None, None
+        return (bool(value), value or None)
+    return (True, None) if receipt else (None, None)
+
+
 IYUU_TRANSIENT_ERROR_LIMIT = 2
 IYUU_TRANSIENT_ERROR_KEYWORDS = (
     "Server internal error",
@@ -746,7 +773,18 @@ def submit_verified_torrent(plugin, content, expected_hash, service, save_path, 
             return None
         submitted = True
         receipt = send(target.instance)
-        explicitly_rejected = receipt is False
+        if target.type == "qbittorrent":
+            accepted, _ = _normalize_qb_add_receipt(receipt, expected)
+            if accepted is False:
+                pending.pop(pending_key, None)
+                owner.save_data(IYUU_PENDING_KEY, pending)
+                if execution is not None:
+                    from .reseed_state import release_submission
+
+                    release_submission(owner, generation)
+                submitted = False
+                explicitly_rejected = True
+                return False
         return receipt
 
     logger.info(f"IYUU辅种：准备添加下载任务：{safe_torrent_url}")
@@ -776,6 +814,12 @@ def submit_verified_torrent(plugin, content, expected_hash, service, save_path, 
     if not download_id:
         if _transfer_stopped(plugin, generation):
             return False
+        if explicitly_rejected:
+            if provider == "pieces":
+                count_pieces_result(plugin, success=False)
+            else:
+                plugin._iyuu_fail += 1
+            return rejected("failed", "下载器明确拒绝添加，未登记续办任务", "submission", "submission_rejected")
         if confirmed_absent:
             if provider != "pieces":
                 plugin._iyuu_fail += 1
@@ -947,12 +991,18 @@ def iyuu_download(plugin, service: ServiceInfo, content: bytes,
                                                  is_paused=True, tag=torrent_tags,
                                                  category=save_category,
                                                  is_skip_checking=plugin._seed_skipverify and not force_verify))
-            if not state:
+            accepted, receipt_hash = _normalize_qb_add_receipt(state, expected_hash)
+            if accepted is False:
                 logger.error(
                     f"IYUU辅种：{service.name} 下载任务添加失败：expected_hash={expected_hash}，"
                     f"url={safe_torrent_url}，save_path={save_path}，category={save_category}"
                 )
+                return False
+            if accepted is None:
                 return None
+            if receipt_hash:
+                confirmed_hash = receipt_hash
+                return receipt_hash
 
             for index in range(6):
                 confirmed_hash = __find_torrent_hash()
