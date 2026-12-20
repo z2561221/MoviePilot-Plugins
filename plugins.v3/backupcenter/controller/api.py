@@ -1,7 +1,7 @@
 """备份中心 Bearer API 路由与稳定响应契约。"""
 
 from collections.abc import Callable
-from typing import Any, TypeVar
+from typing import Annotated, Any, TypeVar
 
 from app.api.endpoints.plugin import verify_token
 from fastapi import Depends, HTTPException
@@ -164,7 +164,7 @@ class BackupCenterApiController:
         )
 
     def endpoint_overview(
-        self, token_payload: Any = Depends(verify_token)
+        self, token_payload: Annotated[Any, Depends(verify_token)]
     ) -> BackupOverviewData:
         """FastAPI 备份概览入口。"""
         self._require_superuser(token_payload)
@@ -173,35 +173,35 @@ class BackupCenterApiController:
     def endpoint_create_backup(
         self,
         payload: CreateBackupRequest,
-        token_payload: Any = Depends(verify_token),
+        token_payload: Annotated[Any, Depends(verify_token)],
     ) -> BackupManifestData:
         """FastAPI 创建备份入口。"""
         self._require_superuser(token_payload)
         return self._run(self.create_backup, payload)
 
     def endpoint_config(
-        self, token_payload: Any = Depends(verify_token)
+        self, token_payload: Annotated[Any, Depends(verify_token)]
     ) -> BackupConfigData:
         """FastAPI 配置页读取入口。"""
         self._require_superuser(token_payload)
         return self._run(self.config)
 
     def endpoint_run_automatic_backup(
-        self, token_payload: Any = Depends(verify_token)
+        self, token_payload: Annotated[Any, Depends(verify_token)]
     ) -> AutomaticBackupData:
         """FastAPI 立即执行自动备份入口。"""
         self._require_superuser(token_payload)
         return self._run(self.run_automatic_backup)
 
     def endpoint_encryption_status(
-        self, token_payload: Any = Depends(verify_token)
+        self, token_payload: Annotated[Any, Depends(verify_token)]
     ) -> EncryptionStatusData:
         """FastAPI 备份口令状态入口。"""
         self._require_superuser(token_payload)
         return self._run(self.encryption_status)
 
     def endpoint_operation_logs(
-        self, token_payload: Any = Depends(verify_token)
+        self, token_payload: Annotated[Any, Depends(verify_token)]
     ) -> BackupLogsData:
         """FastAPI 运行日志查询入口。"""
         self._require_superuser(token_payload)
@@ -210,28 +210,28 @@ class BackupCenterApiController:
     def endpoint_update_encryption_secret(
         self,
         payload: EncryptionSecretRequest,
-        token_payload: Any = Depends(verify_token),
+        token_payload: Annotated[Any, Depends(verify_token)],
     ) -> EncryptionStatusData:
         """FastAPI 设置或清除备份口令入口。"""
         self._require_superuser(token_payload)
         return self._run(self.update_encryption_secret, payload)
 
     def endpoint_verify_backup(
-        self, backup_id: str, token_payload: Any = Depends(verify_token)
+        self, backup_id: str, token_payload: Annotated[Any, Depends(verify_token)]
     ) -> BackupVerificationData:
         """FastAPI 校验备份入口。"""
         self._require_superuser(token_payload)
         return self._run(self.verify_backup, backup_id)
 
     def endpoint_delete_backup(
-        self, backup_id: str, token_payload: Any = Depends(verify_token)
+        self, backup_id: str, token_payload: Annotated[Any, Depends(verify_token)]
     ) -> BackupDeleteData:
         """FastAPI 删除备份入口。"""
         self._require_superuser(token_payload)
         return self._run(self.delete_backup, backup_id)
 
     def endpoint_preview_restore(
-        self, backup_id: str, token_payload: Any = Depends(verify_token)
+        self, backup_id: str, token_payload: Annotated[Any, Depends(verify_token)]
     ) -> RestorePreviewData:
         """FastAPI 恢复预检入口。"""
         self._require_superuser(token_payload)
@@ -240,21 +240,21 @@ class BackupCenterApiController:
     def endpoint_restore_logical(
         self,
         payload: RestoreLogicalRequest,
-        token_payload: Any = Depends(verify_token),
+        token_payload: Annotated[Any, Depends(verify_token)],
     ) -> RestoreLogicalData:
         """FastAPI 在线选择性恢复入口。"""
         self._require_superuser(token_payload)
         return self._run(self.restore_logical, payload)
 
     def endpoint_read_guide(
-        self, backup_id: str, token_payload: Any = Depends(verify_token)
+        self, backup_id: str, token_payload: Annotated[Any, Depends(verify_token)]
     ) -> RecoveryGuideData:
         """FastAPI 读取离线教程入口。"""
         self._require_superuser(token_payload)
         return self._run(self.read_guide, backup_id)
 
     def endpoint_export_backup(
-        self, backup_id: str, token_payload: Any = Depends(verify_token)
+        self, backup_id: str, token_payload: Annotated[Any, Depends(verify_token)]
     ) -> FileResponse:
         """FastAPI 完整备份包导出入口。"""
         self._require_superuser(token_payload)

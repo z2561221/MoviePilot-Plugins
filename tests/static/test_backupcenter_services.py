@@ -1969,3 +1969,186 @@ def test_planned_restore_compensates_each_modified_scope(tmp_path, monkeypatch, 
     for plugin_id in ("PluginA", "PluginB"):
         assert (plugin.get_data_path(plugin_id) / "state.txt").read_text(encoding="utf-8") == f"old-{plugin_id}"
     assert events == ["host", "stop", "emergency", "reload"]
+
+
+@pytest.mark.parametrize("format_version", [2, 3])
+def test_review_export_rejects_unlisted_files_and_preserves_old_packages(tmp_path, format_version):
+    plugin = _Plugin(tmp_path)
+    service = backup_module.BackupService(plugin, _service_settings(tmp_path))
+    manifest = service.create_backup(backup_model.BackupScope(plugin_settings=True))
+    folder = service.get_backup_path(manifest["backup_id"])
+    public = manifest_module.ManifestService.read_json(folder / "manifest.public.json")
+    public["format_version"] = format_version
+    manifest_module.ManifestService.write_json(folder / "manifest.public.json", public)
+    paths = [item.relative_to(folder) for item in folder.rglob("*")
+             if item.is_file() and item.name != "checksums.sha256"]
+    manifest_module.ManifestService.write_checksums(folder, paths)
+    archive, _ = service.create_export_archive(manifest["backup_id"])
+    assert archive.is_file()
+    archive.unlink()
+    (folder / "extra.txt").write_text("SYNTHETIC-UNLISTED", encoding="utf-8")
+    with pytest.raises(manifest_module.ManifestError, match="未校验"):
+        service.verify_backup(manifest["backup_id"])
+    with pytest.raises(manifest_module.ManifestError, match="未校验"):
+        service.create_export_archive(manifest["backup_id"])
+    assert not list(folder.parent.glob(".backupcenter-export-*"))
+
+
+def test_review_export_uses_verified_list_when_file_appears_later(tmp_path, monkeypatch):
+    service = backup_module.BackupService(_Plugin(tmp_path), _service_settings(tmp_path))
+    manifest = service.create_backup(backup_model.BackupScope(plugin_settings=True))
+    original = manifest_module.ManifestService.verify_checksums
+
+    def verify_then_add(root):
+        result = original(root)
+        (root / "late.txt").write_text("LATE-SYNTHETIC", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(manifest_module.ManifestService, "verify_checksums", verify_then_add)
+    archive_path, _ = service.create_export_archive(manifest["backup_id"])
+    with zipfile.ZipFile(archive_path) as archive:
+        assert not any(name.endswith("/late.txt") for name in archive.namelist())
+    archive_path.unlink()
+
+
+@pytest.mark.parametrize("link_kind", ["symlink", "reparse"])
+def test_review_package_rejects_links_before_opening(tmp_path, monkeypatch, link_kind):
+    import stat
+
+    path = tmp_path / "payload.zip"
+    path.write_text("fixture", encoding="utf-8")
+    original = Path.lstat
+
+    def lstat(item, *args, **kwargs):
+        if item == path:
+            return SimpleNamespace(
+                st_mode=stat.S_IFLNK if link_kind == "symlink" else stat.S_IFREG,
+                st_file_attributes=1024 if link_kind == "reparse" else 0,
+            )
+        return original(item, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    monkeypatch.setattr(manifest_module.stat, "FILE_ATTRIBUTE_REPARSE_POINT", 1024, raising=False)
+    with pytest.raises(manifest_module.ManifestError, match="链接|重解析"):
+        manifest_module.ManifestService.checked_path(tmp_path, "payload.zip")
+
+
+@pytest.mark.parametrize("message", [
+    {"outer": [{"PASSWORD": "SYNTHETIC-SENSITIVE"}], "status": "failed"},
+    '{"password":"SYNTHETIC-SENSITIVE","token":"SYNTHETIC-SENSITIVE"}',
+    'error: "password": "SYNTHETIC-SENSITIVE with spaces", operation failed',
+    "error: 'api_key': 'SYNTHETIC-SENSITIVE', operation failed",
+    "Authorization: Bearer SYNTHETIC-SENSITIVE",
+    "Cookie: session=SYNTHETIC-SENSITIVE",
+    "Cookie: a=ordinary; csrf=SYNTHETIC-SENSITIVE; other=value",
+    "https://name:SYNTHETIC-SENSITIVE@example.invalid?q=ok",
+    "https://example.invalid?token=SYNTHETIC-SENSITIVE&ok=yes",
+])
+def test_review_log_redaction_reaches_both_sinks_and_old_records(tmp_path, monkeypatch, message):
+    captured = []
+    monkeypatch.setattr(operation_log_module.logger, "error", captured.append)
+    plugin = _Plugin(tmp_path)
+    service = operation_log_module.OperationLogService(plugin)
+    record = service.record(
+        "manual_backup", "failure", operation_log_module.datetime.now(operation_log_module.timezone.utc),
+        10, message,
+    )
+    assert "SYNTHETIC-SENSITIVE" not in record["message"]
+    assert "SYNTHETIC-SENSITIVE" not in json.dumps(plugin.records["operation_logs"])
+    assert captured and "SYNTHETIC-SENSITIVE" not in captured[0]
+    plugin.records["operation_logs"][0]["message"] = message
+    assert "SYNTHETIC-SENSITIVE" not in service.list_logs()[0]["message"]
+    assert service.sanitize_message("普通错误 failed") == "普通错误 failed"
+
+
+@pytest.mark.parametrize("deleter", [None, lambda key: False])
+def test_review_missing_or_failed_system_delete_is_reported(deleter):
+    host = restore_module.HostAdapter(SimpleNamespace(systemconfig=SimpleNamespace(delete=deleter)))
+    with pytest.raises(restore_module.RestoreServiceError, match="删除"):
+        host.delete_system_setting("new-key")
+
+
+def test_review_new_system_key_preflight_precedes_any_side_effect(tmp_path, monkeypatch):
+    plugin = SimpleNamespace(systemconfig=SimpleNamespace(all=lambda: {"known": 1}))
+    service = restore_module.RestoreService(plugin, SimpleNamespace())
+    payload = restore_module.RestorePayloadPlan(tmp_path, {"new": 2}, None, False, (), ())
+    state = restore_module.RestoreTransaction(payload=payload)
+    calls = []
+    monkeypatch.setattr(service, "_create_host_database_backup", lambda: calls.append("backup"))
+    with pytest.raises(restore_module.RestoreServiceError, match="新增配置键"):
+        service._prepare_restore_transaction(state, backup_model.RestoreSelection(mp_settings=True), [])
+    assert calls == []
+    assert state.modified_scopes == set()
+
+
+@pytest.mark.parametrize("rollback_failed", [True, False])
+def test_review_rollback_material_survives_only_failed_compensation(tmp_path, monkeypatch, rollback_failed):
+    service = restore_module.RestoreService(SimpleNamespace(), SimpleNamespace())
+    rollback_root = tmp_path / ".restore-rollback-fixture"
+    payload = tmp_path / "payload"
+    payload.mkdir()
+    manifest_module.ManifestService.write_json(payload / "manifest.json", {})
+    monkeypatch.setattr(service, "_check_restore_request", lambda *_args: ("backup-fixture", {}, []))
+
+    @contextmanager
+    def payload_directory(*_args, **_kwargs):
+        yield payload
+
+    monkeypatch.setattr(service, "_payload_directory", payload_directory)
+    monkeypatch.setattr(service, "_verify_private_manifest", lambda *_args: None)
+    monkeypatch.setattr(restore_module.RestorePayloadReader, "load", lambda *_args: None)
+
+    def prepare(state, *_args):
+        rollback_root.mkdir()
+        (rollback_root / "old.txt").write_text("OLD-STATE", encoding="utf-8")
+        state.rollback_root = rollback_root
+        state.file_snapshots = {"PluginA": rollback_root}
+        state.result = {"emergency_backup_id": "backup-rescue"}
+        state.modified_scopes.add("files")
+
+    def fail(*_args):
+        raise RuntimeError("injected write failure")
+
+    monkeypatch.setattr(service, "_prepare_restore_transaction", prepare)
+    monkeypatch.setattr(service, "_apply_restore_plan", fail)
+    monkeypatch.setattr(service, "_rollback_restore_state",
+                        lambda **_kwargs: ["插件目录"] if rollback_failed else [])
+    with pytest.raises(restore_module.RestoreServiceError, match="backup-rescue"):
+        service.restore_logical("backup-fixture", backup_model.RestoreSelection(mp_settings=True), [])
+    assert rollback_root.exists() == rollback_failed
+    if rollback_failed:
+        assert (rollback_root / "old.txt").read_text(encoding="utf-8") == "OLD-STATE"
+
+
+def test_review_backup_captures_password_once_per_operation(tmp_path, monkeypatch):
+    plugin = _Plugin(tmp_path)
+    plugin._operation_lock = RLock()
+    plugin._operation_log_service = operation_log_module.OperationLogService(plugin)
+    current = {"password": "old-synthetic", "reads": 0}
+
+    def password():
+        current["reads"] += 1
+        return current["password"]
+
+    def create(scope, **kwargs):
+        current["password"] = "new-synthetic"
+        assert kwargs["password"] == "old-synthetic"
+        return {"backup_id": "backup-password-snapshot"}
+
+    plugin.get_backup_password = password
+    plugin._backup_service = SimpleNamespace(create_backup=create)
+    application = application_module.BackupApplicationService(plugin)
+    payload = SimpleNamespace(
+        target="plugin", plugin_ids=["PluginA"],
+        selection=SimpleNamespace(model_dump=lambda: {"configuration": True, "data": True}),
+    )
+    application.create_backup(payload)
+    assert current == {"password": "new-synthetic", "reads": 1}
+
+
+def test_review_successful_delete_restores_absence():
+    values = {"new": 2}
+    plugin = SimpleNamespace(systemconfig=SimpleNamespace(delete=lambda key: values.pop(key, None)))
+    service = restore_module.RestoreService(plugin, SimpleNamespace())
+    service._rollback_system_settings({"new": (False, None)})
+    assert "new" not in values

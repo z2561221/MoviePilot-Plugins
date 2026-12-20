@@ -65,11 +65,16 @@ class HostAdapter:
         """逐项提交宿主系统配置，不承诺跨键事务。"""
         self.plugin.systemconfig.set(key, value)
 
+    def require_system_setting_deletion(self) -> None:
+        """恢复新增键前确认宿主具备删除入口。"""
+        if not callable(getattr(self.plugin.systemconfig, "delete", None)):
+            raise RestoreServiceError("宿主缺少系统配置删除接口，无法安全恢复新增配置键")
+
     def delete_system_setting(self, key: str) -> None:
-        """通过可用的旧宿主删除接口移除系统键。"""
-        deleter = getattr(self.plugin.systemconfig, "delete", None)
-        if callable(deleter):
-            deleter(key)
+        """删除系统键，入口缺失或显式失败必须进入补偿失败。"""
+        self.require_system_setting_deletion()
+        if self.plugin.systemconfig.delete(key) is False:
+            raise RestoreServiceError("系统配置删除失败")
 
     def data_path(self, plugin_id: str) -> Path:
         """优先读取隔离实例目录，兼容关键字、位置参数与旧目录布局。"""

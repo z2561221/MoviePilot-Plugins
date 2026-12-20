@@ -384,12 +384,19 @@ class RestoreService(RestoreArchive, RestoreDirectories):
         return normalized_backup_id, public_manifest, selected_plugin_ids
 
     def _prepare_restore_transaction(self, state: RestoreTransaction, selection: RestoreSelection, plugin_ids: list[str]) -> None:
-        """先取得宿主恢复点，再停止目标、读取现场快照与创建应急包。"""
+        """先检查回滚能力，再建立恢复点并在目标停止后取得现场快照。"""
+        if selection.mp_settings:
+            state.system_snapshot = self._system_settings_snapshot(state.payload)
+            if any(not present for present, _ in state.system_snapshot.values()):
+                self.host.require_system_setting_deletion()
         host_backup = self._create_host_database_backup()
         plugin_selection = plugin_ids if selection.plugin_settings or selection.plugin_data or selection.plugin_files else []
         state.manager, state.stopped_plugins = self._stop_target_plugins(plugin_selection)
         if selection.mp_settings:
+            # 创建恢复点和停止插件可能耗时；补偿必须使用写入前的新鲜现场。
             state.system_snapshot = self._system_settings_snapshot(state.payload)
+            if any(not present for present, _ in state.system_snapshot.values()):
+                self.host.require_system_setting_deletion()
         if selection.plugin_settings:
             state.config_snapshot = self._plugin_config_snapshot(state.payload, plugin_ids)
         if selection.plugin_data:
@@ -449,16 +456,21 @@ class RestoreService(RestoreArchive, RestoreDirectories):
             data_snapshot=state.data_snapshot if "data" in state.modified_scopes else {},
             file_snapshots=state.file_snapshots if "files" in state.modified_scopes else {},
         )
+        state.retain_rollback = bool(failures)
         if state.manager is not None and state.stopped_plugins:
             _, reload_failed = self._reload_target_plugins(state.manager, state.stopped_plugins)
             failures.extend(reload_failed)
-        if isinstance(error, RestoreServiceError):
-            if failures:
-                return RestoreServiceError(f"{error}；且恢复回滚失败：{'、'.join(failures)}")
-            return error
+        recovery = ""
+        if state.result.get("emergency_backup_id"):
+            recovery = f"；应急备份：{state.result['emergency_backup_id']}"
+        if state.retain_rollback and state.rollback_root is not None:
+            recovery += f"；已保留回滚快照：{state.rollback_root.name}"
+        message = str(error) if isinstance(error, RestoreServiceError) else "选择性恢复失败"
         if failures:
-            return RestoreServiceError(f"选择性恢复失败，且恢复回滚失败：{'、'.join(failures)}；请使用应急备份回退")
-        return RestoreServiceError("选择性恢复失败，请使用应急备份回退")
+            message += f"；恢复回滚失败：{'、'.join(failures)}；请使用应急备份回退"
+        if isinstance(error, RestoreServiceError) and not failures and not recovery:
+            return error
+        return RestoreServiceError(message + recovery)
 
     def restore_logical(self, backup_id: Any, selection: RestoreSelection, plugin_ids: Iterable[Any] | None, password: Any = None) -> dict[str, Any]:
         """执行门禁、负载规划、恢复点准备、写入与补偿的完整在线事务。"""
@@ -471,13 +483,14 @@ class RestoreService(RestoreArchive, RestoreDirectories):
                 self._prepare_restore_transaction(state, selection, selected_ids)
                 self._apply_restore_plan(state, selection, selected_ids)
         except Exception as error:
+            state.retain_rollback = True
             failure = self._compensate_restore_failure(state, error)
             if failure is error:
                 raise
             raise failure from error
         finally:
             state.payload = None
-            if state.rollback_root is not None:
+            if state.rollback_root is not None and not state.retain_rollback:
                 shutil.rmtree(state.rollback_root, ignore_errors=True)
         if state.manager is not None and state.stopped_plugins:
             reloaded, failed = self._reload_target_plugins(state.manager, state.stopped_plugins)

@@ -34,5 +34,6 @@ class RestoreTransaction:
     data_snapshot: dict[str, list[tuple[str, Any]]] = field(default_factory=dict)
     file_snapshots: dict[str, Path | None] = field(default_factory=dict)
     rollback_root: Path | None = None
+    retain_rollback: bool = False
     modified_scopes: set[str] = field(default_factory=set)
     result: dict[str, Any] = field(default_factory=dict)

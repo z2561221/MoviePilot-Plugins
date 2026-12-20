@@ -379,7 +379,7 @@ class BackupService:
     def create_export_archive(self, backup_id: Any) -> tuple[Path, str]:
         """将完整备份目录打包为临时 ZIP，并返回路径和下载文件名。"""
         backup_path = self.get_backup_path(backup_id)
-        ManifestService.verify_checksums(backup_path)
+        verified_files = ManifestService.verify_checksums(backup_path)
         manifest = ManifestService.read_json(backup_path / "manifest.public.json")
         try:
             created_at = datetime.fromisoformat(str(manifest.get("created_at") or ""))
@@ -404,10 +404,9 @@ class BackupService:
                 compression=zipfile.ZIP_DEFLATED,
                 compresslevel=6,
             ) as archive:
-                for source in sorted(backup_path.rglob("*")):
-                    if source.is_file():
-                        relative = source.relative_to(backup_path).as_posix()
-                        archive.write(source, f"{archive_root}/{relative}")
+                for relative in sorted([*verified_files, "checksums.sha256"]):
+                    source = ManifestService.checked_path(backup_path, relative)
+                    archive.write(source, f"{archive_root}/{relative}")
         except Exception:
             temporary_path.unlink(missing_ok=True)
             raise

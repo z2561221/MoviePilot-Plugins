@@ -22,10 +22,12 @@ def create_sqlite_snapshot(source: Path, destination: Path) -> None:
             raise TimeoutError("SQLite 一致性快照超时")
 
     uri = source.resolve().as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True, timeout=5)) as origin:
-        with closing(sqlite3.connect(destination)) as snapshot:
-            origin.backup(snapshot, pages=256, progress=check_deadline, sleep=0.05)
-            # 导出独立数据库文件，恢复时不依赖源库的 WAL 或 SHM。
-            snapshot.execute("PRAGMA journal_mode=DELETE")
-            if snapshot.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
-                raise sqlite3.DatabaseError("SQLite 一致性快照校验失败")
+    with (
+        closing(sqlite3.connect(uri, uri=True, timeout=5)) as origin,
+        closing(sqlite3.connect(destination)) as snapshot,
+    ):
+        origin.backup(snapshot, pages=256, progress=check_deadline, sleep=0.05)
+        # 导出独立数据库文件，恢复时不依赖源库的 WAL 或 SHM。
+        snapshot.execute("PRAGMA journal_mode=DELETE")
+        if snapshot.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+            raise sqlite3.DatabaseError("SQLite 一致性快照校验失败")

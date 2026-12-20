@@ -29,12 +29,12 @@ class BackupCatalog:
         path = self.root() / value
         if not path.is_dir():
             raise BackupServiceError("备份不存在")
-        return path
+        return ManifestService.checked_path(self.root(), value)
 
     def read_manifest(self, backup_id: Any) -> dict[str, Any]:
         """读取并归一化指定备份的公开清单，不修改磁盘内容。"""
         return self.normalize_manifest(
-            ManifestService.read_json(self.path(backup_id) / "manifest.public.json")
+            ManifestService.read_json(ManifestService.checked_path(self.path(backup_id), "manifest.public.json"))
         )
 
     def read_guide(self, backup_id: Any) -> dict[str, str]:
@@ -44,6 +44,8 @@ class BackupCatalog:
         checklist = backup_path / "RECOVERY-CHECKLIST.txt"
         if not guide.is_file() or not checklist.is_file():
             raise BackupServiceError("备份缺少离线恢复教程")
+        ManifestService.checked_path(backup_path, guide.name)
+        ManifestService.checked_path(backup_path, checklist.name)
         return {"guide": guide.read_text(encoding="utf-8"), "checklist": checklist.read_text(encoding="utf-8")}
 
     def list_backups(self, *, include_size: bool = True) -> list[dict[str, Any]]:
@@ -56,6 +58,7 @@ class BackupCatalog:
             if not manifest_path.is_file():
                 continue
             try:
+                ManifestService.checked_path(self.root(), child.name + "/manifest.public.json")
                 manifest = self.normalize_manifest(ManifestService.read_json(manifest_path))
                 if include_size:
                     manifest["package_size"] = sum(
