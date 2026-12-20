@@ -700,6 +700,32 @@ def test_retirement_protects_old_source_but_accepts_new_source(monkeypatch):
     assert not target_retired(plugin, "QB", "a" * 40, source, 1500)
 
 
+def test_same_round_retires_two_children_from_one_iyuu_relation(monkeypatch):
+    """同一母种的两个子种在同轮处理时都必须退出关系。"""
+    from types import SimpleNamespace
+    from app.plugins.downloadmanagerlocal.service.auto_delete_relations import (
+        capture_relations,
+        retire_relations,
+    )
+
+    settings = Settings(enabled=True, rules=[])
+    plugin = Plugin(settings)
+    runtime = SimpleNamespace(plugin=plugin, store=AutoDeleteStore(plugin), relations=None)
+    first = "a" * 40
+    second = "d" * 40
+    source = "b" * 40
+    plugin.data["iyuu_" + source] = [{"downloader": "QB", "torrents": [first, second]}]
+    first_snapshot = snapshot(hash=first)
+    first_originals = capture_relations(runtime, first_snapshot)
+    retire_relations(runtime, first_snapshot, {"id": "job-1"}, first_originals)
+    assert plugin.data["iyuu_" + source] == [{"downloader": "QB", "torrents": [second]}]
+
+    second_snapshot = snapshot(hash=second)
+    second_originals = capture_relations(runtime, second_snapshot)
+    retire_relations(runtime, second_snapshot, {"id": "job-2"}, second_originals)
+    assert plugin.data["iyuu_" + source] == []
+
+
 def test_remove_timeout_is_never_automatically_repeated(monkeypatch):
     """发送后超时即便任务实际消失，旧操作也不能在后续扫描重放。"""
     plugin, runtime, adapter, _ = setup_runtime(monkeypatch, name_include="Example")

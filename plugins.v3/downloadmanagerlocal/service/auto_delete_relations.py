@@ -16,8 +16,10 @@ def capture_relations(runtime, snapshot):
     """实际处置批次只读取一次关联索引，随后按精确 key 回读原记录。"""
     from .sync_delete_planner import relation_records
 
-    if runtime.relations is None:
-        runtime.relations = relation_records(runtime.plugin)
+    # A same-round child retirement mutates the persisted iyuu_* list. Refresh
+    # the source snapshot for every child so the next child is not compared
+    # against a stale full relation list.
+    runtime.relations = relation_records(runtime.plugin)
     result = {}
     for key, value in runtime.relations.items():
         if isinstance(value, dict) and value.get("to_download") == snapshot.downloader and value.get("to_download_id") == snapshot.hash:

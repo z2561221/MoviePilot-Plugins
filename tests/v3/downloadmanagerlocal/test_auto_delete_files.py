@@ -191,6 +191,28 @@ def test_partial_file_delete_prevents_automatic_restore_or_replay(monkeypatch):
     assert adapter.actions == ["pause", "delete_file"]
 
 
+def test_unknown_file_delete_result_prevents_automatic_restore(monkeypatch):
+    """文件系统删除后确认回执异常时，恢复做种必须停在人工复核。"""
+    plugin, adapter, job = data_runtime(monkeypatch)
+
+    def delete_then_lose_receipt(item, expected=None):
+        adapter.actions.append("delete_file")
+        raise RuntimeError("verification failed after unlink")
+
+    adapter.delete_file = delete_then_lose_receipt
+    runtime = plugin._auto_delete_runtime
+    result = runtime.run(now=1300)
+    assert result.items[0].state == "review"
+    stored = runtime.store.get(job.id)
+    assert stored["files"][0]["delete_started"] is True
+    assert stored["files"][0]["deleted"] is False
+
+    released = release_jobs(runtime, [job.id], restore=True)
+    assert released[0]["state"] == "review"
+    assert "不能自动恢复做种" in released[0]["error"]
+    assert adapter.actions == ["pause", "delete_file"]
+
+
 def test_data_delete_stops_after_seed_resumes_between_files(monkeypatch):
     """首个文件处理后种子恢复活跃时，第二个文件保留并进入人工复核。"""
     plugin, adapter, job = data_runtime(monkeypatch)

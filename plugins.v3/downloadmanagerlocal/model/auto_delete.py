@@ -232,6 +232,7 @@ class FileTarget(StrictModel):
     root: str
     identity: list[int]
     deleted: bool = False
+    delete_started: bool = False
     root_identity: list[int] = Field(default_factory=list)
 
 
