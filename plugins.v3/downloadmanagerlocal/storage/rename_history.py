@@ -13,6 +13,7 @@ INDEX_KEY = "rename_history_page_index"
 REVISION_KEY = "rename_history_page_revision"
 PAGE_PREFIX = "rename_history_page_"
 PAGE_SIZE = 100
+RENAME_HISTORY_MAX_ITEMS = 1000
 
 
 def _write(plugin, key, value):
@@ -34,7 +35,23 @@ def _index(plugin):
     return value
 
 
+def _retain_latest_records(records):
+    """按记录时间限制兼容真源和分页副本的共同保留集合。"""
+    if len(records) <= RENAME_HISTORY_MAX_ITEMS:
+        return records
+    latest = sorted(
+        records.items(),
+        key=lambda item: str(item[1].get("time") or "") if isinstance(item[1], dict) else "",
+        reverse=True,
+    )[:RENAME_HISTORY_MAX_ITEMS]
+    retained = {identity for identity, _ in latest}
+    return {identity: record for identity, record in records.items() if identity in retained}
+
+
 def _publish(plugin, records, changed, *, canonical):
+    original_identities = set(records)
+    records = _retain_latest_records(records)
+    changed = set(changed) | (original_identities - set(records))
     previous = _index(plugin)
     reusable = bool(previous and previous.get("ready"))
     entries = {}
@@ -111,12 +128,14 @@ def ensure_index(plugin):
     if not isinstance(records, dict):
         raise TypeError("重命名历史格式错误")
     fingerprint = hashlib.sha256(json.dumps(records, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-    if current and current.get("ready") and current.get("canonical_fingerprint") == fingerprint:
+    if (len(records) <= RENAME_HISTORY_MAX_ITEMS and current and current.get("ready")
+            and current.get("canonical_fingerprint") == fingerprint):
         stamp = plugin.get_data(REVISION_KEY)
         if not isinstance(stamp, dict) or not stamp.get("ready") or stamp.get("revision") != current["revision"]:
             _write(plugin, REVISION_KEY, {"revision": current["revision"], "ready": True})
         return
-    _publish(plugin, records, set(records), canonical=False)
+    retained = _retain_latest_records(records)
+    _publish(plugin, retained, set(records), canonical=len(retained) != len(records))
 
 
 def page(plugin, number, size, *, retry_state=None):

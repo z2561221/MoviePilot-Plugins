@@ -1,10 +1,29 @@
 """转种候选筛选：复用调用方保护快照，保持延迟和标签过滤合同。"""
 
-import os
+import ntpath
+import posixpath
 
 from app.sdk.logging import logger
 
 from .coordination import task_blocked
+
+
+def _within_path(root, candidate):
+    """按下载器路径语法核验路径段祖先关系。"""
+    root_text = str(root or "").strip()
+    candidate_text = str(candidate or "").strip()
+    if not root_text or not candidate_text:
+        return False
+    windows_path = bool(ntpath.splitdrive(root_text)[0] or ntpath.splitdrive(candidate_text)[0]
+                        or root_text.startswith(("\\\\", "//"))
+                        or candidate_text.startswith(("\\\\", "//")))
+    path_module = ntpath if windows_path else posixpath
+    normalized_root = path_module.normcase(path_module.normpath(root_text))
+    normalized_candidate = path_module.normcase(path_module.normpath(candidate_text))
+    try:
+        return path_module.commonpath((normalized_root, normalized_candidate)) == normalized_root
+    except ValueError:
+        return False
 
 
 def select_candidates(plugin, from_service, torrents, trigger_source, generation, *, stopped, delay_status):
@@ -33,13 +52,9 @@ def select_candidates(plugin, from_service, torrents, trigger_source, generation
             continue
 
         if plugin._nopaths and save_path:
-            nopath_skip = False
-            for nopath in plugin._nopaths.split('\n'):
-                if os.path.normpath(save_path).startswith(os.path.normpath(nopath)):
-                    logger.info(f"种子 {hash_str} 保存路径 {save_path} 不需要转移，跳过 ...")
-                    nopath_skip = True
-                    break
-            if nopath_skip:
+            excluded_paths = [path.strip() for path in plugin._nopaths.splitlines() if path.strip()]
+            if any(_within_path(path, save_path) for path in excluded_paths):
+                logger.info(f"种子 {hash_str} 保存路径 {save_path} 不需要转移，跳过 ...")
                 continue
 
         torrent_labels = plugin.get_label(torrent, from_service.type)

@@ -29,6 +29,7 @@ def serialized_rename_state(func):
 
 RETRY_STATE_KEY = RENAME_RETRY_STATE_KEY
 DEFAULT_ARCHIVE_THRESHOLD = 3
+RENAME_ARCHIVE_MAX_ITEMS = 1000
 
 FAILURE_CATEGORY_LABELS = {
     "NO_TRUSTED_SOURCE": "原始发布名无可信候选",
@@ -104,8 +105,19 @@ def get_rename_retry_state(plugin) -> dict:
 
 @serialized_rename_state
 def save_rename_retry_state(plugin, state: dict) -> None:
-    """保存补刀失败状态。"""
-    plugin.save_data(RETRY_STATE_KEY, state or {})
+    """保存补刀失败状态并裁剪最旧归档，保留尚未归档的失败任务。"""
+    values = state if isinstance(state, dict) else {}
+    archived = [
+        (str(item.get("archived_at") or item.get("last_failed_at") or ""), position, key)
+        for position, (key, item) in enumerate(values.items())
+        if isinstance(item, dict) and item.get("archived")
+    ]
+    retained_archives = {key for _, _, key in sorted(archived, reverse=True)[:RENAME_ARCHIVE_MAX_ITEMS]}
+    bounded = {
+        key: item for key, item in values.items()
+        if not (isinstance(item, dict) and item.get("archived")) or key in retained_archives
+    }
+    plugin.save_data(RETRY_STATE_KEY, bounded)
 
 
 def is_rename_archived(plugin, torrent_hash: str) -> bool:

@@ -1,5 +1,6 @@
 """下载管理插件 - API 路由实现"""
 
+import re
 from datetime import datetime
 from typing import Literal, TypeVar
 
@@ -79,6 +80,15 @@ from ..utils.config import is_iyuu_active, is_speed_monitor_active
 from ..utils.sensitive import sanitize_error
 
 BusinessModelT = TypeVar("BusinessModelT", bound=ApiBusinessModel)
+_TORRENT_HASH_RE = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})\Z")
+
+
+def _normalize_torrent_hash(value: str) -> str:
+    """只接受十六进制 BT v1/v2 hash，并统一为小写。"""
+    hash_text = str(value or "").strip()
+    if not _TORRENT_HASH_RE.fullmatch(hash_text):
+        raise HTTPException(status_code=422, detail="hash 必须是 40 或 64 位十六进制字符串")
+    return hash_text.lower()
 
 
 class TransferStatusResult(BaseModel):
@@ -278,6 +288,7 @@ def api_retry_renames(plugin):
 
 def api_retry_rename(plugin, hash: str = ""):
     """对指定种子 hash 手动重试重命名和站点标签。"""
+    hash = _normalize_torrent_hash(hash)
     try:
         return _operation_response(plugin._retry_rename(hash), HashActionResult)
     except Exception as e:
@@ -638,6 +649,7 @@ def api_rename_history(plugin, page: int = 1, page_size: int = 15):
 @serialized_rename_state
 def api_delete_rename_history(plugin, hash: str = ""):
     """删除指定 hash 的重命名记录"""
+    hash = _normalize_torrent_hash(hash)
     records = plugin.get_data(RENAME_RECORDS_KEY) or {}
     if hash in records:
         del records[hash]
@@ -661,22 +673,20 @@ def api_rename_archive(plugin, page: int = 1, page_size: int = 15):
 
 def api_restore_rename_archive(plugin, hash: str = ""):
     """恢复归档记录，使其继续参与补刀。"""
+    hash = _normalize_torrent_hash(hash)
     return _operation_response(plugin.restore_rename_archive(hash), HashActionResult)
 
 
 def api_delete_rename_archive(plugin, hash: str = ""):
     """删除归档状态记录。"""
+    hash = _normalize_torrent_hash(hash)
     return _operation_response(plugin.delete_rename_archive(hash), HashActionResult)
 
 
 @serialized_rename_state
 def api_recovery_torrent(plugin, hash: str = ""):
     """恢复种子原始名称"""
-    if not hash:
-        return _operation_response(
-            {"code": 1, "msg": "缺少 hash 参数", "hash": ""},
-            HashActionResult,
-        )
+    hash = _normalize_torrent_hash(hash)
     records = plugin.get_data(RENAME_RECORDS_KEY) or {}
     record = records.get(hash)
     if not record or not record.get("success"):

@@ -22,6 +22,7 @@ from ..utils.official_tag import (
     transfer_release_name,
 )
 from ..utils.torrent_adapter import (
+    get_hash,
     get_label,
     get_save_path,
     get_tracker_urls,
@@ -563,22 +564,42 @@ def _execute_transfer_item(plugin, from_service, to_service, torrent_item, gener
         fail = "种子文件不存在"
         return success, fail, skip, del_dup, False
 
-    torrent_info, poll_error = to_downloader.get_torrents(ids=[torrent_item.get('hash')])
+    try:
+        content = torrent_file.read_bytes()
+        torrent_main, valid_hashes = _validated_transfer_metadata(content, torrent_item["hash"])
+    except (OSError, ValueError) as error:
+        logger.warning(f"转种元数据核验失败，保留源任务 {torrent_item['hash']}：{type(error).__name__}")
+        fail = "种子元数据核验失败"
+        return success, fail, skip, del_dup, False
+
+    torrent_info, poll_error = to_downloader.get_torrents(ids=sorted(valid_hashes))
     if _transfer_stopped(plugin, generation):
         return success, fail, skip, del_dup, True
     if poll_error or torrent_info is None:
         logger.warning(f"目标任务查询失败，保留源任务：{torrent_item.get('hash')}")
         fail = "目标下载器查询失败"
         return success, fail, skip, del_dup, False
-    if torrent_info:
+    matching_targets = [
+        target for target in torrent_info or []
+        if str(get_hash(target, to_service.type) or "").strip().lower() in valid_hashes
+    ]
+    if matching_targets:
+        matched_hashes = {
+            str(get_hash(target, to_service.type) or "").strip().lower():
+            str(get_hash(target, to_service.type) or "").strip()
+            for target in matching_targets
+        }
+        if len(matched_hashes) > 1:
+            fail = "等价目标 hash 存在多个任务，保留源任务供复核"
+            return success, fail, skip, del_dup, False
         previous = plugin.get_data(f"{from_service.name}-{torrent_item.get('hash')}") or {}
         if (
             isinstance(previous, dict)
             and previous.get("transfer_state") == "stopped_after_add"
             and previous.get("to_download") == to_service.name
-            and previous.get("to_download_id")
+            and str(previous.get("to_download_id") or "").strip().lower() in valid_hashes
         ):
-            download_id = str(previous["to_download_id"])
+            download_id = next(iter(matched_hashes.values()))
             completed = _finish_saved_transfer(
                 plugin, from_service, to_service, torrent_item["hash"], download_id, generation,
             )
@@ -606,14 +627,6 @@ def _execute_transfer_item(plugin, from_service, to_service, torrent_item, gener
     if not download_dir:
         logger.error(f"转换保存路径失败：{torrent_item.get('save_path')}")
         fail = "保存路径转换失败"
-        return success, fail, skip, del_dup, False
-
-    try:
-        content = torrent_file.read_bytes()
-        torrent_main, valid_hashes = _validated_transfer_metadata(content, torrent_item["hash"])
-    except (OSError, ValueError) as error:
-        logger.warning(f"转种元数据核验失败，保留源任务 {torrent_item['hash']}：{type(error).__name__}")
-        fail = "种子元数据核验失败"
         return success, fail, skip, del_dup, False
 
     if is_downloader_type("qbittorrent", service=from_service):

@@ -235,6 +235,45 @@ def _add_download_history_candidates(candidates: list, seen: set, torrent_hash: 
     _add_original_name_candidate(candidates, seen, downloadhis.torrent_name, "download_history", 6)
 
 
+def _transfer_source_hash(plugin, torrent_hash: str) -> str:
+    """按当前目标下载器和目标 hash 查找唯一的已保存转种来源。"""
+    target_hash = str(torrent_hash or "").strip().lower()
+    target_downloader = str(getattr(plugin, "_todownloader", "") or "").strip()
+    if not target_hash or not target_downloader:
+        return ""
+    try:
+        raw = plugin.get_data()
+    except (OSError, ValueError, TypeError, RuntimeError, SQLAlchemyError):
+        return ""
+    rows = raw.items() if isinstance(raw, dict) else (
+        (getattr(row, "key", ""), getattr(row, "value", None)) for row in raw or ()
+    )
+    source_hashes = set()
+    for key, value in rows:
+        if (not isinstance(key, str) or "-" not in key or not isinstance(value, dict)
+                or value.get("auto_delete_retired")):
+            continue
+        if (str(value.get("to_download") or "").strip() != target_downloader
+                or str(value.get("to_download_id") or "").strip().lower() != target_hash):
+            continue
+        source_name, source_hash = key.rsplit("-", 1)
+        source_hash = source_hash.strip().lower()
+        if source_name.strip() and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", source_hash):
+            source_hashes.add(source_hash)
+    return next(iter(source_hashes)) if len(source_hashes) == 1 else ""
+
+
+def _download_history_for_rename(plugin, torrent_hash: str):
+    """先读当前任务历史，缺失时沿唯一转种关系回查源任务历史。"""
+    history = get_download_history_by_hash(torrent_hash)
+    if history is not None:
+        return history
+    source_hash = _transfer_source_hash(plugin, torrent_hash)
+    if source_hash and source_hash != str(torrent_hash or "").strip().lower():
+        return get_download_history_by_hash(source_hash)
+    return None
+
+
 def _path_name_candidate(value) -> str:
     """从下载器内容路径中提取适合识别的文件夹名或文件名。"""
     text = _to_text(value).replace("\\", "/").strip().rstrip("/")
@@ -268,9 +307,14 @@ def _build_original_name_candidate_items(
     """收集补刀可用的原始发布名候选。"""
     candidates = []
     seen = set()
+    source_hash = _transfer_source_hash(plugin, torrent_hash)
     _add_torrent_file_candidates(candidates, seen, plugin, torrent_hash)
     _add_download_history_candidates(candidates, seen, str(torrent_hash or ""))
     _add_rename_record_candidates(candidates, seen, plugin, torrent_hash)
+    if source_hash and source_hash != str(torrent_hash or "").strip().lower():
+        _add_torrent_file_candidates(candidates, seen, plugin, source_hash)
+        _add_download_history_candidates(candidates, seen, source_hash)
+        _add_rename_record_candidates(candidates, seen, plugin, source_hash)
     _add_original_name_candidate(candidates, seen, content_name, "content_path", 20)
     _add_original_name_candidate(candidates, seen, current_name, "current_torrent", 0)
     return candidates
@@ -393,7 +437,7 @@ def rename_torrent(plugin, dl, dl_type: str, torrent_hash: str, torrent_name: st
                     return False
 
         # 历史只提供媒体身份，季集优先从当前种子原始名解析
-        downloadhis = get_download_history_by_hash(torrent_hash)
+        downloadhis = _download_history_for_rename(plugin, torrent_hash)
         if operation_stopped(plugin, generation):
             return False
         if downloadhis:
