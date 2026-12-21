@@ -306,24 +306,28 @@ class SyncDeleteAdapter:
                 result.append(dict(exact, root=root))
         return result
 
-    def delete_file(self, snapshot: dict) -> None:
+    def delete_file(self, snapshot: dict) -> str:
         """按快照核对后只删除精确文件；任何回读异常都保留未完成状态。"""
         storage, path, root = (snapshot[key] for key in ("storage", "path", "root"))
         current = self.lookup(storage, path, root)
         if current is None:
-            return
+            return "absent"
         if current["type"] != "file" or current.get("identity") != snapshot.get("identity"):
             raise DeleteSkipped("文件身份已变化，停止旧删除任务")
         if path == root:
             raise DeleteRejected("不能删除允许目录本身")
         self.check_write()
         if storage == "local":
-            os.unlink(path)
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                return "absent"
         else:
             item = {key: value for key, value in current.items() if key not in {"identity", "root"}}
             self.chain.delete_file(FileItem(**item))
         if self.lookup(storage, path, root) is not None:
             raise DeleteRetryable("删除请求后仍能查到目标，保留待重试")
+        return "deleted"
 
     def torrent(self, downloader: str, torrent_id: str) -> dict | None:
         """查询指定任务及文件清单，区分空列表和下载器错误。"""

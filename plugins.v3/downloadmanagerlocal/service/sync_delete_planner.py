@@ -88,7 +88,7 @@ def _same_record_identity(current: dict, expected: dict) -> bool:
             and current.get("dest_fileitem") == expected.get("dest_fileitem"))
 
 
-def check_history_plan(plan: dict, adapter, completed_record_ids=()) -> None:
+def check_history_plan(plan: dict, adapter, completed_record_ids=(), *, source_target=None) -> None:
     """重验原整理行身份，并拒绝云端或源文件新增的整理引用。"""
     record_ids = {record["id"] for record in plan.get("records", [])}
     completed = set(completed_record_ids)
@@ -105,7 +105,7 @@ def check_history_plan(plan: dict, adapter, completed_record_ids=()) -> None:
                     and text(row.get("dest_storage") or "local") == target["storage"]
                     and row.get("id") not in record_ids):
                 raise DeleteSkipped("网盘目标出现新增整理记录引用，停止旧任务重试")
-    for target in plan.get("source_files", []):
+    for target in ([source_target] if source_target else plan.get("source_files", [])):
         for row in adapter.histories(search=target["path"]):
             if (path_text(row.get("dest")) == target["path"]
                     and text(row.get("dest_storage") or "local") == target["storage"]
@@ -120,12 +120,14 @@ def _stems_related(left: str, right: str) -> bool:
     return left == right or left.startswith(right + ".") or right.startswith(left + ".")
 
 
-def check_sidecar_references(plan: dict, adapter) -> None:
+def check_sidecar_references(plan: dict, adapter, *, target=None) -> None:
     """字幕/NFO 仍与未纳入删除计划的媒体版本同前缀时停止删除。"""
     files = plan.get("source_files", [])
+    if target and PurePosixPath(target["path"]).suffix.lower() not in SIDECAR_EXTENSIONS:
+        return
     media_paths = {item["path"] for item in files
                    if PurePosixPath(item["path"]).suffix.lower() in MEDIA_EXTENSIONS}
-    for sidecar in files:
+    for sidecar in ([target] if target else files):
         sidecar_path = PurePosixPath(sidecar["path"])
         if sidecar_path.suffix.lower() not in SIDECAR_EXTENSIONS:
             continue
@@ -142,15 +144,28 @@ def check_sidecar_references(plan: dict, adapter) -> None:
                 raise DeleteSkipped("字幕或 NFO 仍被其它保留媒体版本共用")
 
 
-def check_source_download_references(plan, adapter):
-    """下载历史的同路径新引用不能被吸收为本次待删除对象。"""
+def build_source_reference_index(plan, adapter):
+    """一次读取本批源文件的活动下载引用，供各执行检查点复用。"""
     nodes = {tuple(node) for node in plan.get("related_nodes", [])}
+    index = {}
     for target in plan["source_files"]:
         if adapter.lookup("local", target["path"], target["root"]) is None:
+            index[target["path"]] = set()
             continue
-        for row in adapter.download_files(path=target["path"]):
-            if row.get("state") != 0 and (text(row.get("downloader")), text(row.get("download_hash"))) not in nodes:
-                raise DeleteSkipped("源文件已被其它下载引用，保留新下载")
+        index[target["path"]] = {
+            (text(row.get("downloader")), text(row.get("download_hash")))
+            for row in adapter.download_files(path=target["path"])
+            if row.get("state") != 0
+        }
+    return {path: owners - nodes for path, owners in index.items()}
+
+
+def check_source_download_references(plan, adapter, reference_index=None):
+    """下载历史的同路径新引用不能被吸收为本次待删除对象。"""
+    index = reference_index if reference_index is not None else build_source_reference_index(plan, adapter)
+    for owners in index.values():
+        if owners:
+            raise DeleteSkipped("源文件已被其它下载引用，保留新下载")
 
 
 def _matching_histories(adapter, target, storage, event, file_scope):

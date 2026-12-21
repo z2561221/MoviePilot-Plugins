@@ -160,7 +160,7 @@ def build_source_plan(plugin, event, config, adapter=None):
     return plan
 
 
-def check_source_plan(plugin, plan, adapter):
+def check_source_plan(plugin, plan, adapter, *, target=None):
     """每次删种前复核消失路径、任务文件清单与尚未退休的关系。"""
     current_relations = relation_records(plugin)
     if any(current_relations.get(key) != value for key, value in plan["relations"].items()):
@@ -168,8 +168,9 @@ def check_source_plan(plugin, plan, adapter):
     for item in plan["source_guards"]:
         if adapter.lookup("local", item["path"], item["root"]) is not None:
             raise DeleteSkipped("已删除路径出现新文件，保留新下载")
-    for item in plan["source_files"]:
-        check_download_references(adapter, item["path"], {tuple(node) for node in plan["related_nodes"]})
+    nodes = {tuple(node) for node in plan["related_nodes"]}
+    for item in ([target] if target else plan["source_files"]):
+        check_download_references(adapter, item["path"], nodes)
         if adapter.histories(source=item["path"]):
             raise DeleteSkipped("源文件出现新整理记录，停止旧删除任务")
         if item["status"] in {"absent", "deleted"} and adapter.lookup(

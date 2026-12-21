@@ -362,7 +362,13 @@ class AutoDeleteAdapter:
             if (root is None or root.is_symlink() or not root.is_dir() or path.is_symlink()
                     or not path.resolve().is_relative_to(root.resolve())):
                 raise ValueError("下载文件越界、目录不可用或存在软链接")
-            file_stat = path.stat()
+            try:
+                file_stat = path.stat()
+            except FileNotFoundError:
+                root_stat = root.stat()
+                result.append({"path": path_text, "root": str(root), "identity": [], "absent": True,
+                               "root_identity": [root_stat.st_dev, root_stat.st_ino], "deleted": False})
+                continue
             if not stat.S_ISREG(file_stat.st_mode):
                 raise ValueError("清单包含非普通文件")
             self.check_library_reference(path_text)
@@ -371,8 +377,8 @@ class AutoDeleteAdapter:
                            "root_identity": [root_stat.st_dev, root_stat.st_ino], "deleted": False})
         return result
 
-    def check_shared_references(self, snapshot, paths):
-        """核对完整下载器目录，缺少运行实例时不能宣称没有共享文件。"""
+    def build_shared_reference_index(self, snapshot, paths):
+        """一次构建本批共享文件索引，逐文件检查只查索引不重复扫目录。"""
         from .moviepilot import create_downloader_helper, get_downloader_services
 
         configured = create_downloader_helper().get_configs(include_disabled=True)
@@ -382,9 +388,10 @@ class AutoDeleteAdapter:
         if set(configured) - set(services):
             raise ValueError("有下载器未连接，无法完整核对共用文件")
         targets = {str(Path(path).resolve()) for path in paths}
+        references = set()
         for service in services.values():
             if getattr(service, "type", "") == "transmission" and getattr(service.instance, "trc", None):
-                # 一次 RPC 取回身份和原生文件清单。每次复查都重新读取，以发现改名或新增引用。
+                # 一次 RPC 取回本批身份和原生文件清单，逐文件检查复用该快照。
                 fields = ["id", "hashString", "downloadDir", "addedDate", "files"]
                 rows = service.instance.trc.get_torrents(arguments=fields)
                 binding = binding_of(service)
@@ -393,14 +400,20 @@ class AutoDeleteAdapter:
                     if other.identity == snapshot.identity:
                         continue
                     files = self._mapped_file_paths(other, service, row.fields["files"])
-                    if any(str(Path(path).resolve()) in targets for path in files):
-                        raise ValueError(f"文件被其他下载任务共用：{service.name}")
+                    references.update(targets.intersection(str(Path(path).resolve()) for path in files))
             else:
                 for other in self.poll(service.name):
                     if other.identity == snapshot.identity:
                         continue
-                    if any(str(Path(path).resolve()) in targets for path in self.file_paths(other)):
-                        raise ValueError(f"文件被其他下载任务共用：{service.name}")
+                    references.update(targets.intersection(str(Path(path).resolve()) for path in self.file_paths(other)))
+        return references
+
+    def check_shared_references(self, snapshot, paths, reference_index=None):
+        """逐文件复查共享索引；没有批次索引时先完整建立一次。"""
+        index = reference_index if reference_index is not None else self.build_shared_reference_index(snapshot, paths)
+        targets = {str(Path(path).resolve()) for path in paths}
+        if targets & index:
+            raise ValueError("文件被其他下载任务共用")
 
     def check_library_reference(self, path_text):
         """下载文件同时作为媒体库目标时保留，SDK 查询失败不当作无引用。"""
@@ -430,7 +443,10 @@ class AutoDeleteAdapter:
             for directory in relative.parts[:-1]:
                 descriptors.append(os.open(directory, flags, dir_fd=descriptors[-1]))
             name = relative.name
-            file_stat = os.stat(name, dir_fd=descriptors[-1], follow_symlinks=False)
+            try:
+                file_stat = os.stat(name, dir_fd=descriptors[-1], follow_symlinks=False)
+            except FileNotFoundError:
+                return "absent"
             identity = [file_stat.st_dev, file_stat.st_ino, file_stat.st_size, file_stat.st_mtime_ns]
             if identity != item["identity"] or not stat.S_ISREG(file_stat.st_mode):
                 raise ValueError("下载文件已被替换，停止删除")
@@ -438,11 +454,14 @@ class AutoDeleteAdapter:
             if expected is not None:
                 self.require_paused(expected)
             self.check()
-            os.unlink(name, dir_fd=descriptors[-1])
+            try:
+                os.unlink(name, dir_fd=descriptors[-1])
+            except FileNotFoundError:
+                return "absent"
             try:
                 os.stat(name, dir_fd=descriptors[-1], follow_symlinks=False)
             except FileNotFoundError:
-                return
+                return "deleted"
             raise RuntimeError("文件删除后路径重现，结果需复核")
         finally:
             for descriptor in reversed(descriptors):

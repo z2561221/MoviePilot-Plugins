@@ -224,28 +224,40 @@ def execute_job(runtime, job, rule, snapshot, *, existing=False):
                             job.update(files=prepared, file_list_fingerprint=digest(prepared), state="deleting", stage="deleting")
                             check_protection_epoch(runtime, job, expected_epoch)
                             store.save(job)
-                            for file_item in job["files"]:
+                            shared_reference_index = None
+                            for offset, file_item in enumerate(job["files"]):
                                 runtime.check_rule(rule)
                                 check_protection_epoch(runtime, job, expected_epoch)
                                 adapter.require_paused(snapshot)
-                                adapter.check_shared_references(snapshot, [file_item["path"]])
+                                if offset % 32 == 0 and hasattr(adapter, "build_shared_reference_index"):
+                                    shared_reference_index = adapter.build_shared_reference_index(
+                                        snapshot, [item["path"] for item in job["files"][offset:offset + 32]]
+                                    )
+                                if shared_reference_index is None:
+                                    adapter.check_shared_references(snapshot, [file_item["path"]])
+                                else:
+                                    adapter.check_shared_references(
+                                        snapshot, [file_item["path"]], shared_reference_index
+                                    )
                                 # Persist the attempt before crossing the filesystem boundary; an exception
                                 # after unlink cannot be distinguished from a pre-delete failure after reload.
                                 file_item["delete_started"] = True
                                 store.save(job)
-                                adapter.delete_file(file_item, expected=snapshot)
-                                file_item["deleted"] = True
+                                check_protection_epoch(runtime, job, expected_epoch)
+                                outcome = adapter.delete_file(file_item, expected=snapshot)
+                                file_item["absent"] = outcome == "absent"
+                                file_item["deleted"] = not file_item["absent"]
                                 file_item["delete_started"] = False
                                 check_protection_epoch(runtime, job, expected_epoch)
                                 store.save(job)
-                            job["data_deleted"] = True
+                            job["data_deleted"] = any(item["deleted"] for item in job["files"])
                         runtime.check_rule(rule)
                         check_protection_epoch(runtime, job, expected_epoch)
                         job.update(state="removing", stage="removing")
                         store.save(job)
                         adapter.remove(snapshot)
                         job["task_removed"] = True
-                        job.update(state="deleted" if rule.action == "data" else "removed", stage="settling")
+                        job.update(state="deleted" if job["data_deleted"] else "removed", stage="settling")
                         store.save(job)
                         retire_relations(runtime, snapshot, job, originals)
                         cleanup_queue(runtime.plugin, job.get("recheck_snapshot", {}))
@@ -281,11 +293,14 @@ def release_jobs(runtime, job_ids, restore=False):
         try:
             with operation_guard(runtime, recovery=True):
                 job = runtime.store.get(original["id"])
+                if job.get("state") in TERMINAL_STATES:
+                    results.append(job)
+                    continue
                 snapshot = Snapshot.model_validate(job["snapshot"])
                 if job["id"] not in runtime.store.blocks():
                     raise ValueError("任务没有本模块活动保护")
                 if restore and (job["task_removed"] or any(
-                    item["deleted"] or item.get("delete_started") for item in job["files"]
+                    item["deleted"] or item.get("absent") or item.get("delete_started") for item in job["files"]
                 )):
                     raise ValueError("任务或部分数据已移除，不能自动恢复做种")
                 if restore and job.get("was_running"):

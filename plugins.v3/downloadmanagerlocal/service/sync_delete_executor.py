@@ -38,6 +38,7 @@ class DeleteExecutor:
         self.plan = None
         self.record_ids = set()
         self.source_validator = None
+        self.source_paths = set()
 
     def _check(self):
         """每个原检查点都复验本轮配置及停止信号。"""
@@ -55,10 +56,10 @@ class DeleteExecutor:
             self.job["side_effects_started"] = True
             self._save()
 
-    def _source_check(self, *, required=False):
+    def _source_check(self, *, required=False, target=None):
         """源删除通道复核任务和文件，下载记录不能绕过此通道验证。"""
         if self.source_validator is not None:
-            self.source_validator(self.plugin, self.plan, self.adapter)
+            self.source_validator(self.plugin, self.plan, self.adapter, target=target)
         elif required:
             raise DeleteRejected("下载记录清单缺少源删除通道验证")
 
@@ -83,6 +84,7 @@ class DeleteExecutor:
                 raise DeleteRejected("旧事件缺少当前版本或配置快照，不能直接重试")
             self.job["plan"] = self.plan_builder(self.plugin, self.job["event"], self.config, self.adapter)
         self.plan = self.job["plan"]
+        self.source_paths = {item["path"] for item in self.plan["source_files"]}
         if self.plan.get("version") != PLAN_VERSION:
             raise DeleteRejected("旧版本删除计划需人工核验，不能直接重试")
         if self.plan["config_fingerprint"] != fingerprint(self.config):
@@ -129,8 +131,7 @@ class DeleteExecutor:
                 raise DeleteSkipped("关联下载任务文件清单减少，停止旧任务重试")
             delete_files = set(task.get("delete_files") or ())
             if not delete_files:
-                delete_files = {item["path"] for item in self.plan["source_files"]
-                                if item["path"] in previous_files}
+                delete_files = self.source_paths & previous_files
             if not delete_files.issubset(current_files):
                 raise DeleteSkipped("待删文件已不属于关联下载任务，停止旧任务重试")
             remaining = [path for path in current_files - delete_files
@@ -178,18 +179,17 @@ class DeleteExecutor:
             for target in self.plan[key]:
                 self._check()
                 if target["status"] not in {"deleted", "absent"}:
-                    if key == "source_files" and any(
-                            row["id"] not in self.record_ids for row in self.adapter.histories(source=target["path"])):
-                        raise DeleteSkipped("源文件已有其它整理记录引用，停止删除")
                     if key == "source_files":
                         self._check_tasks_complete()
-                        check_source_download_references(self.plan, self.adapter)
-                        check_sidecar_references(self.plan, self.adapter)
-                    check_history_plan(self.plan, self.adapter, self.job.get("records_done", ()))
-                    self._source_check()
+                        if self.source_validator is None:
+                            check_source_download_references({**self.plan, "source_files": [target]}, self.adapter)
+                        check_sidecar_references(self.plan, self.adapter, target=target)
+                    check_history_plan(self.plan, self.adapter, self.job.get("records_done", ()),
+                                       source_target=target if key == "source_files" else None)
+                    self._source_check(target=target)
                     self._begin_write()
-                    self.adapter.delete_file(target)
-                    target["status"] = "deleted"
+                    outcome = self.adapter.delete_file(target)
+                    target["status"] = outcome if outcome in {"deleted", "absent"} else "deleted"
                     self._save()
 
     def _prune_parents(self):
@@ -214,8 +214,7 @@ class DeleteExecutor:
                 require_completed_task(current)
                 delete_files = set(task.get("delete_files") or ())
                 if not delete_files:
-                    delete_files = {item["path"] for item in self.plan["source_files"]
-                                    if item["path"] in task["files"]}
+                    delete_files = self.source_paths.intersection(task["files"])
                 if not delete_files.issubset(set(current["files"])):
                     raise DeleteSkipped("删除前待删文件不再属于关联任务")
                 retained = [path for path in set(current["files"]) - delete_files
