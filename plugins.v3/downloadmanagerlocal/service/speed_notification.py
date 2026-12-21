@@ -200,7 +200,7 @@ def _resolve_telegram_userid(plugin: Any) -> str:
         from ..adapter.telegram_target import resolve_admin_telegram_userid
 
         return resolve_admin_telegram_userid()
-    except Exception:
+    except (AttributeError, ImportError, RuntimeError, TypeError, ValueError):
         return ""
 
 
@@ -431,7 +431,7 @@ def dispatch_pending_speed_alerts(
             if error.uncertain:
                 alert["notification_uncertain"] = True
             alert["updated_at"] = float(now)
-        except Exception as error:
+        except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError) as error:
             alert["notification_error"] = str(error)
             alert["updated_at"] = float(now)
     return sent

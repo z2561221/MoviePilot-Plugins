@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-from typing import Any, Iterable
+from collections.abc import Iterable
+from typing import Any
+
+from qbittorrentapi import APIError
+from transmission_rpc import TransmissionError
 
 from ..model.upload_limit import (
     GlobalUploadSettings,
     TorrentUploadSettings,
     UploadTorrentSnapshot,
 )
-
 
 SUPPORTED_UPLOAD_LIMIT_TYPES = {"qbittorrent", "transmission"}
 TRANSMISSION_UPLOAD_ARGUMENTS = [
@@ -209,7 +212,8 @@ def list_upload_torrents(
             normalize_upload_torrent(item, downloader_id, normalized)
             for item in raw_items or []
         ], ""
-    except Exception as error:
+    except (APIError, AttributeError, IndexError, KeyError, OSError, OverflowError,
+            RuntimeError, TransmissionError, TypeError, ValueError) as error:
         return [], str(error)
 
 
@@ -333,11 +337,24 @@ def write_torrent_upload_limits(
     hashes = list(dict.fromkeys(str(value or "").strip() for value in torrent_hashes))
     if not hashes or any(not value for value in hashes):
         raise ValueError("torrent hash is required")
-    ids = hashes[0] if len(hashes) == 1 else hashes
     normalized_limit = max(0, int(limit_kib or 0))
+    expected = expected_torrent_upload_settings(normalized, normalized_limit)
+    return write_torrent_upload_settings(instance, normalized, hashes, expected)
+
+
+def write_torrent_upload_settings(
+    instance: Any, downloader_type: str, torrent_hashes: Iterable[str],
+    settings: TorrentUploadSettings,
+) -> TorrentUploadSettings:
+    """按实际 B/s 设置批量写入，TR 保留既有较小整数 KB 上限。"""
+    normalized = _normalize_type(downloader_type)
+    hashes = list(dict.fromkeys(str(value or "").strip() for value in torrent_hashes))
+    if not hashes or any(not value for value in hashes):
+        raise ValueError("torrent hash is required")
+    ids = hashes[0] if len(hashes) == 1 else hashes
     if normalized == "qbittorrent":
         client = _require_attr(instance, "qbc")
-        applied_bps = normalized_limit * _BYTES_PER_KIB if normalized_limit > 0 else 1
+        applied_bps = max(1, int(settings.limit_bps))
         result = client.torrents_set_upload_limit(
             limit=applied_bps,
             torrent_hashes=ids,
@@ -346,7 +363,7 @@ def write_torrent_upload_limits(
             raise RuntimeError("下载器未确认批量上传限速成功")
         return TorrentUploadSettings(limit_bps=applied_bps, enabled=True)
     client = _require_attr(instance, "trc")
-    daemon_limit = _kib_to_tr_kb(normalized_limit)
+    daemon_limit = max(0, int(settings.limit_bps)) // _TR_BYTES_PER_KB
     result = client.change_torrent(
         ids=ids,
         uploadLimited=True,

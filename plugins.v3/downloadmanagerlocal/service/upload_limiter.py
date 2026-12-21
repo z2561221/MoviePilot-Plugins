@@ -6,11 +6,12 @@ import logging
 import threading
 import time
 from collections import defaultdict
+from collections.abc import Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import replace
 from functools import wraps
-from typing import Any, Iterable
+from typing import Any
+from uuid import uuid4
 
 from ..adapter.upload_limit import (
     global_settings_equal,
@@ -130,7 +131,7 @@ def load_upload_limit_state(plugin: Any) -> dict:
     try:
         state = migrate_upload_limit_state(raw_value)
         plugin._upload_limit_state_error = ""
-    except ValueError as error:
+    except (TypeError, ValueError) as error:
         state = migrate_upload_limit_state(None)
         plugin._upload_limit_state_error = str(error)
         logger.error("上传限速状态迁移失败：%s", error)
@@ -189,7 +190,7 @@ def run_upload_limit_cycle(
         state["last_run_at"] = timestamp
         cycle = int(state["cycle"])
         errors: dict[str, list[str]] = defaultdict(list)
-        removed = sorted(set((state.get("downloaders") or {})) - set(selected))
+        removed = sorted(set(state.get("downloaders") or {}) - set(selected))
         for downloader_id in removed:
             restore_result = _restore_one_downloader(plugin, state, downloader_id)
             if restore_result["errors"]:
@@ -198,6 +199,7 @@ def run_upload_limit_cycle(
         contexts: dict[str, UploadDownloaderContext] = {}
         regular_tasks: dict[str, Any] = {}
         grace_tasks: dict[str, Any] = {}
+        transmission_exempt_tasks: dict[str, Any] = {}
         torrent_state = state.setdefault("torrents", {})
         downloader_state = state.setdefault("downloaders", {})
 
@@ -209,9 +211,6 @@ def run_upload_limit_cycle(
                 contexts[downloader_id] = context
                 entry = downloader_state[downloader_id]
                 if not site_policy_enabled:
-                    exempt_tasks = _collect_transmission_exemptions(
-                        state, downloader_id, context,
-                    )
                     release_result = _release_downloader_torrent_limits(
                         state=state, downloader_id=downloader_id,
                         instance=context.service.instance, downloader_type=context.downloader_type,
@@ -219,16 +218,9 @@ def run_upload_limit_cycle(
                     )
                     if release_result["errors"]:
                         errors[downloader_id].extend(release_result["errors"])
-                    if exempt_tasks:
-                        failed = apply_torrent_limits(
-                            exempt_tasks, {downloader_id: context}, torrent_state,
-                            {key: caps[downloader_id] for key in exempt_tasks},
-                            timestamp, _cycle_checkpoint, errors,
-                        )
-                        if failed:
-                            errors[downloader_id].append(
-                                "Transmission 任务未能加入全局上传限速约束"
-                            )
+                    transmission_exempt_tasks.update(
+                        _collect_transmission_exemptions(state, downloader_id, context)
+                    )
                     # 保留“待重新启用时全量扫描”的标志，避免清空策略期间新增任务获得宽限。
                     entry["initial_scan_complete"] = False
                     entry["per_torrent_management_active"] = False
@@ -237,6 +229,9 @@ def run_upload_limit_cycle(
                     plugin, context, torrent_state, limited_site_rules, tag_prefix,
                     timestamp, first_activation, _resolve_limited_site, _release_torrent_record,
                     regular_tasks, grace_tasks, errors[downloader_id],
+                )
+                transmission_exempt_tasks.update(
+                    _collect_transmission_exemptions(state, downloader_id, context)
                 )
                 entry["initial_scan_complete"] = True
                 entry["per_torrent_management_active"] = True
@@ -247,7 +242,28 @@ def run_upload_limit_cycle(
                 errors[downloader_id].append(str(error))
                 logger.exception("上传限速扫描下载器 %s 失败", downloader_id)
 
+        for task_key in regular_tasks:
+            transmission_exempt_tasks.pop(task_key, None)
+        if transmission_exempt_tasks:
+            exempt_contexts = {
+                downloader_id: contexts[downloader_id]
+                for downloader_id in {snapshot.downloader_id
+                                      for snapshot in transmission_exempt_tasks.values()}
+                if downloader_id in contexts
+            }
+            failed = apply_torrent_limits(
+                transmission_exempt_tasks, exempt_contexts, torrent_state,
+                {key: caps[snapshot.downloader_id]
+                 for key, snapshot in transmission_exempt_tasks.items()},
+                timestamp, _cycle_checkpoint, errors,
+            )
+            for downloader_id in failed:
+                errors[downloader_id].append(
+                    "Transmission 任务未能加入全局上传限速约束"
+                )
+
         if not site_policy_enabled:
+            _queue_pending_upload_retractions(state)
             for downloader_id in selected:
                 _settle_downloader_failure(
                     plugin, state, downloader_id, errors.get(downloader_id, []), timestamp,
@@ -346,6 +362,7 @@ def run_upload_limit_cycle(
             reason=reason,
         )
         state["last_summary"] = summary
+        _queue_pending_upload_retractions(state)
         save_upload_limit_state(plugin, state)
         return summary
 
@@ -434,7 +451,8 @@ def scan_upload_limit_site_tags(
                     item["downloaders"].add(clean_id)
         except UploadCycleStopped:
             raise
-        except Exception as error:
+        except (AttributeError, KeyError, OSError, OverflowError, RuntimeError,
+                TypeError, ValueError) as error:
             _cycle_checkpoint()
             errors.append({"downloader": clean_id, "message": str(error)})
     items = []
@@ -536,8 +554,7 @@ def _failed_allocation_reservations(
         previous_allocation = max(0, int(record.get("last_allocation_kib") or 0))
         pending = record.get("pending_write_settings")
         pending_bps = int(pending.get("limit_bps") or 0) if isinstance(pending, dict) else 0
-        unit = 1000 if str(record.get("downloader_type") or "").lower() == "transmission" else 1024
-        pending_allocation = (max(0, pending_bps) + unit - 1) // unit if pending_bps else 0
+        pending_allocation = (max(0, pending_bps) + 1023) // 1024 if pending_bps else 0
         allocation = max(previous_allocation, pending_allocation)
         if allocation <= 0:
             continue
@@ -737,8 +754,8 @@ def _collect_transmission_exemptions(state, downloader_id, context):
     tasks = {}
     for key, snapshot in snapshots.items():
         record = torrent_state.get(key)
-        if snapshot.upload_settings.honors_session_limits is False:
-            if not isinstance(record, dict) or not record.get("transmission_session_exemption"):
+        if snapshot.upload_settings.honors_session_limits is not True:
+            if not isinstance(record, dict):
                 torrent_state[key] = {
                     "downloader_id": downloader_id,
                     "downloader_type": "transmission",
@@ -746,17 +763,11 @@ def _collect_transmission_exemptions(state, downloader_id, context):
                     "original_settings": settings_to_dict(snapshot.upload_settings),
                     "transmission_session_exemption": True,
                 }
+            else:
+                record["transmission_session_exemption"] = True
             tasks[key] = snapshot
         elif isinstance(record, dict) and record.get("transmission_session_exemption"):
-            if snapshot.upload_settings.honors_session_limits is None:
-                tasks[key] = replace(
-                    snapshot,
-                    upload_settings=replace(
-                        snapshot.upload_settings, honors_session_limits=False,
-                    ),
-                )
-            else:
-                tasks[key] = snapshot
+            tasks[key] = snapshot
     return tasks
 
 
@@ -944,54 +955,107 @@ def _send_upload_recovery_notification(plugin: Any, state: dict, downloader_id: 
         return
     lines = (f"{field(downloader_id)} · 曾连续失败 {int(item.get('count') or 0)} 次",)
     recovered = Card("✅ 下载中心 · 上传限速异常已恢复", lines)
-    outcomes = item.setdefault("retired", [])
-    retract_failed = False
-    for ref in item.get("tg_refs", ())[len(outcomes):]:
-        result = retire_telegram(plugin, ref, recovered, _cycle_checkpoint)
-        if result == "未能更新":
-            retract_failed = True
-            continue
-        outcomes.append(result)
+    pending = state.setdefault("pending_retractions", {})
+    retry_key = item.get("retraction_key")
+    if not retry_key:
+        retry_key = downloader_id if downloader_id not in pending else f"{downloader_id}:{uuid4().hex}"
+        item["retraction_key"] = retry_key
+    work = pending.get(retry_key)
+    if not isinstance(work, dict):
+        work = {
+            "refs": list(item.get("tg_refs") or ()),
+            "completed": [],
+            "lines": list(lines),
+            "count": int(item.get("count") or 0),
+            "downloader_id": downloader_id,
+            "notification_attempted": False,
+        }
+        pending[retry_key] = work
+    _retract_upload_failure_refs(plugin, work, recovered)
+    outcomes = [entry["result"] for entry in work.get("completed", [])]
     result = "、".join(
         f"{label} {outcomes.count(label)} 条"
         for label in dict.fromkeys(outcomes)
     )
-    failed_count = len(item.get("tg_refs", ())) - len(outcomes)
-    if retract_failed and failed_count:
+    failed_count = sum(
+        not any(entry.get("ref") == ref for entry in work.get("completed", []))
+        for ref in work.get("refs", [])
+    )
+    if failed_count:
         result = "、".join(part for part in (result, f"未能更新 {failed_count} 条") if part)
-    try:
+    if not work.get("notification_attempted"):
         _cycle_checkpoint()
         retract_status = result or "无可撤回的消息引用"
-        send_card(
-            plugin,
-            Card(
-                "✅ 下载中心 · 上传限速已恢复",
-                (*lines, "原异常告警" + retract_status),
-                notice_type="upload_limit",
-                fields=(
-                    ("下载器", field(downloader_id), False),
-                    ("状态", "已恢复", False),
-                    ("原告警处置", retract_status, True),
+        work["notification_attempted"] = True
+        save_upload_limit_state(plugin, state)
+        try:
+            send_card(
+                plugin,
+                Card(
+                    "✅ 下载中心 · 上传限速已恢复",
+                    (*lines, "原异常告警" + retract_status),
+                    notice_type="upload_limit",
+                    fields=(
+                        ("下载器", field(downloader_id), False),
+                        ("状态", "已恢复", False),
+                        ("原告警处置", retract_status, True),
+                    ),
+                    variables={
+                        "status": "recovered",
+                        "downloader": field(downloader_id),
+                        "failure_count": int(item.get("count") or 0),
+                        "retract_status": retract_status,
+                    },
                 ),
-                variables={
-                    "status": "recovered",
-                    "downloader": field(downloader_id),
-                    "failure_count": int(item.get("count") or 0),
-                    "retract_status": retract_status,
-                },
-            ),
-            stopped=lambda: (
-                _cycle_stopped()
-                or (state.get("failures") or {}).get(downloader_id) is not item
-            ),
-        )
-        _cycle_checkpoint()
-    except DeliveryError as error:
-        logger.warning("限速恢复通知投递失败：%s", error)
-        item["notification_error"] = str(error)
-        item.pop("notification_pending", None)
-        return
+                stopped=lambda: (
+                    _cycle_stopped()
+                    or (state.get("failures") or {}).get(downloader_id) is not item
+                ),
+            )
+            work["notification_sent"] = True
+            _cycle_checkpoint()
+        except DeliveryError as error:
+            logger.warning("限速恢复通知投递失败：%s", error)
+            work["notification_error"] = str(error)
     failures.pop(downloader_id, None)
+    if not failed_count:
+        pending.pop(retry_key, None)
+
+
+def _retract_upload_failure_refs(plugin: Any, work: dict, card: Card) -> None:
+    """逐项保存已确认回执，只让失败引用进入下一轮重试。"""
+    completed = work.setdefault("completed", [])
+    for ref in work.get("refs", []):
+        if any(entry.get("ref") == ref for entry in completed):
+            continue
+        result = retire_telegram(plugin, ref, card, _cycle_checkpoint)
+        if result != "未能更新":
+            completed.append({"ref": ref, "result": result})
+
+
+def _retry_upload_retractions(plugin: Any, state: dict, downloader_id: str, work: dict) -> None:
+    """重试仍未确认的原告警引用，不重复发送恢复通知。"""
+    identity = str(work.get("downloader_id") or downloader_id)
+    card = Card(
+        "✅ 下载中心 · 上传限速异常已恢复",
+        tuple(work.get("lines") or (f"{field(identity)} · 上传限速已恢复",)),
+    )
+    _retract_upload_failure_refs(plugin, work, card)
+    completed = work.get("completed", [])
+    if all(any(entry.get("ref") == ref for entry in completed) for ref in work.get("refs", [])):
+        (state.get("pending_retractions") or {}).pop(downloader_id, None)
+
+
+def _queue_pending_upload_retractions(state: dict) -> None:
+    """把独立保存的引用重试交给通知锁外处理。"""
+    queue = _CURRENT_NOTIFICATIONS.get()
+    if queue is None:
+        return
+    for downloader_id, item in (state.get("pending_retractions") or {}).items():
+        if isinstance(item, dict) and not any(
+            entry[1] == downloader_id and entry[2] == "retraction" for entry in queue
+        ):
+            queue.append((state, downloader_id, "retraction", item))
 
 
 def _deliver_upload_limit_notifications(plugin: Any, queue: list) -> None:
@@ -1015,10 +1079,22 @@ def _deliver_upload_limit_notifications(plugin: Any, queue: list) -> None:
             inflight.add(key)
         try:
             _cycle_checkpoint()
-            if (state.get("failures") or {}).get(downloader_id) is not item:
+            current_item = (
+                (state.get("pending_retractions") or {}).get(downloader_id)
+                if kind == "retraction"
+                else (state.get("failures") or {}).get(downloader_id)
+            )
+            if current_item is not item:
                 continue
-            callback = _send_upload_failure_notification if kind == "failure" else _send_upload_recovery_notification
-            callback(plugin, state, downloader_id)
+            if kind == "retraction":
+                _retry_upload_retractions(plugin, state, downloader_id, item)
+            else:
+                callback = (
+                    _send_upload_failure_notification
+                    if kind == "failure"
+                    else _send_upload_recovery_notification
+                )
+                callback(plugin, state, downloader_id)
             with _active_cycle_lock(plugin):
                 if getattr(plugin, "_upload_limit_state", None) is state:
                     save_upload_limit_state(plugin, state)

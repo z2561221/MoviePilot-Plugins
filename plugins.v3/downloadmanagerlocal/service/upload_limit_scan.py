@@ -77,6 +77,9 @@ def classify_upload_tasks(
     for key, snapshot in context.all_snapshots.items():
         if snapshot.completed or key not in torrent_state:
             continue
+        if (isinstance(torrent_state[key], dict)
+                and torrent_state[key].get("transmission_session_exemption")):
+            continue
         error = release_record(task_key=key, record=torrent_state[key], snapshot=snapshot, **release_args)
         if error:
             errors.append(error)
@@ -90,11 +93,15 @@ def classify_upload_tasks(
         if not isinstance(record, dict):
             record = _new_record(plugin, snapshot, timestamp, stock_scan)
             torrent_state[key] = record
+        elif record.get("transmission_session_exemption") and "grace_until" not in record:
+            new_record = _new_record(plugin, snapshot, timestamp, stock_scan)
+            for field in ("first_seen_at", "completion_reference", "grace_until"):
+                record[field] = new_record[field]
         elif not matches_managed_settings(record, snapshot.upload_settings):
             record["original_settings"] = settings_to_dict(snapshot.upload_settings)
         site = resolve_site(snapshot.labels, site_rules, tag_prefix)
         if not site:
-            if record:
+            if record and not record.get("transmission_session_exemption"):
                 error = release_record(task_key=key, record=record, snapshot=snapshot, **release_args)
                 if error:
                     errors.append(error)

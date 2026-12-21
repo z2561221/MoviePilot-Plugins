@@ -22,7 +22,9 @@ def plugin_with_routes(monkeypatch, *sources):
     routes = [SimpleNamespace(enabled=True, name=name, type="telegram" if name != "wx" else "wechat",
                               switchs=["插件"]) for name in sources]
     monkeypatch.setattr(ServiceConfigHelper, "get_notification_configs", lambda: routes)
-    return SimpleNamespace(post_message=Mock(), chain=Mock())
+    plugin = SimpleNamespace(post_message=Mock(), chain=Mock(), save_data=Mock())
+    plugin._upload_limit_state_error = ""
+    return plugin
 
 
 def fail_rounds(plugin, state, count):

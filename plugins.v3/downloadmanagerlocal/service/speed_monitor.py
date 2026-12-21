@@ -134,6 +134,16 @@ def ensure_speed_monitor_runtime(plugin: Any) -> SpeedMonitorRuntime:
 
 def _trim_runtime(runtime: SpeedMonitorRuntime, now: float) -> None:
     """裁剪终态会话、已处理告警和每下载器健康样本窗口。"""
+    for alert in runtime.alerts.values():
+        if (isinstance(alert, dict) and alert.get("status") == "confirming"
+                and float(alert.get("expires_at") or 0) <= now):
+            alert.update(
+                status="expired",
+                last_action="confirmation_expired",
+                updated_at=now,
+                handled_at=now,
+            )
+            alert.pop("confirmation_nonce", None)
     session_items = trim_terminal_records(
         {key: session.to_dict() for key, session in runtime.sessions.items()},
         now=now,

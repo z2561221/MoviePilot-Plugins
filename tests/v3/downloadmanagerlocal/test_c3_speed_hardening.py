@@ -168,8 +168,8 @@ def test_speed_terminal_delivery_retries_when_telegram_delete_and_edit_both_fail
     assert plugin.chain.run_module.call_count == 2
 
 
-def test_upload_recovery_keeps_failure_when_telegram_delete_and_edit_both_fail(monkeypatch):
-    """上传限速恢复时原告警无法删除或编辑，失败记录必须保留。"""
+def test_upload_recovery_moves_failure_and_keeps_each_unretracted_reference(monkeypatch):
+    """恢复后清掉故障记录，另存失败引用并在重载后只重试撤回。"""
     stored = {}
     state = {
         "failures": {
@@ -197,11 +197,25 @@ def test_upload_recovery_keeps_failure_when_telegram_delete_and_edit_both_fail(m
     upload_limiter._send_upload_recovery_notification(plugin, state, "QB")
 
     assert "QB" not in state["failures"]
+    pending = state["pending_retractions"]["QB"]
+    assert pending["refs"] == [{"source": "bot", "chat_id": 12, "message_id": 34}]
+    assert pending["completed"] == []
+    assert pending["notification_attempted"] is True
     assert plugin.chain.delete_message.call_count == 1
     assert plugin.chain.run_module.call_count == 1
     send_recovery.assert_called_once()
     recovery_card = send_recovery.call_args.args[1]
     assert "未能更新 1 条" in recovery_card.fields[-1][1]
+
+    restored = upload_limiter.migrate_upload_limit_state(copy.deepcopy(state))
+    assert restored["pending_retractions"]["QB"]["refs"] == pending["refs"]
+    upload_limiter._retry_upload_retractions(
+        plugin, restored, "QB", restored["pending_retractions"]["QB"],
+    )
+    send_recovery.assert_called_once()
+    assert plugin.chain.delete_message.call_count == 2
+    assert plugin.chain.run_module.call_count == 2
+    assert "QB" in restored["pending_retractions"]
 
 
 def test_upload_failure_notification_runs_outside_cycle_lock(monkeypatch):

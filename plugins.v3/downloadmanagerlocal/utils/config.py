@@ -1,10 +1,12 @@
 """配置清洗工具"""
 
 from copy import deepcopy
+from decimal import Decimal, InvalidOperation
 
 from ..model.auto_delete import Settings as AutoDeleteSettings
 from ..model.auto_delete import config_values as auto_delete_values
 from ..model.sync_delete import DEFAULTS as SYNC_DELETE_CONFIG_DEFAULTS
+from ..model.upload_limit import MAX_UPLOAD_LIMIT_KIB
 from .official_tag import DEFAULT_OFFICIAL_MAPPINGS
 
 
@@ -169,13 +171,30 @@ def _positive_integer_mapping(value) -> dict[str, int]:
     for downloader, speed in value.items():
         if not isinstance(downloader, str) or not downloader.strip():
             continue
-        try:
-            normalized_speed = int(float(speed))
-        except (TypeError, ValueError):
+        normalized_speed = _bounded_positive_integer(speed)
+        if normalized_speed <= 0:
             continue
-        if normalized_speed > 0:
-            result[downloader.strip()] = normalized_speed
+        result[downloader.strip()] = normalized_speed
     return result
+
+
+def _bounded_positive_integer(value) -> int:
+    """把速度额度限制在有限整数范围，避免浮点溢出被解释成不限速。"""
+    try:
+        if isinstance(value, bool):
+            integer = int(value)
+        elif isinstance(value, int):
+            integer = value
+        else:
+            decimal = Decimal(str(value).strip())
+            if decimal.is_nan() or decimal <= 0:
+                return 0
+            if decimal.is_infinite() or decimal >= MAX_UPLOAD_LIMIT_KIB:
+                return MAX_UPLOAD_LIMIT_KIB
+            integer = int(decimal)
+    except (InvalidOperation, TypeError, ValueError):
+        return 0
+    return min(max(0, integer), MAX_UPLOAD_LIMIT_KIB)
 
 
 def _category_keywords(value) -> list[str]:
@@ -202,12 +221,9 @@ def _normalize_upload_site_rules(value) -> dict[str, dict]:
         clean_name = str(site_name or "").strip()
         if not clean_name or not isinstance(raw_rule, dict):
             continue
-        try:
-            limit_kib = int(float(raw_rule.get("limit_kib") or 0))
-        except (TypeError, ValueError):
-            limit_kib = 0
+        limit_kib = _bounded_positive_integer(raw_rule.get("limit_kib") or 0)
         result[clean_name] = {
-            "limit_kib": max(0, limit_kib),
+            "limit_kib": limit_kib,
         }
     return result
 

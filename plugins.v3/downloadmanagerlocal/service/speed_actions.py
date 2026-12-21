@@ -7,6 +7,9 @@ import time
 from contextlib import nullcontext
 from typing import Any
 
+from qbittorrentapi import APIError
+from transmission_rpc import TransmissionError
+
 from ..adapter.auto_delete import binding_of
 from ..storage.reseed_history import safe_text
 from ..utils.torrent_adapter import (
@@ -242,6 +245,21 @@ def _current_delete_target(plugin, session, alert):
             or not current.state or current.state_category != TORRENT_ACTIVE or current.total_bytes <= 0
             or task_blocked(plugin, session.downloader_id, raw, session.downloader_type)):
         raise StaleSpeedAlert("任务身份、运行状态或保护已变化，旧告警已失效。")
+    response = service.instance.get_torrents(ids=[session.torrent_hash])
+    rows, error = response if isinstance(response, tuple) else (response, None)
+    if error or rows is None:
+        raise RuntimeError("删除前最后一次状态复核失败")
+    if len(rows) != 1:
+        raise StaleSpeedAlert("删除前原下载任务已不存在或无法唯一确认。")
+    raw = rows[0]
+    current = normalize_torrent(raw, session.downloader_id, session.downloader_type)
+    current_state = current.state.lower().replace("_", "").replace(" ", "")
+    if (current_state not in active_states or current.torrent_hash != session.torrent_hash
+            or [expected[0], current.added_at, current.save_path] != expected
+            or not current.state or current.state_category != TORRENT_ACTIVE
+            or current.total_bytes <= 0
+            or task_blocked(plugin, session.downloader_id, raw, session.downloader_type)):
+        raise StaleSpeedAlert("删除前任务身份、运行状态或保护已变化，旧告警已失效。")
     return service.instance
 
 
@@ -261,6 +279,7 @@ def process_speed_message_action(
     )
 
     observed_at = float(time.time() if now is None else now)
+    started_at = time.monotonic()
     generation = int(getattr(plugin, "_transfer_stop_generation", 0) or 0)
     parsed = parse_speed_monitor_callback((event_data or {}).get("text"))
     if not parsed:
@@ -397,6 +416,10 @@ def process_speed_message_action(
                     if (operation_stopped(plugin, generation)
                             or getattr(plugin, "_speed_monitor_runtime", runtime) is not runtime):
                         raise StaleSpeedAlert("下载中心已停止或重载，旧删除确认已失效。")
+                    if (alert.get("status") != "confirming" or session.status != SESSION_ACTIVE
+                            or observed_at + max(0, time.monotonic() - started_at)
+                            >= float(alert.get("expires_at") or 0)):
+                        raise StaleSpeedAlert("删除确认已过期或任务已不再可操作。")
                     delete_torrent_with_files(
                         instance,
                         session.torrent_hash,
@@ -423,7 +446,8 @@ def process_speed_message_action(
                     _mark_alert(alert, status="expired", action="target_changed", now=observed_at)
                     title = "⚠️ 下载中心 · 删除确认已失效"
                     text = str(error)
-                except Exception as error:
+                except (APIError, AttributeError, KeyError, OSError, RuntimeError,
+                        TransmissionError, TypeError, ValueError) as error:
                     alert["confirmation_nonce"] = secrets.token_hex(6)
                     _mark_alert(
                         alert,
