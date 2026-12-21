@@ -237,6 +237,44 @@ def test_pieces_rejected_and_uncertain_submissions_are_distinct(environment, rec
     assert 'iyuu_stats' not in environment.stored
 
 
+def test_accepted_save_failure_recovers_as_pending_instead_of_permanent_failure(environment):
+    plugin = environment.plugin
+    plugin._reseed_max_additions = 1
+    save = plugin.save_data
+
+    def fail_accepted(key, value):
+        if key == iyuu.IYUU_PENDING_KEY and any(row.get('download_id') for row in value.values()):
+            raise OSError('temporary storage failure')
+        save(key, value)
+
+    plugin.save_data = fail_accepted
+    task, result = execute(environment)
+    assert result['items'][0]['state'] == 'pending'
+    plugin.save_data = save
+    iyuu._resume_iyuu_postprocess(plugin, 0)
+    assert reseed.results(plugin, task['task_id'])['counts']['added'] == 1
+    assert len(environment.additions) == 1
+
+
+@pytest.mark.parametrize('has_row', [False, True])
+def test_reload_restores_unflushed_receipt_without_double_counting(environment, has_row):
+    plugin = environment.plugin
+    task = reseed.start(plugin, 'interrupted-receipt')
+    task.update(status='running', result_count=2 if has_row else 0)
+    plugin.save_data('reseed_task', task)
+    identity = 'a' * 40
+    row = {'state': 'pending', 'target_hash': identity, 'downloader': 'QB', 'stage': 'submission'}
+    if has_row:
+        plugin.save_data('reseed_result_0', {'task_id': task['task_id'], 'items': [row, dict(row)]})
+    item = {'reseed_task_id': task['task_id'], 'downloader': 'QB', 'expected_hash': identity}
+    assert iyuu.record_receipt(plugin, item, 'added', '已添加', 'postprocess', 'postprocess_completed')
+    reseed.recover(plugin)
+    reseed.recover(plugin)
+    result = reseed.results(plugin, task['task_id'])
+    assert result['counts']['added'] == 1
+    assert len([row for row in result['items'] if row['state'] == 'added']) == 1
+
+
 def test_pieces_recovery_counts_confirmed_target_once(environment):
     """收尾失败的真实目标稍后恢复，反复恢复和再次扫描都不能把它算两次。"""
     environment.plugin._reseed_max_additions = 1

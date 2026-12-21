@@ -116,7 +116,11 @@ def runtime_case(monkeypatch, kind, error=""):
     )
     service = SimpleNamespace(name="TR", type="transmission", instance=SimpleNamespace(get_torrents=lambda **_: ([], None)))
 
-    service.instance.get_completed_torrents = lambda **_: [{"hash": "mother", "addedDate": 12, "downloadDir": "/seed"}]
+    service.instance.get_completed_torrents = lambda **_: [{"hash": "mother", "addedDate": 12,
+                                                             "downloadDir": "/seed", "percentDone": 1}]
+    service.instance.get_torrents = lambda ids=None: (
+        service.instance.get_completed_torrents() if ids == ["mother"] else [], None,
+    )
     plugin.service_info = lambda name: service
 
     def content(**kwargs):
@@ -152,6 +156,40 @@ def test_success_cache_is_scoped_to_the_target_downloader(monkeypatch, cached_do
     )
 
     assert candidates == ([seed] if expected_candidates else [])
+
+
+@pytest.mark.parametrize(('progress', 'expected'), [(1.0, True), (0.99, False)])
+def test_tr_paused_source_is_eligible_only_when_complete(monkeypatch, progress, expected):
+    from app.plugins.downloadmanagerlocal.service import reseed
+
+    plugin, service, config, _, additions = runtime_case(monkeypatch, 'piggo')
+    row = SimpleNamespace(hashString='mother', addedDate=12, downloadDir='/seed', status='stopped',
+                          percent_done=progress, left_until_done=int(progress < 1))
+    service.instance.get_completed_torrents = lambda **_: []
+    service.instance.get_torrents = lambda ids=None: ([] if ids == [TARGET_HASH] else [row], None)
+    assert bool(reseed._completed_sources(service)) is expected
+    accepted = iyuu.iyuu_download_torrent(plugin, {'sid': 1, 'torrent_id': 1, 'info_hash': TARGET_HASH},
+                                           service, '/seed', '', source_hash='mother', site_info=config)
+    assert bool(accepted) is expected
+    assert len(additions) == int(expected)
+
+
+@pytest.mark.parametrize('change', ['path', 'hash', 'incomplete'])
+def test_iyuu_rechecks_separate_target_before_intent(monkeypatch, change):
+    from app.plugins.downloadmanagerlocal.model.reseed_outcome import capture
+
+    plugin, source, config, _, additions = runtime_case(monkeypatch, 'piggo')
+    row = {'hash': 'other' if change == 'hash' else 'mother', 'progress': 0 if change == 'incomplete' else 1,
+           'save_path': '/moved' if change == 'path' else '/seed', 'added_on': 15}
+    target = SimpleNamespace(name='QB', type='qbittorrent', instance=SimpleNamespace(
+        get_torrents=lambda ids: ([row] if ids == ['mother'] else [], None)))
+    plugin.service_info = lambda name: target if name == 'QB' else source
+    with capture() as outcome:
+        accepted = iyuu.submit_verified_torrent(plugin, b'torrent', TARGET_HASH, target, '/seed', '', config,
+                                                'mother', source, 12, iyuu.binding_of(source), 0)
+    assert not accepted and not additions
+    assert outcome['reason_code'] == 'target_source_changed'
+    assert not plugin.get_data(iyuu.IYUU_PENDING_KEY)
 
 
 def test_pre_submit_source_change_returns_a_structured_non_pending_reason(monkeypatch):

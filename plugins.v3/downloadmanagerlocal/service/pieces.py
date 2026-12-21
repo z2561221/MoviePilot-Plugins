@@ -7,7 +7,7 @@ from contextlib import suppress
 from pathlib import PurePosixPath
 
 from app.sdk.logging import logger
-from bencode import bdecode
+from bencode import BTFailure, bdecode
 
 from ..adapter.moviepilot import (
     SiteDownloadError,
@@ -19,6 +19,7 @@ from ..adapter.moviepilot import (
 from ..model.reseed_outcome import rejected
 from ..model.state import record_pieces_result
 from ..utils.http import retry_after_seconds
+from ..utils.operation_errors import OPERATION_ERRORS
 
 MAX_TORRENT_BYTES = 16 * 1024 * 1024
 
@@ -118,7 +119,7 @@ def _raw_info(content: bytes) -> bytes:
 def _path_component(value: bytes) -> str:
     """拒绝不能明确映射到本地文件的路径组件。"""
     if not isinstance(value, bytes):
-        raise ValueError("torrent 文件路径格式无效")
+        raise TypeError("torrent 文件路径格式无效")
     text = value.decode("utf-8")
     if not text or text in {".", ".."} or any(char in text for char in ("/", "\\", "\x00", ":")):
         raise ValueError("torrent 包含不安全的文件路径")
@@ -169,7 +170,7 @@ def torrent_metadata(content: bytes) -> dict:
             raise ValueError("torrent 分片数量与文件总长度不符")
         return {"hash": hashlib.sha1(raw).hexdigest(), "pieces_hash": hashlib.sha1(raw_pieces).hexdigest(),
                 "piece_length": piece_length, "total": total, "files": files}
-    except (KeyError, TypeError, UnicodeError, IndexError, AttributeError) as error:
+    except (BTFailure, KeyError, TypeError, UnicodeError, IndexError, AttributeError) as error:
         raise ValueError("torrent 元数据或路径无法解析") from error
 
 
@@ -183,7 +184,7 @@ def query_site(site: dict, fingerprints: list[str]) -> tuple[dict, int, str]:
     """请求通用 Pieces 接口，区分空命中、鉴权错误和限流。"""
     try:
         response = request_pieces_res(site, fingerprints)
-    except Exception:
+    except OPERATION_ERRORS:
         return _query_failure(SiteDownloadError("接口请求失败", 60, reason_code="query_unavailable"))
     if response is None:
         return _query_failure(SiteDownloadError("接口未响应", 60, reason_code="query_unavailable"))
@@ -193,7 +194,7 @@ def query_site(site: dict, fingerprints: list[str]) -> tuple[dict, int, str]:
     try:
         payload = response.json()
         if not isinstance(payload, dict):
-            raise ValueError("站点响应格式不符合约定")
+            raise TypeError("站点响应格式不符合约定")
         return_code = payload.get("ret", 0)
         code = payload.get("code", 0)
         if (payload.get("success") is False or isinstance(code, bool) or code not in (0, 200, "0", "200")
@@ -202,7 +203,7 @@ def query_site(site: dict, fingerprints: list[str]) -> tuple[dict, int, str]:
             return _query_failure(error)
         matches = payload.get("data")
         if not isinstance(matches, dict):
-            raise ValueError("站点响应格式不符合约定")
+            raise TypeError("站点响应格式不符合约定")
         if payload.get("errors") or matches.get("errors"):
             return _query_failure(SiteDownloadError(
                 "站点接口部分查询失败，等待重试", 300,
@@ -230,7 +231,7 @@ def query_site(site: dict, fingerprints: list[str]) -> tuple[dict, int, str]:
                 raise ValueError("站点返回了无效匹配结果")
             result[fingerprint] = identity
         return result, 0, ""
-    except Exception:
+    except OPERATION_ERRORS:
         error = response_error(getattr(response, "content", b""), 200)
         if error.response_kind in {"html_login", "html_waf", "html_deleted"}:
             return _query_failure(error)
@@ -253,7 +254,7 @@ def pieces_hash_from_torrent(content: bytes) -> str:
         raise ValueError("torrent 元数据为空")
     try:
         metadata = bdecode(content)
-    except Exception as error:
+    except OPERATION_ERRORS as error:
         raise ValueError("torrent 元数据无法解码") from error
     if not isinstance(metadata, dict):
         raise TypeError("torrent 元数据根节点不是字典")

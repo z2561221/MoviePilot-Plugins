@@ -343,8 +343,8 @@ def download_loop(monkeypatch):
     for key in ("_iyuu_total", "_iyuu_realtotal", "_iyuu_fail", "_iyuu_cached", "_iyuu_exist"):
         setattr(plugin, key, 0)
     service = SimpleNamespace(name="TR", type="transmission", instance=SimpleNamespace(
-        get_torrents=lambda **_: ([], None),
-        get_completed_torrents=lambda **_: [{"hash": "mother", "addedDate": 12, "downloadDir": "/seed"}],
+        get_torrents=lambda ids=None: ([{"hashString": "mother", "addedDate": 12, "downloadDir": "/seed",
+                                        "percentDone": 1}] if ids == ["mother"] else [], None),
     ))
     plugin.service_info = lambda _: service
     responses, requests, additions = {}, [], []

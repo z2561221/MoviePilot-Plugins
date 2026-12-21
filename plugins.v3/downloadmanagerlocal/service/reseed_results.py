@@ -20,7 +20,7 @@ def result_group(row):
     return "skipped" if state == "skipped" else "pending"
 
 
-def project_row(row, task, receipts, verifications, position=0):
+def project_row(row, task, receipts, verifications, position=0, *, duplicate=False):
     """合并明确回执后脱敏，既不修改存储页，也不猜旧布尔结果。"""
     if row.get("message") in {"已存在或未提交", "已存在或等待核对提交结果"}:
         row.update(state="pending", message="旧记录未保存具体原因，提交结果待核实", reason_code="legacy_unknown")
@@ -30,6 +30,9 @@ def project_row(row, task, receipts, verifications, position=0):
         row.update(receipt)
         row["cause_category"] = receipt.get("cause_category", "")
         row["action_hint"] = receipt.get("action_hint", "")
+    if duplicate:
+        row.update(state="skipped", message="同一目标已结算，忽略重复回执", reason_code="duplicate",
+                   cause_category="already_present", action_hint="")
     verification = verifications.get(identity)
     if (row.get("state") == "added" and verification and not receipt
             and verification.get("updated_at", 0) >= task.get("created_at", 0)):
@@ -98,6 +101,7 @@ def page_results(plugin, task, archived, offset, limit, state, verifications, ca
     cached = getattr(plugin, "_reseed_result_index", None)
     if cached is None or cached[0] != revision:
         codes = bytearray()
+        settled, duplicates = set(), set()
         counts = dict.fromkeys(GROUPS, 0)
         causes = bytearray()
         cause_counts = dict.fromkeys(CAUSES, 0)
@@ -106,14 +110,20 @@ def page_results(plugin, task, archived, offset, limit, state, verifications, ca
                     else reseed_history.page_rows(plugin, task, page, archived))
             for row in rows:
                 row = project_row(row, task, receipts, verifications, len(codes))
+                identity = (row.get("downloader"), row.get("target_hash"))
+                if all(identity) and result_group(row) == "added":
+                    if identity in settled:
+                        duplicates.add(len(codes))
+                        row = project_row(row, task, receipts, verifications, len(codes), duplicate=True)
+                    settled.add(identity)
                 group = result_group(row)
                 codes.append(GROUPS.index(group))
                 counts[group] += 1
                 causes.append(CAUSES.index(row["cause_category"]))
                 cause_counts[row["cause_category"]] += 1
-        cached = (revision, codes, counts, causes, cause_counts)
+        cached = (revision, codes, counts, causes, cause_counts, duplicates)
         plugin._reseed_result_index = cached
-    _, codes, counts, causes, cause_counts = cached
+    _, codes, counts, causes, cause_counts, duplicates = cached
     allowed = (set(range(4)) if state == "all" else {0, 1, 2} if state == "important"
                else {GROUPS.index(state)})
     positions = []
@@ -137,7 +147,7 @@ def page_results(plugin, task, archived, offset, limit, state, verifications, ca
         page, row_offset = divmod(position, 100)
         if page not in pages:
             pages[page] = reseed_history.page_rows(plugin, task, page, archived)
-        row = project_row(pages[page][row_offset], task, receipts, verifications, position)
+        row = project_row(pages[page][row_offset], task, receipts, verifications, position, duplicate=position in duplicates)
         if GROUPS.index(result_group(row)) != codes[position]:
             plugin._reseed_result_index = None
             raise ValueError("辅种记录已变化，请刷新后核对")

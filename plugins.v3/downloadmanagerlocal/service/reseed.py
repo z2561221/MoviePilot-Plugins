@@ -29,6 +29,7 @@ from ..adapter.reseed import verify_data_files
 from ..model.reseed_outcome import capture
 from ..storage import reseed_history
 from ..utils.config import is_iyuu_active
+from ..utils.operation_errors import OPERATION_ERRORS
 from ..utils.reseed_diagnostics import CAUSES, fields
 from ..utils.torrent_adapter import normalize_torrent
 from . import iyuu, pieces
@@ -60,7 +61,7 @@ def _load(plugin, key):
     if value is None:
         return deepcopy(failed) if key == TASK_KEY and isinstance(failed, dict) else {}
     if not isinstance(value, dict):
-        raise ValueError("辅种状态数据格式错误")
+        raise TypeError("辅种状态数据格式错误")
     if (key == TASK_KEY and isinstance(failed, dict) and value.get("status") == "queued"
             and value.get("task_id") == failed.get("task_id")):
         return deepcopy(failed)
@@ -269,11 +270,45 @@ def stop(plugin, task_id=None):
         return task or {"status": "idle"}
 
 
+def _restore_unflushed_results(plugin, task):
+    """在归档前补回中断时尚在内存页中的提交；后续验证回执仍按同一身份投影。"""
+    task_id = task.get("task_id")
+    if not task_id:
+        return
+    receipts = reseed_history.receipts(plugin, task_id)
+    pending = [item for item in iyuu._load_iyuu_pending(plugin).values()
+               if isinstance(item, dict) and item.get("reseed_task_id") == task_id]
+    identities = dict.fromkeys(receipts)
+    for item in pending:
+        identities[f"{item['downloader']}::{item['expected_hash']}"] = item
+    if not identities:
+        return
+    rows = reseed_history.rows(plugin, task)
+    for row in rows:
+        if row.get("state") not in {"failed", "skipped"}:
+            identities.pop(f"{row.get('downloader')}::{row.get('target_hash')}", None)
+    first = len(rows)
+    for identity, item in identities.items():
+        downloader, _, target = identity.rpartition("::")
+        if not downloader or not target:
+            continue
+        rows.append({"state": "pending", "message": "提交时任务中断，等待回查", "downloader": downloader,
+                     "target_hash": target, "source_hash": (item or {}).get("source_hash", ""),
+                     "stage": "submission", "reason_code": "submission_unknown", "result_id": uuid4().hex})
+    if first == len(rows):
+        return
+    for offset in range(first // PAGE_SIZE * PAGE_SIZE, len(rows), PAGE_SIZE):
+        plugin.save_data(f"reseed_result_{offset // PAGE_SIZE}", {"task_id": task_id, "items": rows[offset:offset + PAGE_SIZE]})
+    task["result_count"] = len(rows)
+    plugin._reseed_result_index = None
+
+
 def recover(plugin):
     """重载后标记中断任务，保留已提交目标的公共待办记录。"""
     with _lock(plugin):
         task = _load(plugin, TASK_KEY)
         if task.get("status") in ACTIVE:
+            _restore_unflushed_results(plugin, task)
             task.update(status="interrupted", phase="已中断", message="插件已重载，可重新运行并核对已添加任务")
             plugin.save_data(TASK_KEY, task)
 
@@ -443,7 +478,7 @@ def run(plugin, task_id):
             task["status"] = "partial"
         if task.get("scan_pending") and not execution.stopped():
             task.update(phase="本轮结束，扫描未完成", message="已保留扫描断点，下轮继续未完成批次")
-    except Exception as error:
+    except OPERATION_ERRORS as error:
         message = str(error) if isinstance(error, ValueError) else f"任务执行失败（{type(error).__name__}）"
         message = reseed_history.safe_text(message)
         if execution is not None:
@@ -481,15 +516,7 @@ def _completed_sources(service):
     rows, error = service.instance.get_torrents()
     if error or rows is None:
         raise ValueError("读取下载器任务失败")
-    completed = []
-    for row in rows:
-        progress = row.get("progress") if service.type == "qbittorrent" else getattr(row, "percent_done", None)
-        try:
-            if float(progress) >= 1:
-                completed.append(row)
-        except (TypeError, ValueError):
-            continue
-    return completed
+    return [row for row in rows if iyuu.complete_source(row, service.type)]
 
 
 def _scan_progress(execution, services, sites):
@@ -586,7 +613,7 @@ def _run_sources(execution):
                     execution.task["resumed"] = True
                 source_rows = {plugin.get_hash(row, service.type): row for row in torrents}
                 execution.existing_targets[service.name] = set(source_rows)
-            except Exception:
+            except OPERATION_ERRORS:
                 execution.record("failed", f"读取下载器 {service.name} 失败")
                 continue
             _save_scan_progress(execution, progress, service.name, cursor.get("after", ""))
@@ -670,7 +697,7 @@ def _query_iyuu(execution, service, sources, matched_sites):
             _remember_candidate(execution, site, seed.get("torrent_id"), source, row)
             if accepted:
                 execution.counts[str(site["id"])] = execution.counts.get(str(site["id"]), 0) + 1
-        except Exception as error:
+        except OPERATION_ERRORS as error:
             message = str(error) if isinstance(error, ValueError) else "IYUU 候选添加失败"
             execution.record("failed", message, source, site, seed["info_hash"],
                              getattr(plugin, "_iyuu_auto_downloader", "") or source_service.name,
@@ -784,7 +811,7 @@ def _query_pieces(execution, service, sources, source_rows, sites, matched_sites
         try:
             metadata = _source_metadata(execution, service, source, source_rows[source["hash"]])
             fingerprints.setdefault(metadata["pieces_hash"], []).append((source, metadata))
-        except Exception as error:
+        except OPERATION_ERRORS as error:
             message = str(error) if isinstance(error, ValueError) else "来源元数据读取失败"
             diagnostics = {"reason_code": error.reason_code, **error.diagnostics} if isinstance(error, SiteDownloadError) else {}
             row = execution.record("skipped", message, source, provider="pieces", defer_flush=True, **diagnostics)
@@ -939,9 +966,8 @@ def _target_service(plugin, source_service, source):
     if error or not rows or len(rows) != 1:
         raise ValueError("目标下载器缺少可核验的完整来源任务，无法确认数据路径")
     row = rows[0]
-    progress = row.get("progress") if target.type == "qbittorrent" else getattr(row, "percent_done", 0)
     snapshot = normalize_torrent(row, target.name, target.type)
-    if float(progress or 0) < 1 or not snapshot.save_path:
+    if not iyuu.complete_source(row, target.type) or not snapshot.save_path or snapshot.torrent_hash != source["hash"]:
         raise ValueError("目标下载器来源数据未完成")
     return target, snapshot.save_path
 
@@ -1000,7 +1026,7 @@ def _pieces_candidate(execution, service, source, metadata, site, torrent_id, bu
         if accepted:
             execution.counts[str(site["id"])] = execution.counts.get(str(site["id"]), 0) + 1
         return accepted or row["cause_category"] == "already_present" or row.get("stage") == "submission"
-    except Exception as error:
+    except OPERATION_ERRORS as error:
         if isinstance(error, SiteDownloadError):
             execution.cooldown(budget_key, error.cooldown)
         message = str(error) if isinstance(error, ValueError) else f"候选处理失败（{type(error).__name__}）"

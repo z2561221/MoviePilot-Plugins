@@ -3,12 +3,12 @@
 import os
 import re
 import threading
-from typing import Dict, Optional
 
 from app.schemas import ServiceInfo
 from app.sdk.config import settings
 from app.sdk.logging import logger
-from bencode import bdecode
+from bencode import BTFailure, bdecode
+from sqlalchemy.exc import SQLAlchemyError
 
 from ..adapter.auto_delete import binding_of
 from ..adapter.hddolby import is_hddolby_iyuu_site, request_hddolby_iyuu_torrent
@@ -44,13 +44,14 @@ from ..model.state import (
 )
 from ..storage.reseed_history import record_receipt
 from ..utils.indexed_cache import ensure_iyuu_indexes
-from ..utils.reseed_diagnostics import fields
 from ..utils.official_tag import (
     apply_official,
     match_official,
     official_label,
     torrent_evidence,
 )
+from ..utils.operation_errors import OPERATION_ERRORS, STORAGE_ERRORS
+from ..utils.reseed_diagnostics import fields
 from ..utils.sensitive import mask_sensitive_url
 from ..utils.torrent_adapter import normalize_torrent
 from .activity import observed
@@ -59,9 +60,14 @@ from .coordination import coordinated, operation_lock, task_blocked
 from .iyuu_cache import cache_times, expire_failures, failure_entry, remember_failure
 from .iyuu_postprocess import finish_target
 from .pieces import count_result as count_pieces_result
-from .pieces import torrent_info_hash, torrent_metadata
+from .pieces import torrent_info_hash
 from .reseed_notification import notify_reseed_result
-from .site_tag import create_temporary_tag, forget_temporary_tag, release_temporary_tag
+from .site_tag import (
+    create_temporary_tag,
+    forget_temporary_tag,
+    host_tags,
+    release_temporary_tag,
+)
 from .transfer import _transfer_stopped as _base_stopped
 
 IYUU_QUERY_CHUNK_SIZE = 100
@@ -147,12 +153,12 @@ def is_torrent_content(content: bytes) -> bool:
         return False
     try:
         data = bdecode(content)
-    except Exception:
+    except (BTFailure, ValueError, TypeError, LookupError, OverflowError):
         return False
     return isinstance(data, dict) and (b"info" in data or "info" in data)
 
 
-def iyuu_service_infos(plugin) -> Optional[Dict[str, ServiceInfo]]:
+def iyuu_service_infos(plugin) -> dict[str, ServiceInfo] | None:
     """IYUU 辅种下载器服务信息"""
     if not plugin._iyuu_downloaders:
         logger.warning("IYUU辅种：尚未配置下载器")
@@ -170,7 +176,7 @@ def iyuu_service_infos(plugin) -> Optional[Dict[str, ServiceInfo]]:
     return active if active else None
 
 
-def iyuu_auto_service_info(plugin) -> Optional[ServiceInfo]:
+def iyuu_auto_service_info(plugin) -> ServiceInfo | None:
     """IYUU 主辅分离下载器"""
     if not plugin._iyuu_auto_downloader:
         return None
@@ -201,7 +207,7 @@ def iyuu_auto_seed(plugin):
 def _run_iyuu_batch(plugin):
     """IYUU 自动辅种主逻辑"""
     generation = int(getattr(plugin, "_transfer_stop_generation", 0) or 0)
-    if _transfer_stopped(plugin, generation):
+    if _transfer_stopped(plugin, generation) or getattr(plugin, "iyuu_helper", True) is None:
         return
     _reset_iyuu_run_counters(plugin)
     status, details = "completed", ()
@@ -211,13 +217,13 @@ def _run_iyuu_batch(plugin):
         reason = _iyuu_auto_seed(plugin, generation)
         if reason:
             status, details = "failed", (reason,)
-    except Exception as e:
+    except OPERATION_ERRORS as e:
         status, details = "failed", (f"任务执行失败（{type(e).__name__}）",)
         logger.error(f"IYUU辅种任务执行失败（{type(e).__name__}）")
         try:
             if not _transfer_stopped(plugin, generation):
                 _save_batch_caches(plugin, generation)
-        except Exception as save_err:
+        except STORAGE_ERRORS as save_err:
             logger.error(f"IYUU辅种：异常后保存缓存失败（{type(save_err).__name__}）")
     finally:
         _flush_iyuu_stats(plugin)
@@ -269,7 +275,7 @@ def _flush_iyuu_stats(plugin):
         if not success and not fail:
             return
         record_iyuu_results(plugin, success=success, fail=fail)
-    except Exception as e:
+    except STORAGE_ERRORS as e:
         logger.error(f"IYUU辅种：累计统计写入失败（{type(e).__name__}）")
 
 
@@ -291,7 +297,14 @@ def _iyuu_auto_seed(plugin, generation):
         downloader = service.name
         downloader_obj = service.instance
         logger.info(f"IYUU辅种：扫描下载器 {downloader} ...")
-        torrents = downloader_obj.get_completed_torrents()
+        if service.type == "transmission":
+            rows, error = downloader_obj.get_torrents()
+            if error or rows is None:
+                logger.warning(f"IYUU辅种：下载器 {downloader} 查询失败")
+                continue
+            torrents = [row for row in rows if complete_source(row, service.type)]
+        else:
+            torrents = downloader_obj.get_completed_torrents()
         if not torrents:
             logger.info(f"IYUU辅种：下载器 {downloader} 没有已完成种子")
             continue
@@ -520,8 +533,39 @@ def iyuu_seed_torrents(plugin, hash_strs: list, service: ServiceInfo, stop_gener
     return None
 
 
+def complete_source(row, kind):
+    """扫描与提交统一按完整度识别 TR 来源，允许已暂停的完整任务。"""
+    def read(*keys):
+        for key in keys:
+            try:
+                value = row.get(key) if isinstance(row, dict) else getattr(row, key, None)
+            except KeyError:
+                continue
+            if value is not None:
+                return value
+        return None
+
+    try:
+        if kind == "transmission":
+            return (float(read("percent_done", "percentDone")) == 1
+                    and int(read("left_until_done", "leftUntilDone") or 0) == 0
+                    and not read("error") and str(read("status")).lower() not in {"checking", "check pending"})
+        return float(read("progress")) == 1
+    except (ValueError, TypeError, OverflowError):
+        return False
+
+
+def _source_rows(service, source_hash):
+    if service.type != "transmission":
+        return service.instance.get_completed_torrents(ids=[source_hash])
+    rows, error = service.instance.get_torrents(ids=[source_hash])
+    if error or not rows:
+        return []
+    return [row for row in rows if complete_source(row, service.type)]
+
+
 def iyuu_download_torrent(plugin, seed: dict, service: ServiceInfo, save_path: str, save_category: str,
-                          source_hash: str = None, site_info: dict = None, stop_generation=None,
+                          source_hash: str | None = None, site_info: dict | None = None, stop_generation=None,
                           source_service=None, source_added_at=None, source_binding=None, *,
                           source_name="", wait_for_hddolby=None, cooldown_hddolby=None):
     """从站点下载种子并添加到下载器，辅种后打站点标签"""
@@ -532,7 +576,7 @@ def iyuu_download_torrent(plugin, seed: dict, service: ServiceInfo, save_path: s
     source_service = source_service or service
     source_binding = source_binding or binding_of(source_service)
     if source_hash and source_added_at is None:
-        rows = source_service.instance.get_completed_torrents(ids=[source_hash])
+        rows = _source_rows(source_service, source_hash)
         if not rows or len(rows) != 1:
             return rejected("skipped", "来源任务已变化，未提交", "prepare", "source_changed")
         snapshot = normalize_torrent(rows[0], source_service.name, source_service.type)
@@ -731,7 +775,6 @@ def submit_verified_torrent(plugin, content, expected_hash, service, save_path, 
     pending_key = f"{service.name}::{expected_hash}"
     submitted = False
     explicitly_rejected = False
-    confirmed_absent = False
     pre_submit_rejected = False
 
     def reject_prepare(state, message, code):
@@ -750,7 +793,7 @@ def submit_verified_torrent(plugin, content, expected_hash, service, save_path, 
         if not target or not source or binding_of(target) != target_binding or binding_of(source) != source_binding:
             return reject_prepare("skipped", "来源或目标下载器发生变化，未提交", "downloader_changed")
         if source_hash:
-            rows = source.instance.get_completed_torrents(ids=[source_hash])
+            rows = _source_rows(source, source_hash)
             if not rows or len(rows) != 1 or not source_added_at or not save_path:
                 return reject_prepare("skipped", "来源下载任务不可用，未提交", "source_unavailable")
             current = normalize_torrent(rows[0], source.name, source.type)
@@ -764,15 +807,17 @@ def submit_verified_torrent(plugin, content, expected_hash, service, save_path, 
                 from ..adapter.reseed import verify_data_files
 
                 verify_data_files(source, source_hash, verified_metadata)
-                if source.name != target.name:
-                    target_rows = target.instance.get_completed_torrents(ids=[source_hash])
-                    if not target_rows or len(target_rows) != 1:
-                        return reject_prepare("skipped", "目标下载器缺少可核验来源任务，未提交", "target_source_unavailable")
-                    target_source = normalize_torrent(target_rows[0], target.name, target.type)
-                    if target_source.save_path != save_path:
-                        return reject_prepare("skipped", "目标下载器来源路径发生变化，未提交", "target_source_changed")
-                    if task_blocked(owner, target.name, target_rows[0], target.type):
-                        return reject_prepare("skipped", "目标下载器来源任务受保护，未提交", "protected")
+            if source.name != target.name:
+                target_rows, error = target.instance.get_torrents(ids=[source_hash])
+                if error or not target_rows or len(target_rows) != 1:
+                    return reject_prepare("skipped", "目标下载器缺少可核验来源任务，未提交", "target_source_unavailable")
+                target_source = normalize_torrent(target_rows[0], target.name, target.type)
+                if (target_source.save_path != save_path or target_source.torrent_hash != source_hash
+                        or not complete_source(target_rows[0], target.type)):
+                    return reject_prepare("skipped", "目标下载器来源身份、进度或路径发生变化，未提交", "target_source_changed")
+                if task_blocked(owner, target.name, target_rows[0], target.type):
+                    return reject_prepare("skipped", "目标下载器来源任务受保护，未提交", "protected")
+                if verified_metadata:
                     verify_data_files(target, source_hash, verified_metadata)
         expected = seed["info_hash"]
         existing, error = target.instance.get_torrents(ids=[expected])
@@ -832,7 +877,7 @@ def submit_verified_torrent(plugin, content, expected_hash, service, save_path, 
                                     expected_hash=seed.get("info_hash"),
                                     torrent_url=torrent_url, stop_generation=generation, submit=lambda send: submit(plugin, send),
                                     force_verify=provider == "pieces")
-    except Exception as error:
+    except OPERATION_ERRORS as error:
         if not submitted:
             raise
         logger.warning(f"辅种提交回执异常，按目标 hash 回查：{type(error).__name__}")
@@ -842,11 +887,7 @@ def submit_verified_torrent(plugin, content, expected_hash, service, save_path, 
             accepted, read_error = service.instance.get_torrents(ids=[expected_hash])
             if not read_error and accepted and len(accepted) == 1:
                 download_id = expected_hash
-            elif explicitly_rejected and not read_error and accepted == [] and not _transfer_stopped(plugin, generation):
-                confirmed_absent = True
-                if provider == "pieces":
-                    count_pieces_result(plugin, success=False)
-        except Exception:
+        except OPERATION_ERRORS:
             download_id = None
     if not download_id:
         if _transfer_stopped(plugin, generation):
@@ -857,17 +898,17 @@ def submit_verified_torrent(plugin, content, expected_hash, service, save_path, 
             else:
                 plugin._iyuu_fail += 1
             return rejected("failed", "下载器明确拒绝添加，未登记续办任务", "submission", "submission_rejected")
-        if confirmed_absent:
-            if provider != "pieces":
-                plugin._iyuu_fail += 1
-            return rejected("failed", "下载器明确拒绝添加，已回查目标不存在", "submission", "submission_rejected")
         if submitted:
             return rejected("pending", "提交结果未知，等待按目标 hash 回查", "submission", "submission_unknown")
         if pre_submit_rejected:
             return False
         return rejected("failed", "下载器适配器未提交候选", "prepare", "submission_not_started")
 
-    finished = _record_accepted(plugin, pending_key, download_id, service, generation)
+    try:
+        finished = _record_accepted(plugin, pending_key, download_id, service, generation)
+    except (OSError, RuntimeError, ValueError, TypeError, LookupError, SQLAlchemyError) as error:
+        logger.warning(f"辅种接收回执暂未持久化，保留提交意图（{type(error).__name__}）")
+        finished = False
     if not finished:
         return rejected("pending", "目标已添加，后处理尚未完成，等待续办", "postprocess", "postprocess_pending")
     return True
@@ -891,7 +932,7 @@ def _load_iyuu_pending(plugin) -> dict:
     if data is None:
         return {}
     if not isinstance(data, dict):
-        raise ValueError("辅种续办数据格式错误")
+        raise TypeError("辅种续办数据格式错误")
     return data
 
 
@@ -946,7 +987,7 @@ def _finish_iyuu_pending(plugin, key, item, service, generation) -> bool:
         else:
             plugin._iyuu_success += 1
         return True
-    except Exception as error:
+    except OPERATION_ERRORS as error:
         logger.error(f"IYUU辅种：目标 {download_id} 后处理未完成，保留续办记录（{type(error).__name__}）")
         return False
 
@@ -958,7 +999,7 @@ def _resume_iyuu_postprocess(plugin, generation) -> None:
         if _transfer_stopped(plugin, generation):
             return
         if not isinstance(item, dict):
-            raise ValueError("辅种续办记录格式错误")
+            raise TypeError("辅种续办记录格式错误")
         try:
             service = plugin.service_info(item["downloader"])
             if not service or not service.instance:
@@ -995,7 +1036,7 @@ def _resume_iyuu_postprocess(plugin, generation) -> None:
                 plugin.save_data(IYUU_PENDING_KEY, pending)
                 continue
             _finish_iyuu_pending(plugin, key, item, service, generation)
-        except Exception as error:
+        except OPERATION_ERRORS as error:
             logger.error(f"IYUU辅种：恢复目标 {key} 失败，保留记录（{type(error).__name__}）")
 
 
@@ -1007,8 +1048,8 @@ def _postprocess_iyuu_target(plugin, service, download_id, source_hash, generati
 
 def iyuu_download(plugin, service: ServiceInfo, content: bytes,
                   save_path: str, save_category: str, site_name: str,
-                  expected_hash: str = None, torrent_url: str = None, stop_generation=None, submit=None,
-                  force_verify=False) -> Optional[str]:
+                  expected_hash: str | None = None, torrent_url: str | None = None, stop_generation=None, submit=None,
+                  force_verify=False) -> str | None:
     """添加 IYUU 辅种下载任务，并用 expected_hash + 临时标签多次确认任务入库。"""
     generation = int(getattr(plugin, "_transfer_stop_generation", 0) or 0) if stop_generation is None else stop_generation
     if _transfer_stopped(plugin, generation):
@@ -1019,7 +1060,7 @@ def iyuu_download(plugin, service: ServiceInfo, content: bytes,
     torrent_tags = plugin._iyuu_labelsafterseed.split(',')
     if official_label(plugin):
         name, _ = torrent_evidence(content)
-        torrent_tags = apply_official(torrent_tags, match_official(plugin, site_name, name))
+        torrent_tags = apply_official(torrent_tags, match_official(plugin, site_name, name), protected=host_tags())
     if hasattr(plugin, '_iyuu_addhosttotag') and plugin._iyuu_addhosttotag:
         torrent_tags.append(site_name)
 
@@ -1035,13 +1076,13 @@ def iyuu_download(plugin, service: ServiceInfo, content: bytes,
                     torrents, _ = service.instance.get_torrents(ids=[expected_hash])
                     if torrents:
                         return expected_hash
-                except Exception as err:
+                except OPERATION_ERRORS as err:
                     logger.warning(f"IYUU辅种：按 expected_hash 查询任务失败：{expected_hash}（{type(err).__name__}）")
             try:
                 torrent_hash = service.instance.get_torrent_id_by_tag(tags=tag)
                 if torrent_hash and (not expected_hash or str(torrent_hash).lower() == expected_hash.lower()):
                     return torrent_hash
-            except Exception as err:
+            except OPERATION_ERRORS as err:
                 logger.warning(f"IYUU辅种：按临时标签查询任务失败：tag={tag}（{type(err).__name__}）")
             return None
 
@@ -1203,7 +1244,7 @@ def _record_iyuu_fetch_error(plugin, seed, generation, message, execution, budge
                     detail, "fetch", reason_code, **diagnostics)
 
 
-def iyuu_get_download_url(plugin, seed: dict, site: dict, base_url: str, force_page: bool = False) -> Optional[str]:
+def iyuu_get_download_url(plugin, seed: dict, site: dict, base_url: str, force_page: bool = False) -> str | None:
     """Keep the existing URL-only caller contract."""
     try:
         _, candidates = _iyuu_download_candidates(plugin, seed, site, base_url, lambda: True, force_page=force_page)
@@ -1229,7 +1270,7 @@ def iyuu_save_history(plugin, current_hash: str, downloader: str, success_torren
             if seed_hash:
                 plugin.save_data(key=iyuu_source_key(seed_hash), value=current_hash)
         return True
-    except Exception as e:
+    except OPERATION_ERRORS as e:
         logger.error(f"IYUU辅种：保存历史失败（{type(e).__name__}）")
         return False
 
@@ -1260,7 +1301,7 @@ def custom_sites() -> list:
     """获取自定义站点"""
     try:
         return list_custom_site_dicts()
-    except Exception:
+    except STORAGE_ERRORS:
         return []
 
 
