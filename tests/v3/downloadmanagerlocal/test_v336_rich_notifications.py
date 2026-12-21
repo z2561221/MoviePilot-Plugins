@@ -102,8 +102,11 @@ def rich(monkeypatch):
 
     class RichMessage(Message):
         rich_content: object = None
+        ctype: object = None
+        plugin_notice: object = None
 
     monkeypatch.setattr('app.schemas.message.Message', RichMessage)
+    monkeypatch.setattr('app.schemas.message.PluginNoticeRef', SimpleNamespace, raising=False)
     assert probe.supports_rich_plugin_notice()
     return sdk
 
@@ -167,7 +170,7 @@ def test_sanitizer_rejects_invalid_types_reserved_keys_cycles_and_depth():
 
     cycle = []
     cycle.append(cycle)
-    good = {'none': None, 'flag': True, 'number': 4, 'finite': 0.5, 'text': '原文<&>',
+    good = {'nullable': None, 'flag': True, 'number': 4, 'finite': 0.5, 'text': '原文<&>',
             'nested': [{'level': [None, {'value': 2}]}]}
     bad = {**dict.fromkeys(fmt.RESERVED_TEMPLATE_NAMES, 'reserved'), '_private': 1, 'a-b': 1,
            'for': 1, 'badfloat': float('nan'), 'inf': float('inf'), 'object': object(),
@@ -175,6 +178,45 @@ def test_sanitizer_rejects_invalid_types_reserved_keys_cycles_and_depth():
            'deep': [[[[[1]]]]], 123: 'bad'}
     assert fmt.sanitize_template_vars({**good, **bad}) == good
     assert fmt.sanitize_template_vars([]) == {}
+
+
+def test_jinja_literals_and_globals_cannot_shadow_host_template_names():
+    reserved = ['self', 'range', 'dict', 'lipsum', 'cycler', 'joiner', 'namespace', 'true', 'false', 'none']
+    assert fmt.sanitize_template_vars(dict.fromkeys(reserved, 'x')) == {}
+
+
+@pytest.mark.parametrize('key', ['pluginMessage', 'pluginMessage:DownloadManagerLocal'])
+def test_custom_template_uses_sdk_once_instead_of_unrendered_direct_send(rig, rich, key):
+    rig.plugin.systemconfig = SimpleNamespace(get=lambda _: {key: {'title': '自定义'}})
+    rig.plugin.plugin_source_id = 'DownloadManagerLocal'
+    rig.scan(21)
+    rig.chain.send_direct_message.assert_not_called()
+    telegram = [item for item in rig.posts if item.get('source') == 'bot']
+    assert len(telegram) == 1
+    assert_rich(telegram[0], 'speed_monitor')
+    assert telegram[0]['private_delivery'] and telegram[0]['buttons']
+
+
+@pytest.mark.parametrize(('response', 'confirmed'), [(None, False), (True, True), (False, False)])
+def test_editor_requires_explicit_acknowledgement(rig, rich, response, confirmed):
+    rig.chain.post_message.return_value = response
+    payload = fmt.Card('提醒', ('内容',), notice_type='speed_monitor').rich_payload()
+    assert fmt.edit_rich_telegram(rig.plugin, REF, payload, [[{'text': '关闭'}]]) is confirmed
+    rig.chain.send_direct_message.assert_not_called()
+    assert not rig.posts
+
+
+def test_custom_template_edit_forwards_source_and_variables(rig, rich):
+    rig.plugin.systemconfig = SimpleNamespace(get=lambda _: {'pluginMessage': {'text': '自定义'}})
+    rig.plugin.plugin_source_id = 'DownloadManagerLocal'
+    rig.chain.post_message.return_value = True
+    payload = fmt.Card('提醒', ('内容',), notice_type='speed_monitor', variables={'status': 'pending'}).rich_payload()
+    assert fmt.edit_rich_telegram(rig.plugin, REF, payload, [[{'text': '关闭'}]])
+    edit = rig.chain.post_message.call_args
+    assert edit.kwargs['_plugin_template_vars'] == {'status': 'pending'}
+    assert edit.args[0].plugin_notice.plugin_id == 'DownloadManagerLocal'
+    assert edit.args[0].original_message_id == REF['message_id']
+    assert edit.args[0].ctype == 'pluginMessage'
 
 
 @pytest.mark.parametrize('notice_type', ['transfer', 'reseed', 'auto_delete', 'sync_delete', 'upload_limit', 'speed_monitor'])

@@ -26,6 +26,7 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 RESERVED_TEMPLATE_NAMES = frozenset({
+    'self', 'range', 'dict', 'lipsum', 'cycler', 'joiner', 'namespace', 'true', 'false', 'none',
     'notice', 'message', 'meta', 'mediainfo', 'torrentinfo', 'transferinfo',
     'file_extension', 'episodes_info', 'include_raw_objects', 'aggregate_music_album', 'instance_name',
 })
@@ -210,13 +211,33 @@ def retire_telegram(plugin, ref, card, checkpoint=None, *, marked="已标记恢�
     return "未能更新"
 
 
+def _uses_host_template(plugin):
+    """直发接口没有模板渲染步骤；有通用或源插件覆盖时交回 SDK 投递一次。"""
+    from app.schemas.types import SystemConfigKey
+
+    get = getattr(getattr(plugin, "systemconfig", None), "get", None)
+    if not callable(get):
+        return False
+    try:
+        templates = get(getattr(SystemConfigKey, "NotificationTemplates", "NotificationTemplates"))
+    except (OSError, RuntimeError, ValueError, TypeError, LookupError):
+        return True
+    if not templates:
+        return False
+    if not isinstance(templates, dict):
+        return True
+    scene = getattr(ContentType.PluginMessage, "value", ContentType.PluginMessage)
+    source = getattr(plugin, "plugin_source_id", None) or type(plugin).__name__
+    return any(templates.get(key) for key in (scene, f"{scene}:{source}"))
+
+
 def _direct_telegram(plugin, payload, refs, on_reference):
     """已发送但回执缺少定位字段时不重复发，也不伪造引用。"""
     from app.schemas.message import Message
     from app.schemas.types import NotificationChannel
 
     send = getattr(getattr(plugin, "chain", None), "send_direct_message", None)
-    if not callable(send):
+    if not callable(send) or (payload.get("notice_type") and _uses_host_template(plugin)):
         return False
     try:
         direct = {key: value for key, value in payload.items()
@@ -272,9 +293,19 @@ def edit_rich_telegram(plugin, ref, payload, buttons):
               if key not in {'notice_type', 'template_vars', '_legacy_html'}}
     values.update(channel=NotificationChannel.Telegram, source=ref['source'], buttons=buttons,
                   original_message_id=ref['message_id'], original_chat_id=str(ref['chat_id']), save_history=False)
+    context = {"_strict_delivery": True}
+    if supports_rich_plugin_notice() and _uses_host_template(plugin):
+        from app.schemas.message import PluginNoticeRef
+
+        instance = type(plugin).__name__
+        values.update(ctype=ContentType.PluginMessage, plugin_notice=PluginNoticeRef(
+            plugin_id=getattr(plugin, "plugin_source_id", None) or instance, instance_id=instance,
+            plugin_name=getattr(plugin, "plugin_name", "") or "", type=payload.get("notice_type") or "speed_monitor",
+        ))
+        context["_plugin_template_vars"] = sanitize_template_vars(payload.get("template_vars"))
     try:
-        result = delivery_call(lambda: post(Message(**values), _strict_delivery=True))
-        return result is not False
+        result = delivery_call(lambda: post(Message(**values), **context))
+        return result is True or getattr(result, "success", None) is True
     except DeliveryError as error:
         logger.warning('Telegram 结构化原消息编辑失败：%s', error)
         return False
