@@ -122,22 +122,24 @@ def receipts(plugin, task_id):
         return deepcopy(payload)
 
 
-def record_receipt(plugin, item, state, message, stage, reason_code):
-    """只记录仍保留轮次的明确回执；观察记录失败不阻断实际后处理。"""
+def record_receipt(plugin, item, state, message, stage, reason_code) -> bool:
+    """回执已持久化或无需保存返回 True；存储读写失败返回 False。"""
     task_id = item.get("reseed_task_id")
     if not task_id:
-        return
+        return True
     try:
         with _RECEIPT_LOCK:
             current = plugin.get_data("reseed_task") or {}
             if current.get("task_id") != task_id and not any(row["task_id"] == task_id for row in index(plugin)):
-                return
+                return True
             payload = receipts(plugin, task_id)
             identity = f"{item['downloader']}::{item.get('expected_hash') or item['hash']}"
             if stage == "postprocess" and payload.get(identity, {}).get("stage") == "verification":
-                return
+                return True
             payload[identity] = {"state": state, "message": safe_text(message), "stage": stage,
                                  "reason_code": reason_code, "updated_at": time.time()}
             plugin.save_data(page_key(task_id, 0) + "_receipts", payload)
+            return True
     except _STORAGE_ERRORS as error:
         logger.warning(f"辅种记录：后续回执保存失败，保留原记录（{type(error).__name__}）")
+        return False

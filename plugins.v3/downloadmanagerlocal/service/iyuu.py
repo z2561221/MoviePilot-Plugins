@@ -588,11 +588,32 @@ def iyuu_download_torrent(plugin, seed: dict, service: ServiceInfo, save_path: s
         )
 
     if hddolby:
+        hddolby_blocked_reason = ""
+
         def may_request_hddolby():
-            return not _transfer_stopped(plugin, generation) and (wait_for_hddolby is None or wait_for_hddolby())
+            nonlocal hddolby_blocked_reason
+            if _transfer_stopped(plugin, generation) or (execution is not None and execution.stopped()):
+                hddolby_blocked_reason = "stopped"
+                return False
+            if wait_for_hddolby is not None and not wait_for_hddolby():
+                hddolby_blocked_reason = "stopped" if execution is not None and execution.stopped() else "site_wait"
+                return False
+            hddolby_blocked_reason = ""
+            return True
+
+        def hddolby_stop_reason():
+            """返回最近一次站点预算结果，不重复消费一次性预算。"""
+            if hddolby_blocked_reason:
+                return hddolby_blocked_reason
+            if _transfer_stopped(plugin, generation) or (execution is not None and execution.stopped()):
+                return "stopped"
+            return ""
 
         try:
-            content = request_hddolby_iyuu_torrent(site_info, seed.get("torrent_id"), source_name, may_request_hddolby)
+            content = request_hddolby_iyuu_torrent(
+                site_info, seed.get("torrent_id"), source_name, may_request_hddolby,
+                stop_reason=hddolby_stop_reason,
+            )
             if content is None or _transfer_stopped(plugin, generation):
                 return False
             try:
@@ -603,6 +624,8 @@ def iyuu_download_torrent(plugin, seed: dict, service: ServiceInfo, save_path: s
                 raise SiteDownloadError("杜比种子 info_hash 与 IYUU 候选不一致", 0,
                                         reason_code="torrent_hash_mismatch", cause_category="compatibility")
         except SiteDownloadError as error:
+            if error.reason_code in {"site_wait", "stopped"}:
+                return rejected("skipped", str(error), "fetch", error.reason_code)
             if _transfer_stopped(plugin, generation):
                 return False
             if error.cooldown and cooldown_hddolby is not None:
@@ -907,7 +930,14 @@ def _finish_iyuu_pending(plugin, key, item, service, generation) -> bool:
             finished = _postprocess_iyuu_target(plugin, service, download_id, source_hash, generation)
         if not finished:
             return False
+        if _transfer_stopped(plugin, generation):
+            return False
+        if not record_receipt(plugin, item, "added", "已确认添加，已提交后处理",
+                              "postprocess", "postprocess_completed"):
+            return False
         pending = _load_iyuu_pending(plugin)
+        if _transfer_stopped(plugin, generation) or pending.get(key) != item:
+            return False
         pending.pop(key, None)
         plugin.save_data(IYUU_PENDING_KEY, pending)
         append_iyuu_cache(plugin._iyuu_success_caches, item["expected_hash"], item.get("downloader"))
@@ -915,7 +945,6 @@ def _finish_iyuu_pending(plugin, key, item, service, generation) -> bool:
             count_pieces_result(plugin, success=True)
         else:
             plugin._iyuu_success += 1
-        record_receipt(plugin, item, "added", "已确认添加，已提交后处理", "postprocess", "postprocess_completed")
         return True
     except Exception as error:
         logger.error(f"IYUU辅种：目标 {download_id} 后处理未完成，保留续办记录（{type(error).__name__}）")
@@ -941,17 +970,29 @@ def _resume_iyuu_postprocess(plugin, generation) -> None:
             if error or torrents is None:
                 continue
             if not torrents:
+                if _transfer_stopped(plugin, generation):
+                    return
+                pending = _load_iyuu_pending(plugin)
+                if pending.get(key) != item:
+                    continue
                 # 无论是提交前意图还是已确认目标，成功查询到目标消失都必须
                 # 收敛续办记录；已接受的目标后续消失不能永久占住下一轮配额。
+                if item.get("reseed_task_id"):
+                    if item.get("download_id"):
+                        saved = record_receipt(plugin, item, "failed", "已确认目标后来消失，结束后处理续办",
+                                               "postprocess", "target_unavailable")
+                    else:
+                        saved = record_receipt(plugin, item, "failed", "后续回查确认目标不存在，本次提交未落地",
+                                               "submission", "submission_absent")
+                    if not saved:
+                        continue
+                if _transfer_stopped(plugin, generation):
+                    return
                 pending = _load_iyuu_pending(plugin)
+                if pending.get(key) != item:
+                    continue
                 pending.pop(key, None)
                 plugin.save_data(IYUU_PENDING_KEY, pending)
-                if item.get("download_id"):
-                    record_receipt(plugin, item, "failed", "已确认目标后来消失，结束后处理续办",
-                                   "postprocess", "target_unavailable")
-                else:
-                    record_receipt(plugin, item, "failed", "后续回查确认目标不存在，本次提交未落地",
-                                   "submission", "submission_absent")
                 continue
             _finish_iyuu_pending(plugin, key, item, service, generation)
         except Exception as error:

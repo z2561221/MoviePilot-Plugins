@@ -3,7 +3,7 @@
 import json
 import re
 
-from bencode import bdecode
+from bencode import BTFailure, bdecode
 
 CAUSES = ("success", "configuration", "transient", "compatibility", "not_applicable",
           "already_present", "deferred", "unknown")
@@ -58,6 +58,8 @@ def inferred_cause(row):
         return "transient"
     if code in {"adapter_incompatible", "torrent_hash_mismatch", "query_format_invalid"}:
         return "compatibility"
+    if code == "torrent_decode_error":
+        return "compatibility"
     if code in {"layout_mismatch", "v2_unsupported", "torrent_deleted"} or any(
         text in str(row.get("message", "")) for text in ("目标分片、大小或文件布局与来源不一致", "暂不支持纯 v2 种子")
     ):
@@ -92,7 +94,17 @@ def _end(data, offset=0, depth=0):
         if not re.fullmatch(rb"-?(?:0|[1-9][0-9]*)", data[offset + 1:end]):
             raise ValueError("invalid integer")
         return end + 1
-    if token in (b"d", b"l"):
+    if token == b"d":
+        cursor = offset + 1
+        while data[cursor:cursor + 1] != b"e":
+            if not data[cursor:cursor + 1].isdigit():
+                raise ValueError("invalid dictionary key")
+            cursor = _end(data, cursor, depth + 1)
+            if cursor >= len(data):
+                raise ValueError("truncated dictionary value")
+            cursor = _end(data, cursor, depth + 1)
+        return cursor + 1
+    if token == b"l":
         cursor = offset + 1
         while data[cursor:cursor + 1] != b"e":
             cursor = _end(data, cursor, depth + 1)
@@ -115,8 +127,8 @@ def classify_response(content, http_status=None):
         try:
             if _end(data) == len(data) and isinstance(bdecode(data, decode=0).get(b"info"), dict):
                 kind, cause, reason = "torrent", "success", ""
-        except (ValueError, TypeError, KeyError, IndexError, AttributeError):
-            kind = "invalid_torrent"
+        except (BTFailure, MemoryError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+            kind, cause, reason = "invalid_torrent", "compatibility", "torrent_decode_error"
     text = data[:65536].decode("utf-8", errors="replace").strip().lower()
     if kind != "torrent":
         if not data.strip():

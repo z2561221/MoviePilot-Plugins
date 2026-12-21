@@ -74,8 +74,16 @@ def _download_parameters(torrents, identity: str):
     return reusable
 
 
+def _blocked_request(stop_reason):
+    """把调用方提供的停止/冷却原因转成可落盘的结构化结果。"""
+    reason = stop_reason() if callable(stop_reason) else ""
+    if reason in {"stopped", "site_wait"}:
+        message = "任务已停止，未继续处理" if reason == "stopped" else "站点正在冷却"
+        raise SiteDownloadError(message, 0, reason_code=reason, cause_category="deferred")
+
+
 def request_hddolby_iyuu_torrent(
-    site: dict, torrent_id, source_name: str, may_request
+    site: dict, torrent_id, source_name: str, may_request, *, stop_reason=None
 ) -> bytes | None:
     """用本站最新票据按编号取种，保留调用签名以兼容现有调用方。"""
     source = _https_site_url(str(site.get("url") or ""))
@@ -85,9 +93,9 @@ def request_hddolby_iyuu_torrent(
     identity = str(torrent_id)
     if not re.fullmatch(r"[1-9][0-9]{0,17}", identity):
         raise SiteDownloadError("杜比站内种子编号无效", 0)
-    chain = TorrentsChain()
     if not may_request():
-        return None
+        return _blocked_request(stop_reason)
+    chain = TorrentsChain()
     try:
         latest = chain.browse(domain="uhddolby.com", page=0)
     except (RuntimeError, OSError, ValueError, TimeoutError):
@@ -97,7 +105,7 @@ def request_hddolby_iyuu_torrent(
         raise SiteDownloadError("杜比 API 首页列表未返回有效下载票据", 0,
                                 reason_code="download_ticket_missing", cause_category="unknown")
     if not may_request():
-        return None
+        return _blocked_request(stop_reason)
     client = RequestUtils(
         ua=site.get("ua") or settings.USER_AGENT,
         verify=True,

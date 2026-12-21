@@ -126,7 +126,7 @@ def test_accepted_target_confirmed_absent_releases_pending_intent(monkeypatch):
         ),
     )
     receipts = []
-    monkeypatch.setattr(iyuu, "record_receipt", lambda *args: receipts.append(args[1:]))
+    monkeypatch.setattr(iyuu, "record_receipt", lambda *args: receipts.append(args[1:]) or True)
 
     iyuu._resume_iyuu_postprocess(plugin, 0)
 

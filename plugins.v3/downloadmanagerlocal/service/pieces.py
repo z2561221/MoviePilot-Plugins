@@ -9,7 +9,13 @@ from pathlib import PurePosixPath
 from app.sdk.logging import logger
 from bencode import bdecode
 
-from ..adapter.moviepilot import SiteDownloadError, is_flux_site, pieces_hash_url, request_pieces_res, response_error
+from ..adapter.moviepilot import (
+    SiteDownloadError,
+    is_flux_site,
+    pieces_hash_url,
+    request_pieces_res,
+    response_error,
+)
 from ..model.reseed_outcome import rejected
 from ..model.state import record_pieces_result
 from ..utils.http import retry_after_seconds
@@ -197,6 +203,11 @@ def query_site(site: dict, fingerprints: list[str]) -> tuple[dict, int, str]:
         matches = payload.get("data")
         if not isinstance(matches, dict):
             raise ValueError("站点响应格式不符合约定")
+        if payload.get("errors") or matches.get("errors"):
+            return _query_failure(SiteDownloadError(
+                "站点接口部分查询失败，等待重试", 300,
+                reason_code="site_business_error", http_status=200, response_kind="json_error",
+            ))
         result = {}
         if is_flux_site(site):
             candidates = matches.get("results")

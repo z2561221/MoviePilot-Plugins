@@ -84,7 +84,10 @@ class IyuuHelper(object):
             if not isinstance(result, dict):
                 return None, "IYUU 响应格式无效"
             if result.get('code') == 0:
-                return result.get('data'), ""
+                data = result.get('data')
+                if not isinstance(data, dict):
+                    return None, "IYUU 响应 data 格式无效"
+                return data, ""
             else:
                 return None, f'请求IYUU失败，状态码：{result.get("code")}，返回信息：{result.get("msg")}'
         else:
@@ -143,13 +146,16 @@ class IyuuHelper(object):
 
     def __reseed_index(self, json_data: str, sha1: str) -> Tuple[Optional[dict], str]:
         """向 IYUU 查询指定 info_hash 列表的可辅种信息。"""
-        return self.__request_iyuu(url='/reseed/index/index', method='post', params={
+        result, message = self.__request_iyuu(url='/reseed/index/index', method='post', params={
             'hash': json_data,
             'sha1': sha1,
             'sid_sha1': self._sid_sha1,
             'timestamp': int(time.time()),
             'version': self._version
         })
+        if isinstance(result, dict) and any(not isinstance(value, dict) for value in result.values()):
+            return None, "IYUU 响应来源格式无效"
+        return result, message
 
     def get_seed_info(self, info_hashs: list) -> Tuple[Optional[dict], str]:
         """

@@ -12,6 +12,8 @@ from pathlib import Path
 from uuid import uuid4
 
 from app.sdk.logging import logger
+from sqlalchemy.exc import SQLAlchemyError
+from transmission_rpc import TransmissionError
 
 from ..adapter.auto_delete import binding_of
 from ..adapter.moviepilot import (
@@ -44,6 +46,7 @@ PAGE_SIZE = 100
 QUERY_ATTEMPTS = 3
 QUERY_RETRY_DELAYS = (6, 15)
 ACTIVE = {"queued", "running", "cancelling"}
+_STATE_WRITE_ERRORS = (OSError, RuntimeError, TypeError, ValueError, KeyError, SQLAlchemyError)
 
 
 class _TorrentFileUnavailable(ValueError):
@@ -53,11 +56,53 @@ class _TorrentFileUnavailable(ValueError):
 def _load(plugin, key):
     """读取轻量状态，拒绝覆盖格式损坏的数据。"""
     value = plugin.get_data(key)
+    failed = getattr(plugin, "_reseed_registration_failure", None)
     if value is None:
-        return {}
+        return deepcopy(failed) if key == TASK_KEY and isinstance(failed, dict) else {}
     if not isinstance(value, dict):
         raise ValueError("辅种状态数据格式错误")
+    if (key == TASK_KEY and isinstance(failed, dict) and value.get("status") == "queued"
+            and value.get("task_id") == failed.get("task_id")):
+        return deepcopy(failed)
     return value
+
+
+def _request_snapshot(plugin, remembered):
+    """按 request_id 对应任务读取当前或归档状态，避免返回登记时快照。"""
+    task_id = remembered.get("task_id")
+    current = _load(plugin, TASK_KEY)
+    if current.get("task_id") == task_id:
+        return status(plugin)
+    archived = next((item for item in reseed_history.index(plugin)
+                     if item.get("task_id") == task_id), None)
+    if archived is not None:
+        if archived.get("result_count"):
+            counts, causes = history_counts(plugin, archived, True, {})
+            archived.update(counts, cause_counts=causes)
+        return deepcopy(archived)
+    stale = deepcopy(remembered)
+    stale.update(status="expired", phase="记录已失效", message="任务已超出历史保留范围，请重新运行")
+    return stale
+
+
+def _mark_registration_failed(plugin, task, message):
+    """登记阶段失败时立即落失败态，阻断僵尸 queued 任务。"""
+    task.update(status="failed", phase="登记失败", message=message, updated_at=time.time())
+    plugin._reseed_registration_failure = deepcopy(task)
+    try:
+        plugin.save_data(TASK_KEY, task)
+    except _STATE_WRITE_ERRORS as error:
+        logger.error(f"辅种：登记失败态保存失败（{type(error).__name__}）")
+        delete = getattr(plugin, "del_data", None)
+        if callable(delete):
+            try:
+                persisted = plugin.get_data(TASK_KEY)
+                if (isinstance(persisted, dict) and persisted.get("task_id") == task.get("task_id")
+                        and persisted.get("status") == "queued"):
+                    delete(TASK_KEY)
+            except _STATE_WRITE_ERRORS as cleanup_error:
+                logger.error(f"辅种：失败任务清理未完成（{type(cleanup_error).__name__}）")
+    return task
 
 
 def start(plugin, request_id="", preview=False, *,
@@ -88,7 +133,7 @@ def start(plugin, request_id="", preview=False, *,
             if (previous["mode"], previous["preview"], previous.get("addition_limit", configured_limit),
                     previous.get("source_limit", 0)) != (mode, preview, addition_limit, source_limit):
                 raise ValueError("请求标识已用于另一项任务")
-            return status(plugin) if _load(plugin, TASK_KEY).get("task_id") == previous["task_id"] else previous
+            return _request_snapshot(plugin, previous)
         current = _load(plugin, TASK_KEY)
         if current.get("status") in ACTIVE or getattr(plugin, "_reseed_worker", None) is not None:
             return status(plugin)
@@ -103,21 +148,34 @@ def start(plugin, request_id="", preview=False, *,
                 "submission_count": 0, "addition_limit": addition_limit, "source_limit": source_limit,
                 "created_at": time.time(), "updated_at": time.time()}
         plugin._reseed_cancel = threading.Event()
-        plugin.save_data(TASK_KEY, task)
-        if archived_current:
-            reseed_history.clear_active_pages(plugin, archived_current)
         remembered[request_id] = dict(task)
-        plugin.save_data(REQUESTS_KEY, dict(list(remembered.items())[-20:]))
+        accepted = False
         try:
-            accepted = add_plugin_once_job(
-                plugin.__class__.__name__, "auxiliary_reseed", plugin._run_reseed_task,
-                "IYUU 辅种", delay_seconds=0, func_kwargs={"task_id": task_id},
-            )
-        except Exception:
-            accepted = False
-        if not accepted:
-            task.update(status="failed", message="后台调度器未接受任务", phase="提交失败")
             plugin.save_data(TASK_KEY, task)
+            plugin._reseed_registration_failure = None
+            if archived_current:
+                reseed_history.clear_active_pages(plugin, archived_current)
+            plugin.save_data(REQUESTS_KEY, dict(list(remembered.items())[-20:]))
+        except _STATE_WRITE_ERRORS as error:
+            _mark_registration_failed(plugin, task, "请求登记保存失败，请重试")
+            logger.error(f"辅种：请求登记保存失败（{type(error).__name__}）")
+        else:
+            try:
+                accepted = add_plugin_once_job(
+                    plugin.__class__.__name__, "auxiliary_reseed", plugin._run_reseed_task,
+                    "IYUU 辅种", delay_seconds=0, func_kwargs={"task_id": task_id},
+                )
+            except _STATE_WRITE_ERRORS as error:
+                logger.warning(f"辅种：后台调度器登记异常（{type(error).__name__}）")
+                accepted = False
+        if not accepted:
+            if task["status"] == "queued":
+                _mark_registration_failed(plugin, task, "后台调度器未接受任务")
+            remembered[request_id] = dict(task)
+            try:
+                plugin.save_data(REQUESTS_KEY, dict(list(remembered.items())[-20:]))
+            except _STATE_WRITE_ERRORS as error:
+                logger.warning(f"辅种：失败任务台账更新未完成（{type(error).__name__}）")
     if not accepted:
         _notify_task(plugin, task)
     return task
@@ -508,7 +566,13 @@ def _run_sources(execution):
             if cursor.get("done"):
                 task["resumed"] = True
                 continue
-            if service.instance.is_inactive():
+            try:
+                inactive = service.instance.is_inactive()
+            except (OSError, RuntimeError, TypeError, ValueError, AttributeError, TransmissionError) as error:
+                execution.record("failed", "下载器状态检查失败", stage="scan", reason_code="downloader_status_failed")
+                logger.warning(f"辅种：下载器状态检查异常（{type(error).__name__}）")
+                continue
+            if inactive:
                 execution.record("failed", f"下载器 {service.name} 未连接")
                 continue
             execution.save(f"扫描 {service.name}")
@@ -691,6 +755,15 @@ def _source_metadata(execution, service, source, row):
     return metadata
 
 
+def _fingerprint_keys(values):
+    """从结构化结果中只接收有限容器的指纹键。"""
+    if isinstance(values, dict):
+        return set(values)
+    if isinstance(values, (set, frozenset, list, tuple)):
+        return set(values)
+    return set()
+
+
 def _query_pieces(execution, service, sources, source_rows, sites, matched_sites):
     """按配置站点补查来源指纹，单站请求串行并持续保存冷却。"""
     if execution.stopped() or execution.limit_reached():
@@ -744,9 +817,22 @@ def _query_pieces(execution, service, sources, source_rows, sites, matched_sites
         execution.save(f"查询 {site['name']}")
         with capture() as query_outcome:
             matches, cooldown, error = pieces.query_site(site, requested)
+        if hasattr(matches, "empty_fingerprints") or hasattr(matches, "failed_fingerprints"):
+            empty_fingerprints = _fingerprint_keys(getattr(matches, "empty_fingerprints", ()))
+            raw_failures = getattr(matches, "failed_fingerprints", ())
+            failed_fingerprints = _fingerprint_keys(raw_failures)
+            failure_details = (getattr(matches, "failure_diagnostics", None)
+                               or getattr(matches, "failed_details", None)
+                               or getattr(matches, "errors", None)
+                               or getattr(matches, "failures", None)
+                               or (raw_failures if isinstance(raw_failures, dict) else {}))
+        else:
+            empty_fingerprints = set() if error else set(requested) - set(matches)
+            failed_fingerprints = set()
+            failure_details = {}
         if execution.stopped():
             return
-        if error:
+        if error and not failed_fingerprints:
             execution.cooldown(key, cooldown)
             diagnostics = {key: value for key, value in query_outcome.items() if key not in {"state", "message", "stage"}}
             row = execution.pieces_failure(error, site=site, **diagnostics)
@@ -754,10 +840,40 @@ def _query_pieces(execution, service, sources, source_rows, sites, matched_sites
                 for source, _ in eligible[fingerprint]:
                     _cache_pieces_failure(execution, _pieces_key(site, source), site, row)
             continue
-        for fingerprint in requested:
-            if fingerprint not in matches:
+        if failed_fingerprints and cooldown:
+            execution.cooldown(key, cooldown)
+        for fingerprint in empty_fingerprints - failed_fingerprints:
+            if fingerprint in requested and fingerprint not in matches:
                 execution.empty_matches[cache_prefix + fingerprint] = time.time() + 900
+        for fingerprint in failed_fingerprints:
+            if fingerprint not in requested:
+                continue
+            detail = failure_details.get(fingerprint, {}) if isinstance(failure_details, dict) else {}
+            if isinstance(detail, SiteDownloadError):
+                detail = {
+                    "reason_code": detail.reason_code,
+                    "cause_category": detail.cause_category,
+                    "http_status": detail.http_status,
+                    "response_kind": detail.response_kind,
+                    **detail.diagnostics,
+                }
+            diagnostics = {name: query_outcome[name] for name in (
+                "reason_code", "cause_category", "http_status", "response_kind", "business_code",
+            ) if name in query_outcome}
+            diagnostics.update({name: detail[name] for name in (
+                "reason_code", "cause_category", "http_status", "response_kind", "business_code",
+            ) if isinstance(detail, dict) and name in detail})
+            diagnostics.setdefault("reason_code", "site_business_error")
+            diagnostics.setdefault("http_status", 200)
+            diagnostics.setdefault("response_kind", "json_error")
+            message = detail.get("message") if isinstance(detail, dict) else ""
+            message = reseed_history.safe_text(message or error or "站点接口部分查询失败，等待重试")
+            for source, _ in eligible[fingerprint]:
+                row = execution.pieces_failure(message, source, site, **diagnostics)
+                _cache_pieces_failure(execution, _pieces_key(site, source), site, row)
         for fingerprint, torrent_ids in matches.items():
+            if fingerprint in failed_fingerprints or fingerprint not in eligible:
+                continue
             if execution.stopped() or execution.limit_reached():
                 return
             entries = eligible[fingerprint]
