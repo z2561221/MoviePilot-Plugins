@@ -125,6 +125,7 @@ def _build_task(
 
 def _register_task(plugin, state: dict[str, Any], task: dict[str, Any]) -> dict[str, Any]:
     """保存任务并将绑定插件实例的回调提交给宿主调度器。"""
+    task["stop_generation"] = int(getattr(plugin, "_transfer_stop_generation", 0) or 0)
     _save_task_state(plugin, state)
     task_id = task["task_id"]
     stop_event = threading.Event()
@@ -239,11 +240,22 @@ def run_tag_completion_task(plugin, task_id: str) -> None:
             or task.get("status") != "queued"
         ):
             return
+        stop_generation = int(task.get("stop_generation", -1))
+        stop_event = getattr(plugin, "_tag_completion_stop_event", None)
         task.update(status="running", phase="准备任务", message="后台任务运行中", updated_at=_timestamp())
         _remember_request(state, task)
         _save_task_state(plugin, state)
 
-    stop_event = getattr(plugin, "_tag_completion_stop_event", None) or threading.Event()
+    if (stop_event is None or stop_event.is_set()
+            or stop_generation != int(getattr(plugin, "_transfer_stop_generation", 0) or 0)):
+        if stop_event is None:
+            stop_event = threading.Event()
+            stop_event.set()
+        _finish_task(
+            plugin, task_id, {"code": 2, "msg": "插件已停止或重载，旧标签补全任务未启动"},
+            stop_event, result_saved=False,
+        )
+        return
     operation = task.get("operation")
 
     def progress_callback(phase: str, current: int, total: int) -> None:

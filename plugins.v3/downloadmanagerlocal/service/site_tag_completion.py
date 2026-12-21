@@ -74,7 +74,14 @@ def scan_completion(
             torrent_hash = str(get_hash(torrent, dl_type) or "").strip()
             if not torrent_hash:
                 continue
-            trackers = hooks.tracker_urls(torrent, dl_type)
+            try:
+                trackers = hooks.tracker_urls(torrent, dl_type)
+            except (AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+                errors.append({
+                    "downloader": downloader_name,
+                    "message": "完整 Tracker 列表读取失败，该任务不参与官种判定",
+                })
+                continue
             current_tags = set(hooks.labels(get_label(torrent, dl_type)))
             expected = hooks.expected_tags(
                 plugin,
@@ -250,6 +257,25 @@ def execute_completion(
 
         labels_to_write = hooks.labels([*(tag for tag in current_tags if tag not in replaced), *sorted(missing)])
         try:
+            if dl_type == "transmission":
+                # TR 写入是整组替换；落笔前复读，合并扫描后宿主刚追加的标签。
+                latest_rows, latest_error = hooks.read_torrents(service.instance, ids=[torrent_hash])
+                latest = next((
+                    value for value in latest_rows
+                    if str(get_hash(value, dl_type) or "").casefold() == torrent_hash.casefold()
+                ), None)
+                if latest_error or latest is None:
+                    raise ValueError(latest_error or "任务不存在")
+                current_tags = hooks.labels(get_label(latest, dl_type))
+                current_set = set(current_tags)
+                missing = {tag for tag in missing if tag not in current_set}
+                labels_to_write = hooks.labels([
+                    *(tag for tag in current_tags if tag not in replaced),
+                    *sorted(missing),
+                ])
+                if not missing and not replaced:
+                    skipped.append({"downloader": downloader_name, "hash": torrent_hash, "message": "标签已存在"})
+                    return
             if dl_type == "qbittorrent":
                 result = service.instance.set_torrents_tag(ids=torrent_hash, tags=sorted(missing)) if missing else True
                 if replaced and result is not False:

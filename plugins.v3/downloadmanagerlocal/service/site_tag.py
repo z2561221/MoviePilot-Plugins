@@ -789,7 +789,7 @@ def _expected_completion_tags(
     """返回当前任务有证据可恢复的站点、转移和 IYUU 标签。"""
     torrent_hash = str(get_hash(torrent, dl_type) or "").strip()
     expected = {"site": set(), "transfer": set(), "iyuu": set(), "official": set()}
-    trackers = list(tracker_urls) if tracker_urls is not None else get_tracker_urls(torrent, dl_type)
+    trackers = list(tracker_urls) if tracker_urls is not None else _completion_trackers(torrent, dl_type)
     if not trackers and isinstance(torrent, dict) and torrent.get("tracker"):
         trackers = [torrent["tracker"]]
     site_tag = _site_tag_for_trackers(plugin, trackers, site_cache)
@@ -826,11 +826,23 @@ def _expected_completion_tags(
     return expected
 
 
+def _completion_trackers(torrent, dl_type: str) -> list[str]:
+    """完整 qB Tracker 列表读取失败时不得把主 Tracker 冒充完整结果。"""
+    if dl_type == "qbittorrent" and isinstance(torrent, dict) and torrent.get("trackers") is None:
+        try:
+            getattr(torrent, "trackers", None)
+        except AttributeError:
+            pass
+        except Exception as error:
+            raise RuntimeError("qB Tracker 列表读取失败") from error
+    return get_tracker_urls(torrent, dl_type)
+
+
 def _completion_hooks():
     """共享识站/标签适配，补全服务不反向加载此入口。"""
     return CompletionHooks(_expected_completion_tags, _label_list, _needs_completion_history,
                            _read_download_torrents, _torrent_name, _write_transmission_labels,
-                           completion_data_snapshot, get_tracker_urls)
+                           completion_data_snapshot, _completion_trackers)
 
 
 def scan_tag_completion(
@@ -881,6 +893,16 @@ def tag_torrent(plugin, dl, dl_type: str, torrent_hash: str, torrent_tags: list,
         if dl_type == "qbittorrent":
             success = dl.set_torrents_tag(ids=torrent_hash, tags=[site_tag])
         elif dl_type == "transmission":
+            current_torrents, read_error = _read_download_torrents(dl, ids=[torrent_hash])
+            if read_error or operation_stopped(plugin, generation):
+                return False
+            current = next((
+                torrent for torrent in current_torrents
+                if get_hash(torrent, dl_type).lower() == str(torrent_hash).lower()
+            ), None)
+            if current is None:
+                return False
+            # 第一次读回后宿主可能刚好追加标签；落笔前再合并一次最新值。
             current_torrents, read_error = _read_download_torrents(dl, ids=[torrent_hash])
             if read_error or operation_stopped(plugin, generation):
                 return False
