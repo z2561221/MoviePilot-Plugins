@@ -49,7 +49,7 @@ FAILURE_CATEGORY_LABELS = {
 
 def now_text() -> str:
     """返回统一的状态时间字符串。"""
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")
 
 
 def log_rename_failure_state(item: dict, reason_text: str) -> None:

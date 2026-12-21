@@ -50,7 +50,7 @@ class SpeedMonitorSession:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, value: dict) -> "SpeedMonitorSession":
+    def from_dict(cls, value: dict) -> SpeedMonitorSession:
         """从已迁移字典恢复速度监控会话。"""
         if not isinstance(value, dict):
             raise SpeedMonitorStateMigrationError("session item must be a dict")

@@ -18,7 +18,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 def schedule_case(monkeypatch):
     """使用暂停的真实调度器和可控时间，回调只记录调用，不连接下载器。"""
     timezone = pytz.timezone("Asia/Shanghai")
-    start = timezone.localize(datetime(2026, 9, 22, 18, 0))
+    start = datetime(2026, 9, 22, 10, 0, tzinfo=pytz.UTC).astimezone(timezone)
     clock = SimpleNamespace(now=start)
     schedulers = []
 
@@ -317,6 +317,6 @@ def test_delay_state_belongs_to_each_plugin_instance(monkeypatch):
     """生产插件实例之间不共享延迟队列或调度锁。"""
     monkeypatch.setattr(DownloadManagerLocal.__mro__[1], "__init__", lambda _self: None)
     first, second = DownloadManagerLocal(), DownloadManagerLocal()
-    first._transfer_pending_runs["hash:a"] = datetime.now()
+    first._transfer_pending_runs["hash:a"] = datetime.now(tz=pytz.UTC)
     assert second._transfer_pending_runs == {}
     assert first._transfer_schedule_lock is not second._transfer_schedule_lock

@@ -4,7 +4,12 @@ from threading import Event
 from types import SimpleNamespace
 
 import pytest
-from app.plugins.downloadmanagerlocal.service import auto_delete, notification_format, sync_delete, transfer
+from app.plugins.downloadmanagerlocal.service import (
+    auto_delete,
+    notification_format,
+    sync_delete,
+    transfer,
+)
 from app.schemas.types import MessageType
 from app.sdk.services import ServiceConfigHelper
 

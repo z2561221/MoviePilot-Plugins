@@ -7,7 +7,6 @@ import threading
 import types
 from pathlib import Path
 
-
 PLUGIN_DIR = Path(
     os.environ.get("DOWNLOADMANAGERLOCAL_PLUGIN_DIR")
     or Path(__file__).resolve().parents[1]
@@ -30,11 +29,11 @@ class FakePlugin:
 
     _enabled = True
     _upload_limit_enabled = True
-    _upload_limit_downloaders = ["QB2"]
-    _upload_limit_downloader_limits_kib = {"QB2": 100}
 
     def __init__(self):
         """初始化 worker 属性与协调次数。"""
+        self._upload_limit_downloaders = ["QB2"]
+        self._upload_limit_downloader_limits_kib = {"QB2": 100}
         self._upload_limit_thread = None
         self._upload_limit_stop_event = None
         self._upload_limit_wake_event = None

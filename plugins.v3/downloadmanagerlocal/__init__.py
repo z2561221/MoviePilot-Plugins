@@ -5,7 +5,7 @@ DownloadManagerLocal - MoviePilot V3 本地插件
 import threading
 from pathlib import Path
 from threading import Event as ThreadEvent
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from app.plugins import _PluginBase
 from app.schemas import ServiceInfo
@@ -187,9 +187,9 @@ class DownloadManagerLocal(_PluginBase):
 
     # ── 上传限速配置 ──
     _upload_limit_enabled: bool = False
-    _upload_limit_downloaders: Optional[list] = None
-    _upload_limit_downloader_limits_kib: Optional[dict] = None
-    _upload_limit_site_rules: Optional[dict] = None
+    _upload_limit_downloaders: list | None = None
+    _upload_limit_downloader_limits_kib: dict | None = None
+    _upload_limit_site_rules: dict | None = None
     _upload_limit_grace_minutes: int = 30
 
     # ── IYUU 辅种配置 ──
@@ -197,9 +197,9 @@ class DownloadManagerLocal(_PluginBase):
     _iyuu_cron: str = ""
     _iyuu_onlyonce: bool = False
     _iyuu_token: str = ""
-    _iyuu_downloaders: Optional[list] = None
+    _iyuu_downloaders: list | None = None
     _iyuu_auto_downloader: str = ""
-    _iyuu_sites: Optional[list] = None
+    _iyuu_sites: list | None = None
     _iyuu_nolabels: str = ""
     _iyuu_nopaths: str = ""
     _iyuu_size: float = 0
@@ -208,9 +208,9 @@ class DownloadManagerLocal(_PluginBase):
     _iyuu_categoryafterseed: str = ""
     _iyuu_clearcache: bool = False
     # IYUU 辅种缓存
-    _iyuu_error_caches: Optional[list] = None
-    _iyuu_success_caches: Optional[list] = None
-    _iyuu_permanent_error_caches: Optional[list] = None
+    _iyuu_error_caches: list | None = None
+    _iyuu_success_caches: list | None = None
+    _iyuu_permanent_error_caches: list | None = None
     _iyuu_seed_cache_max: int = 10000
     # IYUU 辅种计数
     _iyuu_total: int = 0
@@ -226,16 +226,16 @@ class DownloadManagerLocal(_PluginBase):
     _tag_completion_stop_event = None
     _tag_completion_job_id = None
     # 待检查种子清单：{下载器名: {hash: 来源}}
-    _recheck_torrents: Optional[dict] = None
+    _recheck_torrents: dict | None = None
     _is_recheck_running = False
     _seed_recheck_running = False
     _seed_recheck_lock = None
     _seed_recheck_queue_key = SEED_RECHECK_QUEUE_KEY
 
     # 任务标签
-    _torrent_tags: Optional[list] = None
+    _torrent_tags: list | None = None
     # tracker 映射
-    _tracker_mappings: Optional[Dict[str, str]] = None
+    _tracker_mappings: dict[str, str] | None = None
 
     # 辅助
     downloader_helper = None
@@ -295,7 +295,7 @@ class DownloadManagerLocal(_PluginBase):
         self._auto_delete_enabled = False
         self._auto_delete_error = ""
 
-    def init_plugin(self, config: dict = None):
+    def init_plugin(self, config: dict | None = None):
         """根据配置初始化插件运行状态和后台服务。"""; return _initialize_plugin_impl(self, config)
 
     def _run_tag_completion_task(self, task_id: str) -> None:
@@ -326,7 +326,7 @@ class DownloadManagerLocal(_PluginBase):
         """按源目录和目标目录转换种子保存路径。"""; return convert_save_path(save_path, from_root, to_root)
 
     @staticmethod
-    def service_info(name: str) -> Optional[ServiceInfo]:
+    def service_info(name: str) -> ServiceInfo | None:
         """
         服务信息
         """
@@ -371,10 +371,10 @@ class DownloadManagerLocal(_PluginBase):
         return is_transfer_active(self)
 
     @staticmethod
-    def get_command() -> List[Dict[str, Any]]:
+    def get_command() -> list[dict[str, Any]]:
         """返回插件远程命令声明列表。"""; return []
 
-    def get_api(self) -> List[Dict[str, Any]]:
+    def get_api(self) -> list[dict[str, Any]]:
         """返回插件 API 路由声明，单次辅种独立于整份配置保存。"""
         from .controller.security import require_admin
 
@@ -434,7 +434,7 @@ class DownloadManagerLocal(_PluginBase):
     def api_diagnostics(self):
         """返回插件只读诊断信息。"""; return _api_diagnostics(self)
 
-    def get_service(self) -> List[Dict[str, Any]]:
+    def get_service(self) -> list[dict[str, Any]]:
         """
         注册插件公共服务
         """
@@ -444,15 +444,15 @@ class DownloadManagerLocal(_PluginBase):
         """执行转移兜底定时任务的兼容入口。"""; return _fallback_transfer_impl(self)
 
     @staticmethod
-    def get_render_mode() -> Tuple[str, str]:
+    def get_render_mode() -> tuple[str, str]:
         """按构建内容选择联邦入口，避免同版重构建复用旧入口缓存。"""
         return "vue", federation_assets_path(Path(__file__).resolve().parent)
 
-    def get_form(self) -> Tuple[Optional[List[dict]], Dict[str, Any]]:
+    def get_form(self) -> tuple[list[dict] | None, dict[str, Any]]:
         """Vue 模式下返回前端配置组件使用的默认配置。"""
         return None, build_plugin_config_defaults()
 
-    def get_page(self) -> Optional[List[dict]]:
+    def get_page(self) -> list[dict] | None:
         """Vue 模式下无详情页"""
         return None
 
@@ -568,7 +568,7 @@ class DownloadManagerLocal(_PluginBase):
         return run(self, task_id)
 
     def _rename_iyuu_torrent_by_source_record(self, dl, dl_type: str, torrent_hash: str,
-                                             torrent_name: str, source_hash: str = None) -> bool:
+                                             torrent_name: str, source_hash: str | None = None) -> bool:
         """根据母种重命名记录复用 IYUU 辅种命名前缀。"""; return _rename_iyuu_torrent_by_source_record_impl(self, dl, dl_type, torrent_hash, torrent_name, source_hash) is not None
 
     @staticmethod
@@ -579,7 +579,7 @@ class DownloadManagerLocal(_PluginBase):
     def _custom_sites() -> list:
         """返回 MoviePilot 自定义站点列表。"""; return _custom_sites_impl()
 
-    def _update_iyuu_config(self, config: dict = None):
+    def _update_iyuu_config(self, config: dict | None = None):
         """持久化 IYUU 缓存和相关配置。"""; return _update_iyuu_config_impl(self, config)
 
     def _register_seed_recheck(self, downloader, hashes, source):

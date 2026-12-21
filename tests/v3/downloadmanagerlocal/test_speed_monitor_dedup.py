@@ -7,7 +7,6 @@ import types
 from pathlib import Path
 from types import SimpleNamespace
 
-
 PLUGIN_DIR = Path(
     os.environ.get("DOWNLOADMANAGERLOCAL_PLUGIN_DIR")
     or Path(__file__).resolve().parents[1]
@@ -52,19 +51,19 @@ class FakePlugin:
     _fromtorrentpath = ""
     _iyuu_enabled = False
     _iyuu_token = ""
-    _iyuu_downloaders = []
     _speed_monitor_enabled = True
-    _speed_monitor_downloaders = ["qb-main"]
     _speed_monitor_mode = "manual"
     _speed_monitor_tolerance = 1.5
     _speed_monitor_grace_minutes = 0
     _speed_monitor_consecutive_abnormal_samples = 1
-    _speed_monitor_manual_speed_bps = {"qb-main": 100.0}
-    _speed_monitor_floor_speed_bps = {}
     _speed_monitor_min_samples = 5
 
     def __init__(self, downloader, data=None):
         """保存 fake 下载器和可选持久化数据。"""
+        self._iyuu_downloaders = []
+        self._speed_monitor_downloaders = ["qb-main"]
+        self._speed_monitor_manual_speed_bps = {"qb-main": 100.0}
+        self._speed_monitor_floor_speed_bps = {}
         self.downloader = downloader
         self.data = dict(data or {})
         self._speed_monitor_runtime = None

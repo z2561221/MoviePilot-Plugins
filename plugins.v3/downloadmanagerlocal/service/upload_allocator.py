@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
 from fractions import Fraction
-from typing import Iterable, Optional
 
 from ..model.upload_limit import UploadPool
-
 
 _PROBE_TARGET_KIB = 8
 _PROBE_CONCURRENCY_SLOT_KIB = 4
@@ -77,7 +76,7 @@ def adjust_auto_probe_count(
 
 def is_task_probe_candidate(
     upload_rate_bps: int,
-    previous_limit_kib: Optional[int],
+    previous_limit_kib: int | None,
     upload_demand_peers: int = 0,
 ) -> bool:
     """判断任务是否有 Peer 需求但尚未产生实际上传。"""
@@ -90,9 +89,9 @@ def is_task_probe_candidate(
 
 def estimate_task_demand_kib(
     upload_rate_bps: int,
-    previous_limit_kib: Optional[int],
+    previous_limit_kib: int | None,
     upload_demand_peers: int = 0,
-) -> Optional[int]:
+) -> int | None:
     """根据 Peer、上一轮限额与实时上传估算需求，None 表示仍可借额。"""
     current_bps = max(0, int(upload_rate_bps or 0))
     peer_count = max(0, int(upload_demand_peers or 0))
@@ -111,11 +110,11 @@ def estimate_task_demand_kib(
 
 
 def aggregate_pool_demand_kib(
-    values: Iterable[Optional[int]],
+    values: Iterable[int | None],
     *,
     probe_candidates: int = 0,
     elastic_probes: bool = False,
-) -> Optional[int]:
+) -> int | None:
     """聚合真实任务与已选探测预算，必要时允许探测任务借用余量。"""
     normalized = list(values)
     if any(value is None for value in normalized):
@@ -284,7 +283,7 @@ def allocate_site_pools(
 
 def allocate_task_limits(
     total_kib: int,
-    demands_kib: dict[str, Optional[int]],
+    demands_kib: dict[str, int | None],
     *,
     cycle: int = 0,
     probe_keys: set[str] | None = None,
@@ -362,7 +361,7 @@ def allocate_task_limits(
 
 def _allocate_task_limits_core(
     total_kib: int,
-    demands_kib: dict[str, Optional[int]],
+    demands_kib: dict[str, int | None],
     *,
     cycle: int,
 ) -> dict[str, int]:

@@ -8,6 +8,7 @@ from app.sdk.logging import logger
 
 from ..model.state import RENAME_RECORDS_KEY
 from ..utils.name_cleaner import is_dirty_renamed_torrent_name
+from ..utils.operation_errors import DOWNLOADER_ERRORS
 from ..utils.sensitive import sanitize_error
 
 
@@ -38,7 +39,7 @@ def _service_status(plugin, name: str) -> dict:
             "message": "连接正常",
         })
         return result
-    except Exception as e:
+    except DOWNLOADER_ERRORS as e:
         message = sanitize_error(e)
         logger.warning(f"诊断：检查下载器 {sanitize_error(name)} 失败: {message}")
         result["message"] = message
@@ -91,7 +92,7 @@ def _path_exists(path_text: str) -> bool:
         return False
     try:
         return Path(path_text).exists()
-    except Exception:
+    except (OSError, ValueError, TypeError):
         return False
 
 
@@ -148,7 +149,7 @@ def build_diagnostics(plugin):
 
     return {
         "code": 0,
-        "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "time": datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S"),
         "plugin": {
             "name": plugin.plugin_name,
             "version": plugin.plugin_version,

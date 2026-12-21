@@ -1,15 +1,15 @@
 """下载中心调度服务注册构造。"""
 
-from typing import Any, Dict, List
+from typing import Any
 
-from apscheduler.triggers.cron import CronTrigger
 from app.sdk.logging import logger
+from apscheduler.triggers.cron import CronTrigger
 
-from .auto_delete import service_declaration
 from ..utils.config import is_iyuu_active
+from .auto_delete import service_declaration
 
 
-def build_plugin_services(plugin) -> List[Dict[str, Any]]:
+def build_plugin_services(plugin) -> list[dict[str, Any]]:
     """根据插件运行状态构造 MoviePilot 调度服务声明。"""
     services = service_declaration(plugin)
     plugin._iyuu_schedule_error = ""

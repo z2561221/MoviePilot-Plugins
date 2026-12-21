@@ -63,10 +63,9 @@ def select_candidates(plugin, from_service, torrents, trigger_source, generation
         if is_torrent_labels_empty:
             torrent_labels = []
 
-        if plugin._includecategory:
-            if torrent_category not in plugin._includecategory.split(','):
-                logger.info(f"种子 {hash_str} 不含有转移分类 {plugin._includecategory}，跳过 ...")
-                continue
+        if plugin._includecategory and torrent_category not in plugin._includecategory.split(','):
+            logger.info(f"种子 {hash_str} 不含有转移分类 {plugin._includecategory}，跳过 ...")
+            continue
         if is_torrent_labels_empty:
             if not plugin._transferemptylabel:
                 continue

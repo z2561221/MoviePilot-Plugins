@@ -6,6 +6,7 @@ from app.plugins.downloadmanagerlocal.controller import handlers
 from app.plugins.downloadmanagerlocal.service import speed_baseline as baseline_service
 from app.plugins.downloadmanagerlocal.service import speed_monitor as monitor
 
+
 class SharedDataPlugin:
     """模拟共享持久层但运行态彼此隔离的 MoviePilot worker。"""
 
@@ -16,16 +17,16 @@ class SharedDataPlugin:
     _fromtorrentpath = ""
     _iyuu_enabled = False
     _iyuu_token = ""
-    _iyuu_downloaders = []
     _speed_monitor_enabled = True
-    _speed_monitor_downloaders = ["qb-main"]
     _speed_monitor_mode = "auto"
-    _speed_monitor_manual_speed_bps = {}
-    _speed_monitor_floor_speed_bps = {}
     _speed_monitor_min_samples = 5
 
     def __init__(self, shared_data: dict) -> None:
         """绑定共享数据仓并初始化当前 worker 的空运行态。"""
+        self._iyuu_downloaders = []
+        self._speed_monitor_downloaders = ["qb-main"]
+        self._speed_monitor_manual_speed_bps = {}
+        self._speed_monitor_floor_speed_bps = {}
         self.shared_data = shared_data
         self._speed_monitor_runtime = None
         self._speed_monitor_state_error = ""

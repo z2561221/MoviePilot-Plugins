@@ -1,7 +1,7 @@
 """下载中心 API 路由声明。"""
 
 from functools import partial
-from typing import Any, Dict, List
+from typing import Any
 
 from app import schemas
 from fastapi import Depends
@@ -27,28 +27,28 @@ from ..model.api import (
 from .auto_delete import routes as auto_delete_routes
 from .handlers import (
     TransferStatusResult,
-    api_transfer_run,
-    api_transfer_status,
     api_reset_speed_monitor_baseline,
     api_tag_cleanup_execute,
     api_tag_cleanup_scan,
-    api_tag_completion_execute,
     api_tag_completion_cancel,
+    api_tag_completion_execute,
     api_tag_completion_result,
     api_tag_completion_scan,
     api_tag_completion_task,
+    api_transfer_run,
+    api_transfer_status,
     api_upload_limit_disable_restore,
     api_upload_limit_reallocate,
     api_upload_limit_site_rules_update,
     api_upload_limit_site_tags,
     api_upload_limit_status,
 )
+from .reseed import routes as reseed_routes
 from .security import PermissionsResult, permissions, require_admin
 from .sync_delete import routes as sync_delete_routes
-from .reseed import routes as reseed_routes
 
 
-def build_api_routes(plugin) -> List[Dict[str, Any]]:
+def build_api_routes(plugin) -> list[dict[str, Any]]:
     """构造插件 API 路由声明，保持前端调用契约不变。"""
     routes = sync_delete_routes(plugin) + auto_delete_routes(plugin) + reseed_routes(plugin) + [
         {"path": "/permissions", "endpoint": permissions, "methods": ["GET"],

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 
-
 _BRACKET_PREFIX_RE = re.compile(r"\[.*?\][\s.]*")
 _LEADING_MOVIEPILOT_PREFIX_RE = re.compile(r"^\s*\[(?P<prefix>[^\]]+)\]\s*-\s*")
 _MOVIEPILOT_PREFIX_METADATA_RE = re.compile(r"(?:\(\d{4}\)|S\d{1,2}E\d{1,3})", re.IGNORECASE)

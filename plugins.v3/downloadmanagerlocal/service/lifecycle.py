@@ -9,6 +9,7 @@ from time import monotonic
 import pytz
 from app.sdk.config import settings
 from app.sdk.logging import logger
+from apscheduler.schedulers import SchedulerNotRunningError
 from apscheduler.schedulers.background import BackgroundScheduler
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -19,6 +20,7 @@ from ..utils.config import (
     is_speed_monitor_active,
     is_upload_limit_active,
 )
+from ..utils.operation_errors import STORAGE_ERRORS
 from . import reseed
 from .auto_delete import initialize_runtime as initialize_auto_delete
 from .auto_delete import stop_runtime as stop_auto_delete
@@ -45,18 +47,18 @@ from .upload_limit_worker import (
 from .upload_limiter import load_upload_limit_state, restore_upload_limits
 
 
-def initialize_plugin(plugin, config: dict = None) -> None:
+def initialize_plugin(plugin, config: dict | None = None) -> None:
     """初始化插件运行时配置，并按当前配置登记一次性后台任务。"""
     previous = getattr(plugin, '_auto_delete_runtime', None)
     retained_samples = None
     try:
-        if previous is not None and getattr(plugin, '_enabled', False) and previous.settings.enabled and not previous.stop.is_set():
-            if previous.run_lock.acquire(blocking=False):
-                try:
-                    previous.stop.set()
-                    retained_samples = deepcopy(previous.samples)
-                finally:
-                    previous.run_lock.release()
+        if (previous is not None and getattr(plugin, '_enabled', False) and previous.settings.enabled
+                and not previous.stop.is_set() and previous.run_lock.acquire(blocking=False)):
+            try:
+                previous.stop.set()
+                retained_samples = deepcopy(previous.samples)
+            finally:
+                previous.run_lock.release()
     finally:
         plugin.stop_service()
     try:
@@ -197,7 +199,7 @@ def stop_plugin_service(plugin) -> None:
                     scheduler.shutdown(wait=False)
                 if getattr(plugin, "_scheduler", None) is scheduler:
                     plugin._scheduler = None
-    except Exception as error:
+    except (*STORAGE_ERRORS, SchedulerNotRunningError, AttributeError) as error:
         logger.error(f"停止调度器失败：{type(error).__name__}")
     finally:
         for name, cleanup in workers:
@@ -210,7 +212,7 @@ def _stop_component(plugin, name, cleanup) -> None:
     """独立尝试各项清理，存储故障不阻断其它后台资源退出。"""
     try:
         cleanup(plugin)
-    except Exception as error:
+    except (*STORAGE_ERRORS, SchedulerNotRunningError, AttributeError) as error:
         logger.error(f"停止{name}失败：{type(error).__name__}")
 
 

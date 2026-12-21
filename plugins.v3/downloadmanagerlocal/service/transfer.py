@@ -4,7 +4,7 @@ import hashlib
 import os
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 from uuid import uuid4
 
 from app.schemas import ServiceInfo
@@ -21,6 +21,8 @@ from ..utils.official_tag import (
     torrent_evidence,
     transfer_release_name,
 )
+from ..utils.operation_errors import OPERATION_ERRORS
+from ..utils.sensitive import sanitize_error
 from ..utils.torrent_adapter import (
     get_hash,
     get_label,
@@ -35,8 +37,10 @@ from .notification_format import Card, DeliveryError, field, send_card
 from .pieces import _raw_info
 from .rename import _get_torrent_content_name, resolve_retry_original_name
 from .site_tag import (
+    _completion_trackers,
     create_temporary_tag,
     forget_temporary_tag,
+    host_tags,
     official_site,
     release_temporary_tag,
 )
@@ -131,7 +135,7 @@ def submit_transfer_once(plugin) -> dict:
             accepted = add_job(plugin.__class__.__name__, _MANUAL_TRANSFER_JOB_ID,
                                plugin._run_transfer_once, "手动转移做种", delay_seconds=0,
                                func_kwargs={"task_id": task["task_id"], "stop_generation": generation})
-        except Exception as error:
+        except OPERATION_ERRORS as error:
             task.update(state="failed", message="单次任务调度失败，请稍后重试")
             raise OSError(task["message"]) from error
         if not accepted:
@@ -159,7 +163,7 @@ def run_transfer_once(plugin, task_id: str, stop_generation: int) -> None:
         task.update(state="running", message="正在按已保存配置执行")
     try:
         plugin.transfer(trigger_source="手动运行一次", stop_generation=stop_generation)
-    except Exception as error:
+    except OPERATION_ERRORS as error:
         logger.error(f"手动转移做种执行异常：{type(error).__name__}")
         with plugin._transfer_schedule_lock:
             task.update(state="failed", message="本轮执行异常，请查看日志")
@@ -207,8 +211,8 @@ def _transfer_delay_status(
     torrent,
     dl_type: str,
     trigger_source: str,
-    now_timestamp: Optional[float] = None,
-) -> tuple[bool, Optional[float], int]:
+    now_timestamp: float | None = None,
+) -> tuple[bool, float | None, int]:
     """判断自动转移是否仍需等待完成延迟，并返回年龄与延迟分钟数。"""
     try:
         delay_minutes = max(1, int(getattr(plugin, "_delay_minutes", 25) or 25))
@@ -262,7 +266,7 @@ def _validated_transfer_metadata(content: bytes, expected_hash: str) -> tuple[di
         if not isinstance(metadata, dict):
             raise TypeError("种子元数据不是字典")
         return metadata, hashes
-    except Exception as error:
+    except OPERATION_ERRORS as error:
         raise ValueError("种子元数据或源任务身份无法核验") from error
 
 
@@ -275,7 +279,7 @@ def _encode_transfer_metadata(metadata: dict, original: bytes) -> bytes:
 
 
 def download_torrent(plugin, service: ServiceInfo, content: bytes,
-                     save_path: str, torrent, stop_generation: Optional[int] = None) -> Optional[str]:
+                     save_path: str, torrent, stop_generation: int | None = None) -> str | None:
     """添加目标任务前核对所属批次仍有效。"""
     generation = int(getattr(plugin, "_transfer_stop_generation", 0) or 0) if stop_generation is None else stop_generation
     if _transfer_stopped(plugin, generation):
@@ -289,12 +293,17 @@ def download_torrent(plugin, service: ServiceInfo, content: bytes,
         new_tag = list(dict.fromkeys([*plugin.get_label(torrent, from_service.type), *new_tag]))
     if official_label(plugin):
         name, announces = torrent_evidence(content)
-        trackers = get_tracker_urls(torrent, from_service.type)
-        if not trackers and isinstance(torrent, dict) and torrent.get("tracker"):
-            trackers = [torrent["tracker"]]
-        site = official_site(plugin, [*announces, *trackers], {})
-        task_name = torrent.get("name") if isinstance(torrent, dict) else getattr(torrent, "name", "")
-        new_tag = apply_official(new_tag, match_official(plugin, site, transfer_release_name(name, task_name)))
+        try:
+            trackers = _completion_trackers(torrent, from_service.type)
+        except OPERATION_ERRORS as error:
+            logger.warning(f"转种来源 Tracker 列表读取失败，保留原角色标签：{type(error).__name__}")
+        else:
+            if not trackers and isinstance(torrent, dict) and torrent.get("tracker"):
+                trackers = [torrent["tracker"]]
+            site = official_site(plugin, [*announces, *trackers], {})
+            task_name = torrent.get("name") if isinstance(torrent, dict) else getattr(torrent, "name", "")
+            label = match_official(plugin, site, transfer_release_name(name, task_name))
+            new_tag = apply_official(new_tag, label, protected=host_tags())
     if is_downloader_type("qbittorrent", service=service):
         tag = create_temporary_tag(plugin)
         torrent_hash = None
@@ -341,7 +350,7 @@ def download_torrent(plugin, service: ServiceInfo, content: bytes,
 
 
 def post_transfer_process(plugin, to_service: ServiceInfo, torrent_hash: str,
-                          stop_generation: Optional[int] = None):
+                          stop_generation: int | None = None):
     """目标任务后处理逐步响应停止信号。"""
     generation = int(getattr(plugin, "_transfer_stop_generation", 0) or 0) if stop_generation is None else stop_generation
     if _transfer_stopped(plugin, generation):
@@ -372,8 +381,8 @@ def post_transfer_process(plugin, to_service: ServiceInfo, torrent_hash: str,
             torrent_tags = get_label(torrent, dl_type)
             trackers = get_tracker_urls(torrent, dl_type)
             save_path = get_save_path(torrent, dl_type)
-    except Exception as e:
-        logger.error(f"转移后处理：获取种子信息失败 hash={torrent_hash}: {e}")
+    except OPERATION_ERRORS as e:
+        logger.error(f"转移后处理：获取种子信息失败 hash={torrent_hash}: {sanitize_error(e)}")
         return False
 
     if not torrent_name:
@@ -415,10 +424,7 @@ def _complete_transfer(plugin, from_downloader, to_service, source_hash: str,
         plugin._register_seed_recheck(to_service.name, [download_id], "transfer")
     if _transfer_stopped(plugin, generation):
         return False
-    if plugin._deletesource:
-        if from_downloader.delete_torrents(delete_file=False, ids=[source_hash]) is False:
-            return False
-    return True
+    return not plugin._deletesource or from_downloader.delete_torrents(delete_file=False, ids=[source_hash]) is not False
 
 
 def _finish_saved_transfer(plugin, from_service, to_service, source_hash, download_id, generation):
@@ -462,9 +468,9 @@ def transfer(plugin, trigger_source: str = "手动/定时", stop_generation=None
         return
 
     from_service = plugin.service_info(plugin._fromdownloader)
-    from_downloader: Optional[Any] = from_service.instance if from_service else None
+    from_downloader: Any | None = from_service.instance if from_service else None
     to_service = plugin.service_info(plugin._todownloader)
-    to_downloader: Optional[Any] = to_service.instance if to_service else None
+    to_downloader: Any | None = to_service.instance if to_service else None
 
     if not from_downloader or not to_downloader:
         return
@@ -650,8 +656,8 @@ def _execute_transfer_item(plugin, from_service, to_service, torrent_item, gener
                     if len(fastresume_trackers) > 1 or len(fastresume_trackers[0]) > 1:
                         torrent_main['announce-list'] = fastresume_trackers
                     content = _encode_transfer_metadata(torrent_main, content)
-            except Exception as err:
-                logger.error(f"解析fastresume文件 {fastresume_file} 出错：{str(err)}")
+            except OPERATION_ERRORS as err:
+                logger.error(f"解析fastresume文件 {fastresume_file} 出错：{sanitize_error(err)}")
                 fail = "Tracker 恢复文件解析失败"
                 return success, fail, skip, del_dup, False
 
@@ -721,9 +727,9 @@ def retry_pending_renames(plugin):
             "skipped": skipped,
             "errors": errors,
         }
-    except Exception as e:
-        logger.error(f"转移做种兜底服务：重命名补刀失败: {e}")
-        return {"code": 1, "success": False, "msg": f"补刀失败: {e}", "history": 0, "dirty": 0, "total": 0, "attempted": 0, "failed": 1, "skipped": 0, "errors": [str(e)]}
+    except OPERATION_ERRORS as e:
+        logger.error(f"转移做种兜底服务：重命名补刀失败: {sanitize_error(e)}")
+        return {"code": 1, "success": False, "msg": f"补刀失败: {sanitize_error(e)}", "history": 0, "dirty": 0, "total": 0, "attempted": 0, "failed": 1, "skipped": 0, "errors": [str(e)]}
 
 
 def retry_dirty_torrent_names(plugin, to_service: ServiceInfo):
@@ -736,8 +742,8 @@ def retry_dirty_torrent_names(plugin, to_service: ServiceInfo):
     dl_type = to_service.type
     try:
         torrents, _ = dl.get_torrents()
-    except Exception as e:
-        logger.error(f"转移做种兜底服务：获取目标下载器任务失败: {e}")
+    except OPERATION_ERRORS as e:
+        logger.error(f"转移做种兜底服务：获取目标下载器任务失败: {sanitize_error(e)}")
         return result
     if not torrents or _transfer_stopped(plugin, generation):
         return result
@@ -785,10 +791,10 @@ def retry_dirty_torrent_names(plugin, to_service: ServiceInfo):
             else:
                 result["failed"] += 1
                 result["errors"].append(f"{torrent_hash}: 重命名失败")
-        except Exception as e:
-            logger.error(f"转移做种兜底服务：脏种子名补刀失败 hash={torrent_hash} name={torrent_name}: {e}")
+        except OPERATION_ERRORS as e:
+            logger.error(f"转移做种兜底服务：脏种子名补刀失败 hash={torrent_hash} name={torrent_name}: {sanitize_error(e)}")
             result["failed"] += 1
-            result["errors"].append(f"{torrent_hash}: {e}")
+            result["errors"].append(f"{torrent_hash}: {sanitize_error(e)}")
             record_failure = getattr(plugin, "record_rename_failure", None)
             if callable(record_failure):
                 record_failure(torrent_hash, torrent_name, "RENAME_API_FAILED", str(e))

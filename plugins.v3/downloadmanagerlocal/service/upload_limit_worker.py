@@ -9,7 +9,6 @@ from typing import Any
 from ..model.upload_limit import UPLOAD_LIMIT_INTERVAL_SECONDS
 from ..utils.config import is_upload_limit_active
 
-
 logger = logging.getLogger(__name__)
 _CONTROL_LOCK = threading.RLock()
 
@@ -19,9 +18,8 @@ def start_upload_limit_worker(plugin: Any) -> bool:
     with _worker_lock(plugin):
         current = getattr(plugin, "_upload_limit_thread", None)
         if current and current.is_alive():
-            if getattr(plugin, "_upload_limit_stop_event", None) is not None:
-                if plugin._upload_limit_stop_event.is_set():
-                    plugin._upload_limit_restart_pending = True
+            if getattr(plugin, "_upload_limit_stop_event", None) is not None and plugin._upload_limit_stop_event.is_set():
+                plugin._upload_limit_restart_pending = True
             return False
         stop_event = threading.Event()
         wake_event = threading.Event()

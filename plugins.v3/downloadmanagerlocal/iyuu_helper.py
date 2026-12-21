@@ -1,14 +1,13 @@
 import hashlib
 import json
 import time
-from typing import Optional, Tuple
 
 from app.sdk.logging import logger
 
 from .adapter.moviepilot import request_get_res, request_post_res
 
 
-class IyuuHelper(object):
+class IyuuHelper:
     """
     适配新版本IYUU开发版
     """
@@ -31,7 +30,7 @@ class IyuuHelper(object):
     def init_config(self):
         """保留 IYUU 初始化扩展点，当前版本无需额外加载配置。"""
 
-    def ensure_ready(self) -> Tuple[bool, str]:
+    def ensure_ready(self) -> tuple[bool, str]:
         """
         确认 IYUU Token、站点列表和站点绑定摘要可用于辅种查询。
         """
@@ -47,7 +46,7 @@ class IyuuHelper(object):
             return False, "IYUU 站点汇报失败或未绑定推荐站点"
         return True, ""
 
-    def __request_iyuu(self, url: str, method: str = "get", params: dict = None) -> Tuple[Optional[dict], str]:
+    def __request_iyuu(self, url: str, method: str = "get", params: dict | None = None) -> tuple[dict | None, str]:
         """
         向IYUUApi发送请求
         """
@@ -93,7 +92,7 @@ class IyuuHelper(object):
         else:
             return None, "请求IYUU失败，未获取到返回信息"
 
-    def get_torrent_url(self, sid: str) -> Tuple[Optional[str], Optional[str]]:
+    def get_torrent_url(self, sid: str) -> tuple[str | None, str | None]:
         """根据 IYUU 站点 id 返回站点基础地址和下载页规则。"""
         site = self.get_site_info(sid)
         return site.get('base_url'), site.get('download_page')
@@ -125,7 +124,7 @@ class IyuuHelper(object):
         logger.warning("IYUU 获取站点目录失败，保留上次成功目录")
         return {}
 
-    def __report_existing(self) -> Optional[str]:
+    def __report_existing(self) -> str | None:
         """
         汇报辅种的站点
         :return:
@@ -144,7 +143,7 @@ class IyuuHelper(object):
         logger.warning(f"IYUU汇报站点失败：{msg}")
         return None
 
-    def __reseed_index(self, json_data: str, sha1: str) -> Tuple[Optional[dict], str]:
+    def __reseed_index(self, json_data: str, sha1: str) -> tuple[dict | None, str]:
         """向 IYUU 查询指定 info_hash 列表的可辅种信息。"""
         result, message = self.__request_iyuu(url='/reseed/index/index', method='post', params={
             'hash': json_data,
@@ -157,7 +156,7 @@ class IyuuHelper(object):
             return None, "IYUU 响应来源格式无效"
         return result, message
 
-    def get_seed_info(self, info_hashs: list) -> Tuple[Optional[dict], str]:
+    def get_seed_info(self, info_hashs: list) -> tuple[dict | None, str]:
         """
         返回info_hash对应的站点id、种子id
         :param info_hashs:

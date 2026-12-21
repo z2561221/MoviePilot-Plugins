@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
+
+from ..utils.operation_errors import STORAGE_ERRORS
 
 
 def resolve_admin_telegram_userid(
@@ -11,14 +14,14 @@ def resolve_admin_telegram_userid(
 ) -> str:
     """从 MoviePilot 用户通知设置读取管理员 Telegram 用户 ID。"""
     if user_oper_factory is None:
-        from app.sdk.config import settings
         from app.db.oper.user import UserOper
+        from app.sdk.config import settings
 
         user_oper_factory = UserOper
         username = username or settings.SUPERUSER
     try:
         targets = user_oper_factory().get_settings(str(username or "").strip())
-    except Exception:
+    except STORAGE_ERRORS:
         return ""
     if not isinstance(targets, dict):
         return ""

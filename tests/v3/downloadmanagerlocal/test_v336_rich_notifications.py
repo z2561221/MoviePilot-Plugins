@@ -249,7 +249,7 @@ def test_upload_direct_rich_reference_and_recovery(rich, monkeypatch):
     monkeypatch.setattr(ServiceConfigHelper, 'get_notification_configs', lambda: [
         SimpleNamespace(name=name, type=kind, enabled=True, switchs=['插件'])
         for name, kind in [('bot', 'telegram'), ('other', 'wechat')]])
-    plugin = SimpleNamespace(post_message=Mock(), chain=Mock())
+    plugin = SimpleNamespace(post_message=Mock(), chain=Mock(), save_data=Mock())
     plugin.chain.send_direct_message.return_value = MessageResponse(**REF, success=True)
     plugin.chain.delete_message.return_value = True
     state = {}

@@ -1,11 +1,10 @@
 """分页副本不替代原历史，并覆盖写入中断和归档过滤。"""
 
+import json
 from collections import Counter
 from copy import deepcopy
-import json
 
 import pytest
-
 from app.plugins.downloadmanagerlocal.storage import rename_history
 
 

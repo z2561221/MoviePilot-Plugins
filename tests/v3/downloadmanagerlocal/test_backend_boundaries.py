@@ -5,7 +5,6 @@ from importlib.util import resolve_name
 from pathlib import Path
 
 import pytest
-
 from app.plugins.downloadmanagerlocal.utils.http import retry_after_seconds
 
 PLUGIN = Path(__file__).resolve().parents[3] / "plugins.v3/downloadmanagerlocal"

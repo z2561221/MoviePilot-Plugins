@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import date
+from collections.abc import Iterable
+from datetime import datetime
 from threading import RLock
-from typing import Any, Iterable
+from typing import Any
 
 RENAME_RECORDS_KEY = "rename_records"
 RENAME_RETRY_STATE_KEY = "rename_retry_state"
@@ -85,7 +86,7 @@ def _non_negative_int(value: Any) -> int:
 
 def today_stamp() -> str:
     """返回本地时区当天日期戳，用于今日计数按天归零。"""
-    return date.today().isoformat()
+    return datetime.now().astimezone().date().isoformat()
 
 
 def _normalize_daily_counters(

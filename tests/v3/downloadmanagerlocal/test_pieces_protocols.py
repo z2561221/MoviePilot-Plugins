@@ -4,9 +4,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from bencode import bencode
 from app.plugins.downloadmanagerlocal.adapter import moviepilot as adapter
 from app.plugins.downloadmanagerlocal.service import pieces
+from bencode import bencode
 
 
 @pytest.mark.parametrize("name", ["青蛙", "AGSVPT", "红豆饭", "麒麟", "UBits", "聆音", "通用站点"])

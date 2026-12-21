@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from app.sdk.logging import logger
 
+from ..utils.operation_errors import OPERATION_ERRORS
 from .site_tag import execute_tag_completion, scan_tag_completion
 
 TAG_COMPLETION_TASK_KEY = "tag_completion_task_v1"
@@ -144,7 +145,7 @@ def _register_task(plugin, state: dict[str, Any], task: dict[str, Any]) -> dict[
             delay_seconds=0,
             func_kwargs={"task_id": task_id},
         )
-    except Exception as error:
+    except OPERATION_ERRORS as error:
         logger.error(f"标签补全任务提交失败：{type(error).__name__}")
         registered = False
 
@@ -292,7 +293,7 @@ def run_tag_completion_task(plugin, task_id: str) -> None:
             if result_saved:
                 _save_result(plugin, operation, task_id, result)
             _finish_task(plugin, task_id, result, stop_event, result_saved=result_saved)
-    except Exception as error:
+    except OPERATION_ERRORS as error:
         logger.error(f"标签补全后台任务失败：{type(error).__name__}")
         _finish_task(
             plugin,
@@ -571,7 +572,7 @@ def _remove_scheduled_task(plugin, task_id: str | None) -> None:
         from app.sdk.scheduler import remove_plugin_once_job
 
         remove_plugin_once_job(plugin.__class__.__name__, f"tag_completion_{task_id}")
-    except Exception as error:
+    except OPERATION_ERRORS as error:
         logger.warning(f"取消标签补全调度任务失败：{type(error).__name__}")
 
 
