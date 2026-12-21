@@ -18,13 +18,15 @@ def has_transfer_history(downloader_name, torrent_hash, source_service, cache, d
     """只接受源、目标和 hash 均匹配的已完成转移记录。"""
     if not source_service or not getattr(source_service, "name", ""):
         return False
-    key = (source_service.name, downloader_name, torrent_hash.casefold())
-    if key not in cache:
-        record = data_snapshot.get(f"{source_service.name}-{torrent_hash}")
-        cache[key] = bool(isinstance(record, dict) and record.get("transfer_state") == "completed"
-                          and str(record.get("to_download") or "") == downloader_name
-                          and str(record.get("to_download_id") or "").casefold() == torrent_hash.casefold())
-    return cache[key]
+    source = source_service.name
+    if source not in cache:
+        cache[source] = {
+            (str(record.get("to_download") or ""), str(record.get("to_download_id") or "").casefold())
+            for name, record in data_snapshot.items()
+            if isinstance(name, str) and name.rpartition("-")[0] == source
+            and isinstance(record, dict) and record.get("transfer_state") == "completed"
+        }
+    return bool(torrent_hash and (downloader_name, torrent_hash.casefold()) in cache[source])
 
 
 def has_iyuu_history(downloader_name, torrent_hash, cache, data_snapshot) -> bool:

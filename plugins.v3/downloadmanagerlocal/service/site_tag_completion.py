@@ -4,10 +4,15 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from threading import Event
 
-from ..utils.official_tag import official_label, role_tags
+from transmission_rpc import TransmissionError
+
+from ..utils.official_tag import role_tags
+from ..utils.sensitive import sanitize_error
 from ..utils.tag_cleanup import normalize_tags
 from ..utils.torrent_adapter import get_hash, get_label
 from .coordination import coordinated, operation_stopped
+
+TAG_OPERATION_ERRORS = (AttributeError, LookupError, OSError, RuntimeError, TypeError, ValueError, TransmissionError)
 
 
 @dataclass(frozen=True)
@@ -20,6 +25,7 @@ class CompletionHooks:
     write_labels: Callable
     data_snapshot: Callable
     tracker_urls: Callable
+    host_tags: Callable
 
 
 def scan_completion(
@@ -95,10 +101,10 @@ def scan_completion(
                 data_snapshot=data_snapshot,
                 tracker_urls=trackers,
             )
-            if trackers and (getattr(plugin, "_tag_enabled", True) or not official_label(plugin)) and not expected["site"]:
+            if trackers and getattr(plugin, "_tag_enabled", True) and not expected["site"]:
                 tracker_unmatched += 1
             for kind, tags in expected.items():
-                pending = tags if kind == "official" and role_tags(current_tags) else tags - current_tags
+                pending = tags if kind == "official" and role_tags(current_tags) - hooks.host_tags() else tags - current_tags
                 for tag in pending:
                     item = grouped.setdefault((kind, tag), {"kind": kind, "tag": tag, "hashes": set(), "samples": []})
                     item["hashes"].add(torrent_hash)
@@ -221,8 +227,8 @@ def execute_completion(
                 iyuu_cache=iyuu_cache,
                 data_snapshot=data_snapshot,
             )
-        except Exception as err:
-            failed.append({"downloader": downloader_name, "hash": torrent_hash, "message": f"核验标签来源失败: {err}"})
+        except TAG_OPERATION_ERRORS as err:
+            failed.append({"downloader": downloader_name, "hash": torrent_hash, "message": f"核验标签来源失败: {sanitize_error(err)}"})
             return
 
         current_tags = hooks.labels(get_label(torrent, dl_type))
@@ -238,7 +244,7 @@ def execute_completion(
                     if tag not in current_set:
                         missing.add(tag)
                     if kind == "official":
-                        replaced.update(role_tags(current_set) - {tag})
+                        replaced.update(role_tags(current_set) - hooks.host_tags() - {tag})
         if rejected:
             skipped.append({
                 "downloader": downloader_name,
@@ -286,6 +292,8 @@ def execute_completion(
                         if stopped() or service.instance.remove_torrents_tag(ids=torrent_hash, tag=tag) is False:
                             raise ValueError("原角色标签未全部替换，请重新扫描")
             else:
+                if stopped():
+                    return
                 result = hooks.write_labels(service.instance, torrent_hash, labels_to_write)
             if result is False:
                 failed.append({"downloader": downloader_name, "hash": torrent_hash, "tags": sorted(missing), "message": "下载器拒绝写入标签"})
@@ -306,8 +314,8 @@ def execute_completion(
                 "tags": sorted(missing | (expected["official"] if replaced else set())),
                 "replaced": sorted(replaced),
             })
-        except Exception as err:
-            failed.append({"downloader": downloader_name, "hash": torrent_hash, "tags": sorted(missing), "message": str(err)})
+        except TAG_OPERATION_ERRORS as err:
+            failed.append({"downloader": downloader_name, "hash": torrent_hash, "tags": sorted(missing), "message": sanitize_error(err)})
 
     for index, ((downloader_name, torrent_hash), by_kind) in enumerate(requested.items(), start=1):
         if stopped():
