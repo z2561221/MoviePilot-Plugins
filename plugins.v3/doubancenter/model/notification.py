@@ -93,6 +93,16 @@ def redact_credentials(value, secrets=()):
     )
 
 
+def notification_title(name):
+    """统一通知名称前缀，并兼容传入旧版品牌前缀。"""
+    value = field(name)
+    for prefix in ('豆瓣中心·', '豆瓣中心 ·', '豆瓣 '):
+        if value.startswith(prefix):
+            value = value[len(prefix):].strip()
+            break
+    return f'豆瓣中心·{field(value)}'
+
+
 @dataclass(frozen=True)
 class Card:
     """保存通知原文快照，结构化输出交由宿主渲染，HTML 仅在编辑出口转义。"""
@@ -161,7 +171,7 @@ def build_observation_entry_card(*, title, rank_name, days, deadline, season=Non
     """构造真实入观察通知，说明尚未订阅及可用操作。"""
     media = _media_title(title, season)
     return Card(
-        '豆瓣中心 · 进入观察区', 'observation_entry',
+        notification_title('进入观察区'), 'observation_entry',
         fields=(('作品', media, True), ('来源榜单', field(rank_name), False),
                 ('观察期限', f'{days} 天', False), ('预计到期', field(deadline), False),
                 ('状态', '尚未订阅 · 观察中', True)),
@@ -183,7 +193,7 @@ def build_observation_action_card(*, status, message, title='', rank_name='', se
         if rank_name:
             fields.append(('来源榜单', field(rank_name), False))
             variables['rank_name'] = field(rank_name)
-    return Card('豆瓣中心 · 观察操作', 'observation_action', fields=tuple(fields),
+    return Card(notification_title('观察操作'), 'observation_action', fields=tuple(fields),
                 blocks=(('结果说明', field(message, 600), False),), variables=variables)
 
 
@@ -191,7 +201,7 @@ def build_folio_sync_card(*, success, message, time):
     """从已脱敏的同步结果构造观影档案成功或失败卡片。"""
     status = '成功' if success else '失败'
     detail = field(redact_credentials(message), 600)
-    return Card(f'豆瓣观影档案 {status}', 'folio_sync',
+    return Card(notification_title('观影档案同步'), 'folio_sync',
                 fields=(('同步结果', status, False), ('时间', field(time), False)),
                 blocks=(('同步明细', detail, False),),
                 variables={'status': 'success' if success else 'failed', 'time': field(time), 'detail': detail})
@@ -200,7 +210,7 @@ def build_folio_sync_card(*, success, message, time):
 def build_wish_sync_card(*, message, time):
     """从已脱敏的故障说明构造想看同步失败卡片。"""
     detail = field(redact_credentials(message), 600)
-    return Card('豆瓣想看同步失败', 'wish_sync',
+    return Card(notification_title('想看同步失败'), 'wish_sync',
                 fields=(('同步状态', '失败', False), ('时间', field(time), False)),
                 blocks=(('故障说明', detail, False),),
                 variables={'status': 'failed', 'time': field(time), 'detail': detail})
@@ -208,7 +218,7 @@ def build_wish_sync_card(*, message, time):
 
 def build_account_alert_card(*, title, message, time):
     """构造账号异常卡片，移除凭据赋值并附带登录与网络检查建议。"""
-    title = field(redact_credentials(title))
+    title = notification_title(redact_credentials(title))
     detail = field(redact_credentials(message), 600)
     return Card(title, 'account_alert',
                 fields=(('告警类型', title, True), ('时间', field(time), False)),

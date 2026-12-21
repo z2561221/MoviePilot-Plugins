@@ -157,6 +157,10 @@ def test_five_static_samples_have_no_io_and_no_shared_state(rich, monkeypatch):
     assert {item.type for item in kinds} == {
         'observation_entry', 'observation_action', 'folio_sync', 'wish_sync', 'account_alert',
     }
+    assert [item.sample.title for item in kinds] == [
+        '豆瓣中心·进入观察区', '豆瓣中心·观察操作', '豆瓣中心·观影档案同步',
+        '豆瓣中心·想看同步失败', '豆瓣中心·CK 请求失败',
+    ]
     assert len({id(item.sample) for item in kinds}) == 5
     for item in kinds:
         assert isinstance(item, PluginNotificationType)
@@ -222,6 +226,15 @@ def test_cards_escape_only_html_boundary_and_remain_frozen(rich):
     assert huge.render(html_mode=True).endswith('其余内容请查看插件详情')
 
 
+@pytest.mark.parametrize('name', [
+    '豆瓣 CK 请求失败', '豆瓣中心 · 观察操作', '豆瓣中心·想看同步失败',
+])
+def test_notification_title_has_one_canonical_prefix(name):
+    title = fmt.notification_title(name)
+    assert title.startswith('豆瓣中心·')
+    assert title.count('豆瓣中心') == 1
+
+
 @pytest.mark.parametrize('authorized,busy', [(False, False), (False, True), (True, True)])
 def test_action_builder_omits_private_summary_without_permission(rich, authorized, busy):
     card = fmt.build_observation_action_card(
@@ -277,7 +290,7 @@ def test_all_five_business_notifications_reach_rich_host(rich, plugin, monkeypat
         lambda **_kwargs: SimpleNamespace(get_res=lambda _url: None)))
     assert not folio_account._create_douban_api(plugin).ck
     assert_rich(plugin.messages[-1], 'account_alert')
-    assert plugin.messages[-1]['title'] == '豆瓣 CK 请求失败'
+    assert plugin.messages[-1]['title'] == '豆瓣中心·CK 请求失败'
     assert 'private-value' not in repr(plugin.messages) and 'private-ck' not in repr(plugin.messages)
 
 
@@ -482,6 +495,7 @@ def test_account_privacy_throttle_and_failure_retry(rich, monkeypatch, rich_host
     for _ in range(3):
         folio_account._send_failure_notification(target, '豆瓣 CK 请求失败', message, 'cookie_invalid')
     assert len(attempts) == 2
+    assert attempts[0]['title'] == '豆瓣中心·CK 请求失败'
     assert target._wish_notification_last_times['cookie_invalid'] > 0
     for secret in ('raw-secret', 'other-secret', 'unknown-secret', 'unknown-ck', 'whole-secret', 'log-secret'):
         assert secret not in repr(attempts) + repr(logs)

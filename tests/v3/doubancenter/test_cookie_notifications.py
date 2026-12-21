@@ -36,7 +36,7 @@ def test_ck_failure_notifies_with_all_plugin_notification_switches_off(monkeypat
     client = folio._create_douban_api(plugin)
     assert not client.ck
     assert len(messages) == 1
-    assert messages[0]["title"] == "豆瓣 CK 请求失败"
+    assert messages[0]["title"] == "豆瓣中心·CK 请求失败"
     if fmt.supports_rich_plugin_notice():
         assert messages[0]["notice_type"] == "account_alert"
         assert messages[0]["rich_content"] is not None
@@ -141,7 +141,7 @@ def test_confirmed_login_alert_uses_folio_switch_and_own_title(monkeypatch, enab
     folio.check_cookie_periodically(plugin)
     assert len(messages) == int(enabled)
     if enabled:
-        assert messages[0]["title"] == "豆瓣登录状态异常"
+        assert messages[0]["title"] == "豆瓣中心·登录状态异常"
         assert "想看" not in messages[0]["text"]
 
 

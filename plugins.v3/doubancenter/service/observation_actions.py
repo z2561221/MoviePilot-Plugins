@@ -75,7 +75,7 @@ def _reply(plugin, data: dict, text: str, *, token: str = "", edit: bool = True,
         lifecycle.checkpoint(plugin)
         notification_adapter.edit_or_reply_card(
             plugin, data=data, mtype=rank_notifications.resolve_notification_type(plugin), card=card,
-            legacy_title="豆瓣中心 · 观察操作", legacy_text=text,
+            legacy_title=card.title, legacy_text=text,
             buttons=_buttons(plugin, token) if token else None, edit=edit, before_post=before_post,
         )
     except lifecycle.RunStopped:

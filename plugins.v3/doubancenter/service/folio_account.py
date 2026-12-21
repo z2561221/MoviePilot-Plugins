@@ -23,7 +23,7 @@ def _create_douban_api(self):
         user_cookie=getattr(self, "_folio_cookie", ""),
         on_ck_failure=lambda: _send_failure_notification(
             self,
-            "豆瓣 CK 请求失败",
+            "CK 请求失败",
             "请求 ck 失败，未取得豆瓣校验令牌。请检查豆瓣登录 Cookie 和网络访问后重试。",
             throttle_key="cookie_invalid",
         ),
@@ -53,7 +53,7 @@ def check_cookie_periodically(self) -> None:
         logger.warning(f"豆瓣登录状态异常：{reason}")
         if getattr(self, "_folio_notify", False):
             _send_failure_notification(
-                self, "豆瓣登录状态异常",
+                self, "登录状态异常",
                 "豆瓣返回登录验证要求，请检查登录状态，必要时更新 Cookie。",
                 throttle_key="login_required",
             )
@@ -66,15 +66,15 @@ def _send_folio_notification(self, success: bool, message: str):
     """遵循观影通知开关投递脱敏卡片，旧宿主保留原标题与时间正文。"""
     if not self._folio_notify:
         return
-    t = f"豆瓣观影档案 {'成功' if success else '失败'}"
     message = redact_credentials(message, (getattr(self, "_folio_cookie", ""),)).strip()
     timestamp = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     msg = message + f"\n时间：{timestamp}"
     try:
+        card = build_folio_sync_card(success=success, message=message, time=timestamp)
         notification_adapter.post_card(
             self, mtype=MessageType.Plugin,
-            card=build_folio_sync_card(success=success, message=message, time=timestamp),
-            legacy_title=t, legacy_text=msg,
+            card=card,
+            legacy_title=card.title, legacy_text=msg,
         )
     except Exception as e:
         logger.error(f'{self.plugin_name} 发送通知失败: {type(e).__name__}')
@@ -88,7 +88,7 @@ def _send_wish_notification(
     """通过同步想看通知开关发送普通失败消息，并按类型节流。"""
     if not getattr(self, "_wish_notify", False):
         return
-    _send_failure_notification(self, "豆瓣想看同步失败", message, throttle_key, throttle_seconds)
+    _send_failure_notification(self, "想看同步失败", message, throttle_key, throttle_seconds)
 
 
 
@@ -109,10 +109,10 @@ def _send_failure_notification(
     msg = message + f"\n时间：{timestamp}"
     try:
         title = redact_credentials(title, (getattr(self, "_folio_cookie", ""),))
-        card = (build_wish_sync_card(message=message, time=timestamp) if title == "豆瓣想看同步失败"
+        card = (build_wish_sync_card(message=message, time=timestamp) if title == "想看同步失败"
                 else build_account_alert_card(title=title, message=message, time=timestamp))
         notification_adapter.post_card(self, mtype=MessageType.Plugin, card=card,
-                                       legacy_title=title, legacy_text=msg)
+                                       legacy_title=card.title, legacy_text=msg)
         last_map[throttle_key] = now_ts
         self._wish_notification_last_times = last_map
     except Exception as e:

@@ -20,7 +20,7 @@ def build_notification_types():
         ('想看同步', '想看同步失败与故障说明', fmt.build_wish_sync_card(
             message='暂时无法读取想看列表，请稍后重试。', time=time)),
         ('账号告警', 'CK 请求失败或登录状态异常', fmt.build_account_alert_card(
-            title='豆瓣 CK 请求失败', message='未取得豆瓣校验令牌，请检查登录状态。', time=time)),
+            title='CK 请求失败', message='未取得豆瓣校验令牌，请检查登录状态。', time=time)),
     )
     result = []
     for name, description, card in samples:

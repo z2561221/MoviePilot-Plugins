@@ -135,7 +135,7 @@ def _send_pending(plugin, rank: dict) -> None:
             if route_key in notice["attempted"]:
                 continue
             payload = {
-                "source": route["name"], "mtype": mtype, "legacy_title": "豆瓣中心 · 进入观察区",
+                "source": route["name"], "mtype": mtype, "legacy_title": card.title,
                 "legacy_text": message_text(item, rank, days),
                 "link": link, "card": card,
             }
