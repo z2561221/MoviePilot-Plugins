@@ -71,7 +71,7 @@ const subTabs = {
   rank: [
     { key: 'basic', title: '基础设置', icon: 'mdi-tune-variant' },
     { key: 'list', title: '榜单列表', icon: 'mdi-format-list-bulleted' },
-    { key: 'filter', title: '订阅观察', icon: 'mdi-shield-search' },
+    { key: 'filter', title: '订阅待定', icon: 'mdi-shield-search' },
   ],
   folio: [
     { key: 'wish', title: '同步想看', icon: 'mdi-heart-plus-outline' },
@@ -158,11 +158,11 @@ export function useConfigForm({ api, pluginId, initialConfig, emit, hostSdk = ()
         desc: `本月新增 ${cards.subscribe?.month_new || 0} 条`,
       },
       {
-        title: '观察治理',
+        title: '订阅待定',
         main: 'rank', sub: 'filter',
         icon: 'mdi-shield-check-outline',
         color: cards.observe?.pending ? 'warning' : 'success',
-        value: `${cards.observe?.pending || 0} 待观察`,
+        value: `${cards.observe?.pending || 0} 条待定`,
         desc: `观察期 ${cards.observe?.days || 0} 天，已忽略 ${cards.observe?.ignored || 0}`,
       },
       {

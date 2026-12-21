@@ -59,9 +59,9 @@ def delete_anti_cheat_log(
     plugin, *, time: str='', title: str='', reason: str='',
     archive_record_callback: Callable[..., dict | None], _api,
 ) -> dict:
-    """删除一条观察日志记录并写入归档。"""
+    """删除一条待定日志记录并写入归档。"""
     if not (time or title or reason):
-        return {"success": False, "message": "缺少观察日志标识"}
+        return {"success": False, "message": "缺少待定日志标识"}
     logs = _api.storage.read_anti_cheat_logs(plugin)
     normalized_reason = _api.normalize_log_reason(reason)
     removed = []
@@ -81,12 +81,12 @@ def delete_anti_cheat_log(
         else:
             kept.append(copied)
     if not removed:
-        return {"success": False, "message": "未找到观察日志"}
+        return {"success": False, "message": "未找到待定日志"}
     archive = None
     for item in removed:
-        archive = archive_record_callback(plugin, "anti_cheat_log", item, "观察日志") or archive
+        archive = archive_record_callback(plugin, "anti_cheat_log", item, "待定日志") or archive
     _api.storage.save_anti_cheat_logs(plugin, kept)
-    return {"success": True, "message": "已归档观察日志", "archive_id": archive.get("id") if archive else ""}
+    return {"success": True, "message": "已归档待定日志", "archive_id": archive.get("id") if archive else ""}
 
 
 def archived_completion_titles(plugin, *, _api) -> set[str]:
@@ -108,7 +108,7 @@ def list_anti_cheat_logs(
     plugin, *, ranks: list, existing_subscription_checker: Callable[[dict], bool],
     limit: int=DETAIL_SECTION_LIMIT, read_only: bool=False, _api,
 ) -> dict:
-    """返回观察日志列表；只读模式仅在内存中修正、去重和截断。"""
+    """返回待定日志列表；只读模式仅在内存中修正、去重和截断。"""
     if not read_only:
         _api.archive_service.remove_legacy_observation_completed_archives(plugin)
     logs = _api.storage.read_anti_cheat_logs(plugin)

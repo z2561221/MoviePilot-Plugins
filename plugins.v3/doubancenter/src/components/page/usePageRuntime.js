@@ -173,14 +173,14 @@ export function usePageRuntime({ api, pluginId, nativeSubscribe, hostSdk = () =>
         path: `subscribe_history?page=${historyData.value.page}&page_size=${historyData.value.page_size}`,
         apply: value => { if (value) historyData.value = value },
       },
-      { label: '观察日志', path: 'anti_cheat_logs', apply: value => {
+      { label: '待定日志', path: 'anti_cheat_logs', apply: value => {
         if (value) {
           const logs = Array.isArray(value) ? value : []
           cheatLogs.value = logs.filter(log => !log || !['黑名拦截', '黑名单关键词'].includes(log.reason)).slice(-5)
           blacklistEntries.value = logs.filter(log => log && ['黑名拦截', '黑名单关键词'].includes(log.reason)).slice().reverse().slice(0, 5)
         }
       } },
-      { label: '观察队列', path: 'pending_observations', apply: value => { if (value) pendingObservations.value = value } },
+      { label: '订阅待定', path: 'pending_observations', apply: value => { if (value) pendingObservations.value = value } },
       { label: '榜单快照', path: 'rank_history', apply: value => { if (value) rankHistory.value = value } },
       { label: '运行配置', path: 'config', apply: value => {
         if (value) {
@@ -311,7 +311,7 @@ export function usePageRuntime({ api, pluginId, nativeSubscribe, hostSdk = () =>
   }
 
   async function deleteAntiCheatLog(item, index) {
-    await runDelete('delete_anti_cheat_log', { time: item?.time || '', title: item?.title || '', reason: item?.reason || '' }, rowKey('log', item, index), '已删除观察日志')
+    await runDelete('delete_anti_cheat_log', { time: item?.time || '', title: item?.title || '', reason: item?.reason || '' }, rowKey('log', item, index), '已删除待定日志')
   }
 
   async function restoreArchive(item, index) {

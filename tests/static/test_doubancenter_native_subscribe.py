@@ -59,11 +59,18 @@ def test_rank_dialog_source_button_uses_douban_and_bangumi_brand_colors():
     for expose_name in ("Dashboard", "Page"):
         script = _read_exposed_asset(expose_name)
 
-        assert "color: \"info\"" in script
+        assert "sourceDescriptor" in script
         assert "function sourceButtonColor()" in script
-        assert "return '#08B810'" in script
-        assert "return '#F838A0'" in script
         assert "color: sourceButtonColor()" in script
+
+        match = re.search(
+            r"import\s+\{[^}]*\bsourceDescriptor\b[^}]*\}\s+from\s+['\"]\./([^'\"]+)['\"]",
+            script,
+        )
+        assert match, "sourceDescriptor shared asset is not imported"
+        source_script = (ASSETS_DIR / match.group(1)).read_text(encoding="utf-8")
+        assert "color: '#08B810'" in source_script
+        assert "color: '#F838A0'" in source_script
 
 
 def test_doubancenter_native_subscribe_release_version_is_consistent():

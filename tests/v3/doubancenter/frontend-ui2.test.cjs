@@ -129,6 +129,22 @@ test('Config/Page emit standard widths; thin entries use aligned toolbars and 2p
   }
 })
 
+test('configuration observation vocabulary uses the shared pending labels', () => {
+  const config = source('config/useConfigForm.js')
+  const rank = source('config/ConfigRankPane.vue')
+  const overview = source('config/ConfigOverviewPane.vue')
+  const dashboardOverview = fs.readFileSync(path.join(root, 'service/dashboard_overview.py'), 'utf8')
+  for (const text of [config, rank, overview, dashboardOverview]) {
+    assert.ok(text.includes('订阅待定'))
+    assert.doesNotMatch(text, /订阅观察|观察设置|观察队列|观察治理|待观察|防刷日志/)
+  }
+  assert.ok(rank.includes('待定区'))
+  assert.ok(overview.includes('待定日志'))
+  assert.ok(config.includes("title: '订阅待定'"))
+  assert.ok(config.includes('条待定'))
+  assert.ok(dashboardOverview.includes('进入待定'))
+})
+
 test('App top switch has independent unique label; sidebar and single-tab navigation stay compact', async () => {
   const a = await fixture('Config.vue'), b = await fixture('Config.vue')
   try {
@@ -335,7 +351,7 @@ test('Dashboard radical stream uses container-responsive posters, tabs and hidde
   assert.match(source('discovery/DiscoveryContent.vue'), /\.dc-status-badge \{ bottom: 7px; right: 7px; \}/)
   assert.ok(text.includes('全部榜单'))
   assert.ok(text.indexOf('追影时间线</div>') < text.indexOf('class="dc-rank-tabs"'))
-  for (const token of ['仅看新片', '待决观察', 'showObsDrawer && pendingObservations.length']) assert.ok(text.includes(token))
+  for (const token of ['仅看新片', '订阅待定', 'showObsDrawer && pendingObservations.length']) assert.ok(text.includes(token))
 })
 
 test('detail keeps six ordered sections, neutral headings and stats, with plugin-owned chip limits', () => {

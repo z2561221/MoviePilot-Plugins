@@ -87,7 +87,7 @@ defineProps({
     </div>
 
     <div class="dc-section dc-section--observe">
-      <div class="dc-section-title mb-2"><VIcon icon="mdi-clock-outline" size="16" class="dc-section-icon" />防刷榜决策台 <span class="text-caption font-weight-regular text-medium-emphasis">（待自动订阅 {{ page.pendingObservations.length }} 条）</span></div>
+      <div class="dc-section-title mb-2"><VIcon icon="mdi-clock-outline" size="16" class="dc-section-icon" />订阅待定 <span class="text-caption font-weight-regular text-medium-emphasis">（待自动订阅 {{ page.pendingObservations.length }} 条）</span></div>
       <div v-if="page.pendingObservations && page.pendingObservations.length" class="dc-history-list">
         <div v-for="(item, i) in page.pendingObservations" :key="item.unique || i" class="dc-history-row dc-observation-row dc-history-row--clickable" @click="page.showActionDialog(item.rank_key, item)">
           <div class="dc-observation-poster"><VImg v-if="item.poster" :src="page.toPosterThumbnail(item.poster)" cover /><VIcon v-else icon="mdi-clock-outline" size="18" /></div>
@@ -104,7 +104,7 @@ defineProps({
           </div>
         </div>
       </div>
-      <div v-else-if="!page.loading" class="text-center text-medium-emphasis py-4 text-caption">暂无观察期条目</div>
+      <div v-else-if="!page.loading" class="text-center text-medium-emphasis py-4 text-caption">暂无订阅待定条目</div>
     </div>
 
     <div class="dc-section dc-section--history">
@@ -129,16 +129,16 @@ defineProps({
     </div>
 
     <div class="dc-section dc-section--logs">
-      <div class="dc-section-title mb-2"><VIcon icon="mdi-text-box-search-outline" size="16" class="dc-section-icon" />观察日志 <span class="text-caption font-weight-regular text-medium-emphasis">（最近 {{ page.cheatLogs.length }} 条）</span></div>
+      <div class="dc-section-title mb-2"><VIcon icon="mdi-text-box-search-outline" size="16" class="dc-section-icon" />待定日志 <span class="text-caption font-weight-regular text-medium-emphasis">（最近 {{ page.cheatLogs.length }} 条）</span></div>
       <div v-if="page.cheatLogs && page.cheatLogs.length" class="dc-history-list">
         <div v-for="(log, i) in page.cheatLogs.slice().reverse()" :key="i" class="dc-history-row dc-status-row">
           <VAvatar rounded="sm" class="dc-history-poster mr-2 flex-shrink-0"><VImg v-if="log.poster" :src="page.toPosterThumbnail(log.poster)" cover /><VIcon v-else icon="mdi-filmstrip" size="14" /></VAvatar>
-          <div class="dc-history-info"><div class="dc-history-title">{{ log.title }}</div><div class="dc-history-meta"><VChip size="x-small" :style="page.rankChipStyle(log.rank_key)" variant="tonal" class="dc-rank-chip mr-1">{{ log.rank_name || log.rank_key || '观察日志' }}</VChip><span class="text-caption text-medium-emphasis">{{ log.time ? log.time.split(' ')[0] : '' }}</span></div></div>
-          <VChip size="x-small" color="warning" variant="tonal" class="dc-row-status">{{ log.reason || '观察日志' }}</VChip>
-          <VBtn :disabled="!canManage" icon="mdi-delete-outline" variant="text" size="x-small" color="error" class="dc-row-action" :loading="page.actionKey === page.rowKey('log', log, i)" @click="page.deleteAntiCheatLog(log, i)" title="删除观察日志" aria-label="删除观察日志" />
+          <div class="dc-history-info"><div class="dc-history-title">{{ log.title }}</div><div class="dc-history-meta"><VChip size="x-small" :style="page.rankChipStyle(log.rank_key)" variant="tonal" class="dc-rank-chip mr-1">{{ log.rank_name || log.rank_key || '待定日志' }}</VChip><span class="text-caption text-medium-emphasis">{{ log.time ? log.time.split(' ')[0] : '' }}</span></div></div>
+          <VChip size="x-small" color="warning" variant="tonal" class="dc-row-status">{{ log.reason || '待定日志' }}</VChip>
+          <VBtn :disabled="!canManage" icon="mdi-delete-outline" variant="text" size="x-small" color="error" class="dc-row-action" :loading="page.actionKey === page.rowKey('log', log, i)" @click="page.deleteAntiCheatLog(log, i)" title="删除待定日志" aria-label="删除待定日志" />
         </div>
       </div>
-      <div v-else-if="!page.loading" class="text-center text-medium-emphasis py-4 text-caption">暂无观察日志</div>
+      <div v-else-if="!page.loading" class="text-center text-medium-emphasis py-4 text-caption">暂无待定日志</div>
     </div>
   </template>
 

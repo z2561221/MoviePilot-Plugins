@@ -12,11 +12,11 @@ const selection = useSingleLineSelection(() => props.config.form.observe_rank_ke
   <div v-show="config.activeSub === 'basic'" class="dc-pane">
     <div class="dc-section-heading"><div class="dc-section-title">基础设置</div>
       <VMenu :close-on-content-click="false"><template #activator="{ props: helpProps }"><VBtn v-bind="helpProps" variant="text" size="small" title="榜单订阅说明" aria-label="榜单订阅说明">?</VBtn></template>
-        <VCard class="pa-3" max-width="360">周期使用五段 Cron；一次性任务在保存配置后按现有调度执行。新条目进入观察区时通知，同一观察期不重复发送；Telegram 支持订阅或移除，其他渠道可打开观察区处理。RSSHub 默认 https://rsshub.ddsrem.com，所有榜单共用；订阅用户名统一为「豆瓣中心」。</VCard>
+        <VCard class="pa-3" max-width="360">周期使用五段 Cron；一次性任务在保存配置后按现有调度执行。新条目进入订阅待定区时通知，同一观察期不重复发送；Telegram 支持订阅或移除，其他渠道可打开订阅待定区处理。RSSHub 默认 https://rsshub.ddsrem.com，所有榜单共用；订阅用户名统一为「豆瓣中心」。</VCard>
       </VMenu>
     </div>
     <div class="dc-switch-group">
-      <div class="dc-switch-row"><span :id="controlId + '-notify'">发送观察通知</span><VSwitch v-model="config.form.notify" :aria-labelledby="controlId + '-notify'" color="success" density="compact" inset hide-details class="dc-switch-control" /></div>
+      <div class="dc-switch-row"><span :id="controlId + '-notify'">发送订阅待定通知</span><VSwitch v-model="config.form.notify" :aria-labelledby="controlId + '-notify'" color="success" density="compact" inset hide-details class="dc-switch-control" /></div>
       <div class="dc-switch-row"><span :id="controlId + '-onlyonce'">保存后运行一次</span><VSwitch v-model="config.form.onlyonce" :aria-labelledby="controlId + '-onlyonce'" color="success" density="compact" inset hide-details class="dc-switch-control" /></div>
     </div>
     <VRow class="dc-form-grid">
@@ -99,9 +99,9 @@ const selection = useSingleLineSelection(() => props.config.form.observe_rank_ke
   </div>
 
   <div v-show="config.activeSub === 'filter'" class="dc-pane">
-    <div class="dc-section-heading"><div class="dc-section-title">观察设置</div>
-      <VMenu :close-on-content-click="false"><template #activator="{ props: helpProps }"><VBtn v-bind="helpProps" variant="text" size="small" title="观察筛选说明" aria-label="观察筛选说明">?</VBtn></template>
-        <VCard class="pa-3" max-width="360">选中的榜单先进入观察队列，达到观察期后再订阅；观察期为 0 时不启用。黑名单一行一个，标题包含任一片段则跳过订阅，例如「综艺」会匹配包含它的剧名。</VCard>
+    <div class="dc-section-heading"><div class="dc-section-title">订阅待定</div>
+      <VMenu :close-on-content-click="false"><template #activator="{ props: helpProps }"><VBtn v-bind="helpProps" variant="text" size="small" title="订阅待定说明" aria-label="订阅待定说明">?</VBtn></template>
+        <VCard class="pa-3" max-width="360">选中的榜单先进入订阅待定区，达到观察期后再订阅；观察期为 0 时不启用。黑名单一行一个，标题包含任一片段则跳过订阅，例如「综艺」会匹配包含它的剧名。</VCard>
       </VMenu>
     </div>
     <VRow class="dc-form-grid">

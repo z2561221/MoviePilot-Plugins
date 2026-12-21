@@ -67,7 +67,7 @@ onUnmounted(() => {
       <VIcon icon="mdi-book-open-page-variant-outline" size="18" class="dc-dash-icon" />
       <span class="dc-dash-title">豆瓣中心</span>
       <div class="dc-dash-controls">
-        <button v-if="pendingObservations.length" type="button" class="dc-dash-obs-pill" :aria-expanded="showObsDrawer" @click="showObsDrawer = !showObsDrawer">待决观察 ({{ pendingObservations.length }})</button>
+        <button v-if="pendingObservations.length" type="button" class="dc-dash-obs-pill" :aria-expanded="showObsDrawer" @click="showObsDrawer = !showObsDrawer">订阅待定 ({{ pendingObservations.length }})</button>
         <button type="button" class="dc-dash-filter-pill" :aria-pressed="onlyNew" @click="onlyNew = !onlyNew">仅看新片</button>
         <VBtn v-if="props.allowRefresh" variant="text" size="small" prepend-icon="mdi-refresh" class="dc-dash-refresh text-none" :loading="refreshing" :disabled="!canManage" :title="canManage ? '刷新榜单' : permissionError || '刷新榜单需要管理员权限'" aria-label="刷新榜单" @click="refreshDashboard">刷新</VBtn>
       </div>
@@ -80,8 +80,8 @@ onUnmounted(() => {
       </VAlert>
       <VAlert v-if="subscribeResult" :type="subscribeResult.includes('失败') ? 'error' : 'success'" variant="tonal" class="mb-2" :text="subscribeResult" density="compact" closable @click:close="subscribeResult = ''" />
       <VAlert v-if="refreshResult" :type="refreshResult.includes('已刷新') ? 'success' : 'error'" variant="tonal" class="mb-2" :text="refreshResult" density="compact" closable @click:close="refreshResult = ''" />
-      <section v-if="showObsDrawer && pendingObservations.length" class="dc-obs-drawer" aria-label="待决观察速决抽屉">
-        <div class="dc-rank-head">待决观察速决</div>
+      <section v-if="showObsDrawer && pendingObservations.length" class="dc-obs-drawer" aria-label="订阅待定">
+        <div class="dc-rank-head">订阅待定</div>
         <div v-for="(item, i) in pendingObservations" :key="item.unique || i" class="dc-obs-row">
           <div class="dc-obs-poster"><VImg v-if="item.poster" :src="toPosterThumbnail(item.poster)" cover /><VIcon v-else icon="mdi-clock-outline" size="18" /></div>
           <div class="dc-obs-info">

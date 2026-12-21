@@ -249,7 +249,7 @@ export function useDashboardRuntime(props) {
     try {
       const response = await getPluginApi(props.api, dashboardPluginId.value, 'pending_observations', { feedback: 'silent' })
       if (!owner() || epoch !== observationEpoch) return
-      if (response?.success === false) throw new Error(response.message || '观察队列加载失败')
+      if (response?.success === false) throw new Error(response.message || '订阅待定加载失败')
       const data = normalizeApiData(response)
       pendingObservations.value = Array.isArray(data) ? data : []
     } catch (error) {

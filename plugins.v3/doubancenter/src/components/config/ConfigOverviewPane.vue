@@ -42,15 +42,15 @@ defineProps({
     <div class="dc-overview-grid">
       <div class="dc-overview-section">
         <div class="dc-section-title">待关注</div>
-        <div class="dc-kv"><span>观察队列</span><strong>{{ config.overview?.attention?.pending_observations || 0 }}</strong></div>
-        <div class="dc-kv"><span>防刷日志</span><strong>{{ config.overview?.attention?.anti_cheat_logs || 0 }}</strong></div>
+        <div class="dc-kv"><span>订阅待定</span><strong>{{ config.overview?.attention?.pending_observations || 0 }}</strong></div>
+        <div class="dc-kv"><span>待定日志</span><strong>{{ config.overview?.attention?.anti_cheat_logs || 0 }}</strong></div>
         <div class="dc-kv"><span>黑名命中</span><strong>{{ config.overview?.attention?.blacklist_hits || 0 }}</strong></div>
       </div>
       <div class="dc-overview-section">
         <div class="dc-section-title">治理概况</div>
         <div class="dc-kv"><span>忽略条目</span><strong>{{ config.overview?.governance?.ignored_observations || 0 }}</strong></div>
         <div class="dc-kv"><span>订阅记录</span><strong>{{ config.overview?.governance?.subscribe_records || 0 }}</strong></div>
-        <div class="dc-kv"><span>防刷日志</span><strong>{{ config.overview?.governance?.anti_cheat_logs || 0 }}</strong></div>
+        <div class="dc-kv"><span>待定日志</span><strong>{{ config.overview?.governance?.anti_cheat_logs || 0 }}</strong></div>
       </div>
     </div>
   </div>

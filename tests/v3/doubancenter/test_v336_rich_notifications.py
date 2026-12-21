@@ -158,7 +158,7 @@ def test_five_static_samples_have_no_io_and_no_shared_state(rich, monkeypatch):
         'observation_entry', 'observation_action', 'folio_sync', 'wish_sync', 'account_alert',
     }
     assert [item.sample.title for item in kinds] == [
-        '豆瓣中心·进入观察区', '豆瓣中心·观察操作', '豆瓣中心·观影档案同步',
+        '豆瓣中心·进入观察区', '豆瓣中心·订阅待定', '豆瓣中心·观影档案同步',
         '豆瓣中心·想看同步失败', '豆瓣中心·CK 请求失败',
     ]
     assert len({id(item.sample) for item in kinds}) == 5

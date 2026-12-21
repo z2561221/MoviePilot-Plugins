@@ -193,7 +193,7 @@ def build_observation_action_card(*, status, message, title='', rank_name='', se
         if rank_name:
             fields.append(('来源榜单', field(rank_name), False))
             variables['rank_name'] = field(rank_name)
-    return Card(notification_title('观察操作'), 'observation_action', fields=tuple(fields),
+    return Card(notification_title('订阅待定'), 'observation_action', fields=tuple(fields),
                 blocks=(('结果说明', field(message, 600), False),), variables=variables)
 
 

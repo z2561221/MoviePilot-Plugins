@@ -12,7 +12,7 @@ def build_notification_types():
         ('观察入队', '新作品进入榜单观察区', fmt.build_observation_entry_card(
             title='示例剧集', season=2, rank_name='全球口碑', days=3, deadline='2026-12-22 12:00',
             link='https://moviepilot.example/#/plugins?tab=installed&id=DoubanCenter')),
-        ('观察操作', '观察区订阅或移除操作的处理结果', fmt.build_observation_action_card(
+        ('订阅待定', '观察区订阅或移除操作的处理结果', fmt.build_observation_action_card(
             status='已完成', message='已确认订阅，观察条目已收束', title='示例剧集', season=2,
             rank_name='全球口碑', authorized=True)),
         ('观影同步', '观影档案同步成功或失败', fmt.build_folio_sync_card(
