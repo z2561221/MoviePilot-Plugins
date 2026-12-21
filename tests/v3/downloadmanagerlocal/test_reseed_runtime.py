@@ -266,6 +266,25 @@ def test_stats_storage_failure_does_not_resubmit_accepted_seed(environment):
     assert environment.stored['iyuu_pending_postprocess'] == {} and 'iyuu_stats' not in environment.stored
 
 
+def test_reseed_cache_and_stats_cleanup_runs_when_previous_recovery_fails(environment, monkeypatch):
+    """上轮续办恢复异常也必须进入统一缓存和统计收尾。"""
+    from app.plugins.downloadmanagerlocal.service import iyuu_cache
+
+    monkeypatch.setattr(iyuu, "_prepare_iyuu_caches", Mock())
+    monkeypatch.setattr(iyuu, "_resume_iyuu_postprocess", Mock(side_effect=OSError("storage unavailable")))
+    save_caches = Mock()
+    flush_stats = Mock()
+    monkeypatch.setattr(iyuu, "_save_batch_caches", save_caches)
+    monkeypatch.setattr(iyuu, "_flush_iyuu_stats", flush_stats)
+    monkeypatch.setattr(iyuu_cache, "expire_failures", Mock())
+
+    task, _ = execute(environment)
+
+    assert task["status"] == "failed"
+    save_caches.assert_called_once_with(environment.plugin, 0)
+    flush_stats.assert_called_once_with(environment.plugin)
+
+
 def test_all_completed_sources_beyond_500_are_scanned(environment, monkeypatch):
     """自动扫描覆盖超过旧工具上限的完整任务，包括暂停任务。"""
     template = dict(environment.rows[environment.source_hash])
@@ -1085,4 +1104,4 @@ def test_failure_expiry_is_formal_only_and_keeps_cooldown(environment, monkeypat
     assert environment.stored[reseed.LIMITS_KEY] == {key: now + 300}
     assert environment.additions == []
     ready.assert_not_called()
-    assert plugin.update_config.call_count == (0 if preview else 1)
+    assert plugin.update_config.call_count == (0 if preview else 2)

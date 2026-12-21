@@ -481,24 +481,24 @@ def _run_sources(execution):
     progress = _scan_progress(execution, services, sites)
     if progress and progress["services"]:
         task["scan_pending"] = True
-    iyuu._reset_iyuu_run_counters(plugin)
-    if not task["preview"]:
-        iyuu._prepare_iyuu_caches(plugin, execution.generation)
-        iyuu._resume_iyuu_postprocess(plugin, execution.generation)
-    from ..iyuu_helper import IyuuHelper
-
-    budget_key = "iyuu_" + hashlib.sha256(plugin._iyuu_token.encode()).hexdigest()
-    if float(_load(plugin, LIMITS_KEY).get(budget_key, 0)) > time.time():
-        execution.record("skipped", "IYUU 正在冷却，本轮等待")
-        return
-    plugin.iyuu_helper = plugin.iyuu_helper or IyuuHelper(plugin._iyuu_token)
-    if isinstance(plugin.iyuu_helper, IyuuHelper):
-        plugin.iyuu_helper.refresh_sites()
-    ready, _ = plugin.iyuu_helper.ensure_ready()
-    if not ready:
-        execution.cooldown(budget_key, max(60, getattr(plugin.iyuu_helper, "retry_after", 300) or 300))
-        raise ValueError("IYUU 预检失败，请检查 Token、绑定站点或冷却状态")
     try:
+        iyuu._reset_iyuu_run_counters(plugin)
+        if not task["preview"]:
+            iyuu._prepare_iyuu_caches(plugin, execution.generation)
+            iyuu._resume_iyuu_postprocess(plugin, execution.generation)
+        from ..iyuu_helper import IyuuHelper
+
+        budget_key = "iyuu_" + hashlib.sha256(plugin._iyuu_token.encode()).hexdigest()
+        if float(_load(plugin, LIMITS_KEY).get(budget_key, 0)) > time.time():
+            execution.record("skipped", "IYUU 正在冷却，本轮等待")
+            return
+        plugin.iyuu_helper = plugin.iyuu_helper or IyuuHelper(plugin._iyuu_token)
+        if isinstance(plugin.iyuu_helper, IyuuHelper):
+            plugin.iyuu_helper.refresh_sites()
+        ready, _ = plugin.iyuu_helper.ensure_ready()
+        if not ready:
+            execution.cooldown(budget_key, max(60, getattr(plugin.iyuu_helper, "retry_after", 300) or 300))
+            raise ValueError("IYUU 预检失败，请检查 Token、绑定站点或冷却状态")
         for service in services:
             if execution.stopped() or execution.limit_reached():
                 return
