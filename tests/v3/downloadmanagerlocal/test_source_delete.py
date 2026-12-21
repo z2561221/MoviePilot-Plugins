@@ -308,3 +308,25 @@ def test_disabled_cleanup_option_preserves_task_or_target_file(flag):
     runtime, job = queued(plugin, adapter, event)
     runtime.execute(job, adapter)
     assert len(adapter.tasks) == 2 and not any(call[0] == "remove" for call in adapter.calls)
+
+
+@pytest.mark.parametrize(("delete_source", "delete_torrents"), [(False, False), (False, True), (True, False), (True, True)])
+def test_source_and_torrent_deletion_switches_control_separate_effects(delete_source, delete_torrents):
+    """两个开关分别控制本地文件与下载任务，不因另一个打开而串联生效。"""
+    plugin, adapter, event = case()
+    adapter.put("local", "/seed", "dir")
+    adapter.put("local", "/seed/A.mkv")
+    adapter.source_root = lambda path: "/seed" if path.startswith("/seed/") else "/downloads"
+    for task in adapter.tasks.values():
+        task.update(save_path="/seed", files=["/seed/A.mkv"], identity=[task["id"], 100, "/seed"])
+    plugin._sync_delete_source = delete_source
+    plugin._sync_delete_torrents = delete_torrents
+
+    runtime, job = queued(plugin, adapter, event)
+    runtime.execute(job, adapter)
+
+    assert (("local", "/seed/A.mkv") not in adapter.items) is delete_source
+    removed = delete_source and delete_torrents
+    assert bool(adapter.tasks) is not removed
+    if not removed:
+        assert all(task["status"] == "paused" for task in job["plan"]["tasks"])

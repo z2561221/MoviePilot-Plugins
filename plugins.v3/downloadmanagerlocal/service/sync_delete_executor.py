@@ -166,9 +166,11 @@ class DeleteExecutor:
         if self.plugin.get_data(BLOCKS_KEY) != blocks:
             raise DeleteRejected("自动任务避让标记保存失败")
         for task in self.plan["tasks"]:
-            self._check()
             if task["status"] != "removed":
+                self._begin_write()
                 self.adapter.pause(task)
+                task["status"] = "paused"
+                self._save()
 
     def _delete_files(self):
         """按原网盘/本地顺序逐文件复核并保存，不合并删除检查点。"""

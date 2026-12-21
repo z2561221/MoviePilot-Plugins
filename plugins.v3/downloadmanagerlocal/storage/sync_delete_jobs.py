@@ -5,6 +5,8 @@ from copy import deepcopy
 from threading import RLock
 from time import time
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from ..model.sync_delete import (
     BLOCKS_KEY,
     JOBS_KEY,
@@ -177,8 +179,23 @@ class DeleteJobStore:
             failed = sum(row["state"] == "failed" for row in self._index().values())
             dismissed = 0
             for job_id, job in candidates.items():
-                self.dismiss(job_id, review_revision(job), "用户批量忽略", actor)
-                dismissed += 1
+                expected = review_revision(job)
+                try:
+                    self.dismiss(job_id, expected, "用户批量忽略", actor)
+                except (DeleteRejected, OSError, RuntimeError, TypeError, ValueError, KeyError, SQLAlchemyError) as error:
+                    try:
+                        current = self.get(job_id)
+                    except (DeleteRejected, OSError, RuntimeError, TypeError, ValueError, KeyError, SQLAlchemyError):
+                        current = None
+                    resolution = current.get("resolution") if isinstance(current, dict) else None
+                    if (isinstance(current, dict) and current.get("state") == "dismissed"
+                            and isinstance(resolution, dict) and resolution.get("action") == "dismiss"
+                            and resolution.get("reviewed_revision") == expected and resolution.get("actor") == actor):
+                        dismissed += 1
+                    else:
+                        logger.warning("同步删除批量忽略部分记录未确认（%s）", type(error).__name__)
+                else:
+                    dismissed += 1
             return {"dismissed": dismissed, "skipped": failed - dismissed}
 
     def _save_index(self, index):

@@ -6,7 +6,7 @@ from time import time
 from uuid import uuid4
 
 from ..adapter.auto_delete import public_snapshot, safe_error
-from ..model.auto_delete import Snapshot, digest
+from ..model.auto_delete import TERMINAL_STATES, Snapshot, digest
 from ..storage.auto_delete_jobs import StorageError
 from .auto_delete_matcher import match_rule
 from .auto_delete_relations import capture_relations, retire_relations
@@ -274,6 +274,9 @@ def release_jobs(runtime, job_ids, restore=False):
     originals = [runtime.store.get(job_id) for job_id in dict.fromkeys(job_ids)]
     results = []
     for original in originals:
+        if isinstance(original, dict) and original.get("state") in TERMINAL_STATES:
+            results.append(original)
+            continue
         job = original
         try:
             with operation_guard(runtime, recovery=True):

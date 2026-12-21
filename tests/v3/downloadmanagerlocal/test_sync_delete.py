@@ -288,6 +288,36 @@ def test_task_protection_prevents_skipped_and_malformed_protection_fails_closed(
     assert side_effect_rejection(candidate, ["unreadable"])
 
 
+def test_pause_side_effect_stays_tracked_after_protection_owner_changes():
+    """暂停后即使避让标记改了归属，失败任务仍须保留人工核验门禁。"""
+    from app.plugins.downloadmanagerlocal.model.sync_delete import BLOCKS_KEY
+    from app.plugins.downloadmanagerlocal.model.sync_delete_review import (
+        side_effect_rejection,
+    )
+
+    plugin, adapter = Plugin(), Adapter()
+    runtime, job = queued(plugin)
+    original_pause = adapter.pause
+
+    def pause_then_transfer_ownership(task):
+        """模拟外部自动删除接管保护后，本次执行器立即中断。"""
+        original_pause(task)
+        blocks = plugin.get_data(BLOCKS_KEY) or {}
+        key = task["downloader"] + "::" + task["id"]
+        blocks[key]["job_id"] = "new-owner"
+        plugin.save_data(BLOCKS_KEY, blocks)
+        raise DeleteSkipped("暂停后需中断复核")
+
+    adapter.pause = pause_then_transfer_ownership
+    with pytest.raises(DeleteSkipped):
+        runtime.execute(job, adapter)
+
+    blocks = plugin.get_data(BLOCKS_KEY) or {}
+    assert blocks[next(iter(blocks))]["job_id"] == "new-owner"
+    assert job["side_effects_started"] is True
+    assert side_effect_rejection(job, blocks)
+
+
 def test_retryable_and_rejected_remain_distinct_for_legacy_catchers():
     assert issubclass(DeleteRetryable, DeleteRejected)
     assert issubclass(DeleteSkipped, DeleteRejected)

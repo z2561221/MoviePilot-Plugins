@@ -410,6 +410,21 @@ def test_identity_change_prevents_restore(monkeypatch):
     assert job.id in runtime.store.blocks()
 
 
+def test_repeated_release_keeps_terminal_job_released(monkeypatch):
+    """重复解除不能因保护已移除而把 released 终态改回 review。"""
+    _, runtime, adapter, _ = setup_runtime(monkeypatch, seed_hours_min=168)
+    job = runtime.run(now=1000).items[0]
+
+    first = release_jobs(runtime, [job.id])
+    second = release_jobs(runtime, [job.id])
+
+    assert first[0]["state"] == "released"
+    assert second[0]["state"] == "released"
+    assert runtime.store.get(job.id)["state"] == "released"
+    assert job.id not in runtime.store.blocks()
+    assert adapter.actions == ["pause"]
+
+
 def test_release_after_scan_invalidates_the_stale_execution(monkeypatch):
     """已解除保护的任务不能被扫描时缓存的 approved 摘要重新执行。"""
     plugin, runtime, adapter, _ = setup_runtime(monkeypatch, name_include="Example")

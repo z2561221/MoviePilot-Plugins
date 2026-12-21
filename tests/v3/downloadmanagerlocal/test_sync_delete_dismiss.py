@@ -179,6 +179,35 @@ def test_admin_can_bulk_dismiss_only_currently_safe_failed_records():
     assert plugin.data["QB1-source"]["to_download_id"] == "target"
 
 
+def test_bulk_dismiss_reports_confirmed_partial_success(monkeypatch):
+    """一条保存失败不能抹掉此前已忽略的数量或假报全失败。"""
+    plugin, client = fixture()
+    plugin.data[JOBS_KEY] = {"first": failed_job("first"), "second": failed_job("second")}
+    with client:
+        history = client.get("/sync_delete/history?pending_only=true").json()
+    assert set(history["dismissible_revisions"]) == {"first", "second"}
+
+    original = DeleteJobStore.dismiss
+
+    def fail_second(store, job_id, expected_revision, reason, actor):
+        """模拟第二条独立记录保存拒绝，第一条已经确认落盘。"""
+        if job_id == "second":
+            raise DeleteRejected("第二条状态保存未确认")
+        return original(store, job_id, expected_revision, reason, actor)
+
+    monkeypatch.setattr(DeleteJobStore, "dismiss", fail_second)
+    with client:
+        result = client.post("/sync_delete/dismiss_all", json={
+            "expected_revisions": history["dismissible_revisions"],
+        }).json()
+
+    assert result["success"] is True
+    assert result["data"] == {"dismissed": 1, "skipped": 1}
+    store = DeleteJobStore(plugin)
+    assert store.get("first")["state"] == "dismissed"
+    assert store.get("second")["state"] == "failed"
+
+
 def test_bulk_dismiss_requires_admin_and_rejects_stale_candidate_set():
     plugin, client = fixture(admin=False)
     payload = {"expected_revisions": {"old": review_revision(failed_job())}}
