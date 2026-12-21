@@ -13,6 +13,7 @@ export function useHistoryPagination() {
   let activePageSize
   let lastRead
   let retryRequest
+  let retrying = false
 
   function cancel() {
     const previous = active
@@ -20,6 +21,7 @@ export function useHistoryPagination() {
     previous?.abort()
     state.loading = false
     retryRequest = undefined
+    retrying = false
     lastRead = undefined
   }
 
@@ -29,7 +31,7 @@ export function useHistoryPagination() {
     state.scrollRevision++
   }
 
-  async function load(read, { page = state.page, scroll = false, pageSize = state.pageSize } = {}) {
+  async function load(read, { page = state.page, scroll = false, pageSize = state.pageSize, retry = false } = {}) {
     active?.abort()
     const request = new AbortController()
     active = request
@@ -37,6 +39,7 @@ export function useHistoryPagination() {
     activePageSize = nextSize
     lastRead = read
     retryRequest = undefined
+    retrying = retry
     state.loading = true
     state.error = ''
     const owns = () => active === request
@@ -56,20 +59,23 @@ export function useHistoryPagination() {
     } catch (cause) {
       if (owns() && !isApiRequestCancellation(cause)) {
         state.error = cause?.message || '读取记录失败'
-        retryRequest = () => load(read, { page, scroll, pageSize: nextSize })
+        retryRequest = () => load(read, { page, scroll, pageSize: nextSize, retry: true })
       }
     } finally {
       if (owns()) {
         active = undefined
+        retrying = false
         state.loading = false
       }
     }
   }
 
   function changePageSize(value) {
+    // An error banner changes the measured height without changing the user's page.
+    if (state.error || retrying) return
     const pageSize = normalizePageSize(value)
     if (pageSize === state.pageSize && (!state.loading || activePageSize === pageSize)) return
-    if (lastRead) return load(lastRead, { page: 1, scroll: true, pageSize })
+    if (lastRead) return load(lastRead, { page: state.page, scroll: true, pageSize })
     if (!state.data) state.pageSize = pageSize
   }
 

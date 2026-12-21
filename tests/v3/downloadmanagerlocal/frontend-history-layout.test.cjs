@@ -249,6 +249,35 @@ test('configuration keeps three columns at desktop container widths and only scr
   assert.equal(rules.find(rule => rule.selector === '.dm-ui .dm-window--overview::-webkit-scrollbar').values.display, 'none')
 })
 
+test('error bar height changes cannot replace a failed page or restart requests during retry', async () => {
+  const scope = effectScope()
+  const history = scope.run(useHistoryPagination)
+  const requests = []
+  let resume
+  try {
+    await history.load(async () => ({ total: 100, items: ['saved'] }), { page: 2, pageSize: 8 })
+    const read = async (page, signal, size) => {
+      requests.push([page, size])
+      if (requests.length === 1) throw new Error('读取失败')
+      if (requests.length === 2) await new Promise(resolve => { resume = resolve })
+      assert.equal(signal.aborted, false)
+      return { total: 100, items: ['new'] }
+    }
+    await history.load(read, { page: 3, scroll: true })
+    history.changePageSize(7)
+    assert.deepEqual(requests, [[3, 8]])
+    assert.equal(history.state.page, 2)
+    const retry = history.retry()
+    history.changePageSize(7)
+    history.changePageSize(8)
+    resume()
+    await retry
+    assert.deepEqual(requests, [[3, 8], [3, 8]])
+    assert.equal(history.state.page, 3)
+    assert.equal(history.state.error, '')
+  } finally { scope.stop() }
+})
+
 test('failed adaptive resize retains the confirmed page size and retries the intended new capacity', async () => {
   const scope = effectScope()
   const history = scope.run(useHistoryPagination)

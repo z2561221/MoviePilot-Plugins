@@ -40,8 +40,9 @@ let requestedSize
 function recalculatePageSize() {
   if (disposed || !panel.value?.clientWidth || !body.value?.clientHeight) return
   desktop.value = panel.value.clientWidth > 760 && (!window.innerWidth || window.innerWidth > 760)
+  if (props.pagination.error) return
   const nextSize = desktop.value ? calculateHistoryPageSize(body.value.clientHeight) : HISTORY_PAGE_SIZE
-  if (nextSize === requestedSize && (props.pagination.loading || pageSize.value === nextSize || props.pagination.error)) return
+  if (nextSize === requestedSize && (props.pagination.loading || pageSize.value === nextSize)) return
   requestedSize = nextSize
   if (nextSize !== pageSize.value || props.pagination.loading) emit('page-size', nextSize)
 }
