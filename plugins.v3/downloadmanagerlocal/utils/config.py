@@ -246,7 +246,7 @@ def normalize_speed_monitor_config(config: dict | None) -> dict:
             source.get("speed_monitor_tolerance"), 1.5, min_exclusive=1.0
         ),
         "speed_monitor_min_samples": safe_int(
-            source.get("speed_monitor_min_samples"), 5, 1, 100
+            source.get("speed_monitor_min_samples"), 5, 1, 20
         ),
         "speed_monitor_interval_seconds": safe_int(
             source.get("speed_monitor_interval_seconds"), 30, 10, 300

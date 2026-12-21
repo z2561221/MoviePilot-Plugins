@@ -2,6 +2,7 @@
 
 import logging
 from collections import defaultdict
+from dataclasses import replace
 
 from ..adapter.upload_limit import (
     expected_torrent_upload_settings,
@@ -31,6 +32,7 @@ def _applied(record, expected, desired_kib, timestamp):
 def apply_torrent_limits(tasks, contexts, records, desired_limits, timestamp, checkpoint, errors):
     """按下载器与额度合并请求，分块失败归属每项且不盲目重发。"""
     groups = defaultdict(list)
+    failed_downloaders = set()
     for key, snapshot in tasks.items():
         if snapshot.downloader_id not in contexts:
             continue
@@ -52,10 +54,13 @@ def apply_torrent_limits(tasks, contexts, records, desired_limits, timestamp, ch
                                                      [snapshot.torrent_hash for _, snapshot in batch], desired)
             except Exception as error:
                 checkpoint()
+                failed_downloaders.add(downloader_id)
                 for _, snapshot in batch:
                     errors[downloader_id].append(f"{snapshot.torrent_hash}: {error}")
                 logger.exception("上传限速批量写入下载器 %s 失败，涉及 %s 个任务", downloader_id, len(batch))
                 continue
             for key, _ in batch:
                 _applied(records[key], applied, desired, timestamp)
+                tasks[key] = replace(tasks[key], upload_settings=applied)
             checkpoint()
+    return failed_downloaders

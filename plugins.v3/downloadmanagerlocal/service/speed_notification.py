@@ -352,6 +352,10 @@ def settle_speed_alert(plugin, runtime, alert, generation):
                 return False
             if ref not in telegram_refs(*done):
                 result = retire_telegram(plugin, ref, card, marked="已标记恢复" if recovered else "已标记完成")
+                if result == "未能更新":
+                    with guard:
+                        work["delivery_error"] = "telegram_retract_failed"
+                    return True
                 done.append({**ref, "result": result})
                 with guard:
                     work["retired"] = list(done)

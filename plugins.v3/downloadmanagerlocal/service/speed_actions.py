@@ -292,9 +292,21 @@ def process_speed_message_action(
         now=observed_at,
     )
     if not validation.accepted:
+        expired_alert = False
         if validation.reason == "expired":
             with runtime.session_lock(session_key):
-                alert.pop("confirmation_nonce", None)
+                if alert.get("status") in {"notified", "confirming"}:
+                    _mark_alert(
+                        alert,
+                        status="expired",
+                        action="confirmation_expired",
+                        now=observed_at,
+                    )
+                    expired_alert = True
+                else:
+                    alert.pop("confirmation_nonce", None)
+            if expired_alert and not operation_stopped(plugin, generation):
+                persist_speed_monitor_runtime(plugin, runtime, observed_at)
         reply = event_data if validation.reason == "expired" else {
             "source": event_data.get("source"), "channel": event_data.get("channel")}
         _post_action_card(
@@ -399,7 +411,12 @@ def process_speed_message_action(
                         "delete_file": True,
                         "completed_at": observed_at,
                     }
-                    alert["last_action"] = "confirm_delete"
+                    _mark_alert(
+                        alert,
+                        status="deleted",
+                        action="confirm_delete",
+                        now=observed_at,
+                    )
                     title = "✅ 下载中心 · 删除请求已执行"
                     text = f"已通知 {field(session.downloader_id, 48)} 删除该种子及本地全部数据。"
                 except StaleSpeedAlert as error:

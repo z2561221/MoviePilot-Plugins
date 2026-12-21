@@ -54,8 +54,18 @@ def _read(torrent: Any, *names: str, default: Any = None) -> Any:
     for name in names:
         if isinstance(torrent, dict) and name in torrent:
             return torrent.get(name)
-        if hasattr(torrent, name):
+        getter = getattr(torrent, "get", None)
+        if callable(getter):
+            try:
+                value = getter(name)
+            except (KeyError, TypeError):
+                value = None
+            if value is not None:
+                return value
+        try:
             return getattr(torrent, name)
+        except (AttributeError, KeyError):
+            continue
     return default
 
 
@@ -116,6 +126,26 @@ def normalize_torrent(torrent: Any, downloader_id: str, downloader_type: str) ->
     downloaded_bytes = int(_number(_read(
         torrent, "downloaded", "downloaded_ever", "downloadedEver", default=0,
     )))
+    normalized_type = str(downloader_type or "").lower()
+    wanted_remaining = None
+    wanted_size = None
+    if normalized_type == "qbittorrent":
+        wanted_size = _read(torrent, "size", default=None)
+        wanted_remaining = _read(torrent, "amount_left", default=None)
+    elif normalized_type == "transmission":
+        wanted_size = _read(torrent, "sizeWhenDone", "size_when_done", default=None)
+        wanted_remaining = _read(torrent, "leftUntilDone", "left_until_done", default=None)
+    if wanted_size is not None:
+        total_bytes = int(_number(wanted_size))
+    if wanted_remaining is not None:
+        if wanted_size is None:
+            total_bytes = max(total_bytes, int(_number(wanted_remaining)))
+        remaining = min(total_bytes, int(_number(wanted_remaining)))
+        downloaded_bytes = max(0, total_bytes - remaining)
+    elif wanted_size is not None:
+        progress = _read(torrent, "progress", "percentDone", "percent_done", default=None)
+        if progress is not None:
+            downloaded_bytes = round(total_bytes * min(1.0, _number(progress)))
     added_at = _timestamp(_read(
         torrent, "added_on", "added_date", "date_added", "addedDate", "dateAdded", default=0,
     ))
@@ -127,7 +157,7 @@ def normalize_torrent(torrent: Any, downloader_id: str, downloader_type: str) ->
     ))
     return TorrentSnapshot(
         downloader_id=str(downloader_id or ""),
-        downloader_type=str(downloader_type or "").lower(),
+        downloader_type=normalized_type,
         torrent_hash=str(torrent_hash or "").lower(),
         name=str(name or ""),
         category=str(category or ""),

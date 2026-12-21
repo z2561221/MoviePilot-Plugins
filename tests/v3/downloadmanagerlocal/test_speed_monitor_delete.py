@@ -312,7 +312,8 @@ def test_unauthorized_expired_terminal_and_repeated_callbacks_are_idempotent():
     assert plugin.messages[-1]["original_message_id"] is None
     _process(actions, plugin, "delete", now=200)
     assert "[qb-main] Example" in plugin.messages[-1]["text"]
-    assert runtime.alerts["qb-main:abc123:1"]["status"] == "notified"
+    assert runtime.alerts["qb-main:abc123:1"]["status"] == "expired"
+    assert "confirmation_nonce" not in runtime.alerts["qb-main:abc123:1"]
     assert downloader.delete_calls == []
 
     runtime.sessions["qb-main:abc123"].status = "completed"

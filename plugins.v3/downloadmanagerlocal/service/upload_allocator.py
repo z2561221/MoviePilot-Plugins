@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import math
 from collections import defaultdict
+from fractions import Fraction
 from typing import Iterable, Optional
 
 from ..model.upload_limit import UploadPool
 
 
-_EPSILON = 1e-9
 _PROBE_TARGET_KIB = 8
 _PROBE_CONCURRENCY_SLOT_KIB = 4
 _PROBE_HOLD_CYCLES = 2
@@ -106,9 +105,9 @@ def estimate_task_demand_kib(
         return None
     if current_bps <= 0:
         return None
-    if current_bps >= previous * 1024 * 0.8:
+    if current_bps * 5 >= previous * 1024 * 4:
         return None
-    return max(1, int(math.ceil(current_bps / 1024 * 1.25)))
+    return max(1, (current_bps * 5 + 4095) // 4096)
 
 
 def aggregate_pool_demand_kib(
@@ -190,68 +189,68 @@ def allocate_site_pools(
     if not pool_map:
         return {}
     remaining_downloader = {
-        key: float(max(0, int(value or 0)))
+        key: Fraction(max(0, int(value or 0)))
         for key, value in downloader_caps_kib.items()
     }
     remaining_site = {
-        key: float(max(0, int(value or 0)))
+        key: Fraction(max(0, int(value or 0)))
         for key, value in site_caps_kib.items()
         if int(value or 0) > 0
     }
     remaining_demand = {
-        key: (None if pool.demand_kib is None else float(max(0, pool.demand_kib)))
+        key: (None if pool.demand_kib is None else Fraction(max(0, int(pool.demand_kib))))
         for key, pool in pool_map.items()
     }
-    allocations = {key: 0.0 for key in pool_map}
+    allocations = dict.fromkeys(pool_map, Fraction(0))
     active = {
         key for key, pool in pool_map.items()
-        if remaining_downloader.get(pool.downloader_id, 0.0) > _EPSILON
-        and remaining_site.get(pool.site_key, 1.0) > _EPSILON
-        and (remaining_demand[key] is None or remaining_demand[key] > _EPSILON)
+        if remaining_downloader.get(pool.downloader_id, 0) > 0
+        and remaining_site.get(pool.site_key, 1) > 0
+        and (remaining_demand[key] is None or remaining_demand[key] > 0)
     }
 
-    for _ in range(max(12, len(pool_map) * 6)):
+    # 每轮至少耗尽一个站点/下载器/有限需求，迭代数受池数量约束。
+    for _ in range(len(pool_map) + 1):
         if not active:
             break
         by_downloader: dict[str, list[str]] = defaultdict(list)
         for key in active:
             by_downloader[pool_map[key].downloader_id].append(key)
-        proposals: dict[str, float] = {}
+        proposals: dict[str, Fraction] = {}
         for downloader_id, keys in by_downloader.items():
-            capacity = remaining_downloader.get(downloader_id, 0.0)
-            if capacity <= _EPSILON:
+            capacity = remaining_downloader.get(downloader_id, Fraction(0))
+            if capacity <= 0:
                 continue
             for key in keys:
                 proposals[key] = capacity / len(keys)
-        if not proposals or max(proposals.values()) <= _EPSILON:
+        if not proposals or max(proposals.values()) <= 0:
             break
 
-        site_scales: dict[str, float] = {}
-        proposed_by_site: dict[str, float] = defaultdict(float)
+        site_scales: dict[str, Fraction] = {}
+        proposed_by_site: dict[str, Fraction] = defaultdict(Fraction)
         for key, proposal in proposals.items():
             proposed_by_site[pool_map[key].site_key] += proposal
         for site_key, proposal in proposed_by_site.items():
             if site_key not in remaining_site:
-                site_scales[site_key] = 1.0
+                site_scales[site_key] = Fraction(1)
                 continue
             site_scales[site_key] = min(
-                1.0,
-                remaining_site[site_key] / proposal if proposal > _EPSILON else 0.0,
+                Fraction(1), remaining_site[site_key] / proposal,
             )
 
-        increments: dict[str, float] = {}
+        increments: dict[str, Fraction] = {}
         for key, proposal in proposals.items():
-            increment = proposal * site_scales.get(pool_map[key].site_key, 1.0)
+            increment = proposal * site_scales.get(pool_map[key].site_key, Fraction(1))
             demand = remaining_demand[key]
             if demand is not None:
                 increment = min(increment, demand)
-            if increment > _EPSILON:
+            if increment > 0:
                 increments[key] = increment
         if not increments:
             break
 
-        downloader_used: dict[str, float] = defaultdict(float)
-        site_used: dict[str, float] = defaultdict(float)
+        downloader_used: dict[str, Fraction] = defaultdict(Fraction)
+        site_used: dict[str, Fraction] = defaultdict(Fraction)
         for key, increment in increments.items():
             allocations[key] += increment
             pool = pool_map[key]
@@ -259,20 +258,20 @@ def allocate_site_pools(
             site_used[pool.site_key] += increment
             demand = remaining_demand[key]
             if demand is not None:
-                remaining_demand[key] = max(0.0, demand - increment)
+                remaining_demand[key] = max(Fraction(0), demand - increment)
         for downloader_id, used in downloader_used.items():
             remaining_downloader[downloader_id] = max(
-                0.0, remaining_downloader.get(downloader_id, 0.0) - used
+                Fraction(0), remaining_downloader.get(downloader_id, Fraction(0)) - used,
             )
         for site_key, used in site_used.items():
             if site_key in remaining_site:
-                remaining_site[site_key] = max(0.0, remaining_site[site_key] - used)
+                remaining_site[site_key] = max(Fraction(0), remaining_site[site_key] - used)
 
         active = {
             key for key in active
-            if remaining_downloader.get(pool_map[key].downloader_id, 0.0) > _EPSILON
-            and remaining_site.get(pool_map[key].site_key, 1.0) > _EPSILON
-            and (remaining_demand[key] is None or remaining_demand[key] > _EPSILON)
+            if remaining_downloader.get(pool_map[key].downloader_id, 0) > 0
+            and remaining_site.get(pool_map[key].site_key, 1) > 0
+            and (remaining_demand[key] is None or remaining_demand[key] > 0)
         }
 
     return _integerize_pool_allocations(
@@ -375,58 +374,32 @@ def _allocate_task_limits_core(
     if total <= 0:
         return {key: 0 for key in keys}
     rotated = _rotate(keys, cycle)
-    order = {key: index for index, key in enumerate(rotated)}
-    remaining = float(total)
-    active = set(keys)
-    allocations = {key: 0.0 for key in keys}
     demand_remaining = {
-        key: (None if demands_kib[key] is None else float(max(0, demands_kib[key] or 0)))
+        key: (None if demands_kib[key] is None else max(0, int(demands_kib[key] or 0)))
         for key in keys
     }
-    for _ in range(max(8, len(keys) * 3)):
-        if not active or remaining <= _EPSILON:
-            break
-        share = remaining / len(active)
+    result = dict.fromkeys(keys, 0)
+    active = [key for key in rotated if demand_remaining[key] is None or demand_remaining[key] > 0]
+    remaining = total
+    while active and remaining > 0:
+        share, residual = divmod(remaining, len(active))
         capped = [
             key for key in active
-            if demand_remaining[key] is not None
-            and demand_remaining[key] <= share + _EPSILON
+            if demand_remaining[key] is not None and demand_remaining[key] <= share
         ]
-        if not capped:
-            for key in active:
-                allocations[key] += share
-            remaining = 0.0
-            break
-        used = 0.0
-        for key in capped:
-            amount = max(0.0, demand_remaining[key] or 0.0)
-            allocations[key] += amount
-            used += amount
-            active.remove(key)
-        remaining = max(0.0, remaining - used)
-
-    result = {key: int(math.floor(value + _EPSILON)) for key, value in allocations.items()}
-    residual = total - sum(result.values())
-    candidates = sorted(
-        keys,
-        key=lambda key: (
-            -(allocations[key] - math.floor(allocations[key])),
-            order[key],
-        ),
-    )
-    while residual > 0:
-        progressed = False
-        for key in candidates:
-            demand = demands_kib[key]
-            if demand is not None and result[key] >= max(0, int(demand)):
-                continue
-            result[key] += 1
-            residual -= 1
-            progressed = True
-            if residual <= 0:
-                break
-        if not progressed:
-            break
+        if capped:
+            for key in capped:
+                amount = demand_remaining[key]
+                result[key] += amount
+                remaining -= amount
+                active.remove(key)
+            continue
+        for key in active:
+            amount = share + int(residual > 0)
+            if residual > 0:
+                residual -= 1
+            result[key] += amount
+        remaining = 0
     return result
 
 
@@ -454,15 +427,13 @@ def _schedule_occurrence_before(
 
 def _integerize_pool_allocations(
     pools: dict[str, UploadPool],
-    allocations: dict[str, float],
+    allocations: dict[str, Fraction],
     downloader_caps_kib: dict[str, int],
     site_caps_kib: dict[str, int],
 ) -> dict[str, int]:
-    """把浮点站点池额度收敛为不突破任一硬约束的整数 KiB/s。"""
-    result = {
-        key: max(0, int(math.floor(value + _EPSILON)))
-        for key, value in allocations.items()
-    }
+    """按精确小数余量排序，一次补齐不超过池数量的整数残差。"""
+    result = {key: max(0, value.numerator // value.denominator)
+              for key, value in allocations.items()}
     downloader_used: dict[str, int] = defaultdict(int)
     site_used: dict[str, int] = defaultdict(int)
     for key, value in result.items():
@@ -472,28 +443,28 @@ def _integerize_pool_allocations(
     candidates = sorted(
         pools,
         key=lambda key: (
-            -(allocations[key] - math.floor(allocations[key])),
+            -(allocations[key] - result[key]),
             key,
         ),
     )
-    while True:
-        progressed = False
-        for key in candidates:
-            pool = pools[key]
-            downloader_cap = max(0, int(downloader_caps_kib.get(pool.downloader_id, 0) or 0))
-            if downloader_used[pool.downloader_id] >= downloader_cap:
-                continue
-            site_cap = max(0, int(site_caps_kib.get(pool.site_key, 0) or 0))
-            if site_cap and site_used[pool.site_key] >= site_cap:
-                continue
-            if pool.demand_kib is not None and result[key] >= max(0, pool.demand_kib):
-                continue
-            result[key] += 1
-            downloader_used[pool.downloader_id] += 1
-            site_used[pool.site_key] += 1
-            progressed = True
-        if not progressed:
+    allocated_total = sum(allocations.values(), Fraction(0))
+    residual = max(0, allocated_total.numerator // allocated_total.denominator - sum(result.values()))
+    for key in candidates:
+        if residual <= 0:
             break
+        pool = pools[key]
+        downloader_cap = max(0, int(downloader_caps_kib.get(pool.downloader_id, 0) or 0))
+        if downloader_used[pool.downloader_id] >= downloader_cap:
+            continue
+        site_cap = max(0, int(site_caps_kib.get(pool.site_key, 0) or 0))
+        if site_cap and site_used[pool.site_key] >= site_cap:
+            continue
+        if pool.demand_kib is not None and result[key] >= max(0, int(pool.demand_kib)):
+            continue
+        result[key] += 1
+        downloader_used[pool.downloader_id] += 1
+        site_used[pool.site_key] += 1
+        residual -= 1
     return result
 
 

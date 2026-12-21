@@ -19,6 +19,7 @@ class GlobalUploadSettings:
     upload_enabled: bool
     alternate_upload_limit_bps: Optional[int] = None
     alternate_upload_enabled: Optional[bool] = None
+    bytes_per_unit: int | None = None
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,8 @@ class TorrentUploadSettings:
 
     limit_bps: int
     enabled: bool
+    honors_session_limits: bool | None = None
+    bytes_per_unit: int | None = None
 
 
 @dataclass(frozen=True)

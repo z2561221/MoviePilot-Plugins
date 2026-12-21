@@ -7,7 +7,6 @@ import types
 from pathlib import Path
 from types import SimpleNamespace
 
-
 PLUGIN_DIR = Path(
     os.environ.get("DOWNLOADMANAGERLOCAL_PLUGIN_DIR")
     or Path(__file__).resolve().parents[1]
@@ -419,8 +418,13 @@ def test_site_limit_is_shared_between_qb_and_transmission():
 
     assert result["sites"][0]["limit_kib"] == 20
     assert result["sites"][0]["allocated_kib"] == 20
-    assert qb_items[0]["up_limit"] + tr_items[0].uploadLimit * 1024 == 20 * 1024
-    assert tr.trc.session["speed_limit_up"] == 100
+    qb_allocated_bps = qb_items[0]["up_limit"]
+    tr_allocated_bps = tr_items[0].uploadLimit * 1000
+    assert qb_allocated_bps == 10 * 1024
+    assert tr_allocated_bps == (10 * 1024 // 1000) * 1000
+    # TR 整数 KB/s 向下量化，实际合计与逻辑上限的差小于 1 KB/s。
+    assert 0 <= 20 * 1024 - (qb_allocated_bps + tr_allocated_bps) < 1000
+    assert tr.trc.session["speed_limit_up"] == 100 * 1024 // 1000
     assert tr.trc.session["speed_limit_down"] == 777
 
 
