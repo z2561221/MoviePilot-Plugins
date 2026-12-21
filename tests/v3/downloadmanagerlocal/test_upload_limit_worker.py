@@ -83,7 +83,7 @@ def test_worker_restarts_after_stop_timeout_when_new_start_is_requested():
     assert worker.start_upload_limit_worker(plugin) is True
     assert entered.wait(1)
 
-    assert worker.stop_upload_limit_worker(plugin, join_timeout=0) is True
+    assert worker.stop_upload_limit_worker(plugin, join_timeout=0) is False
     assert worker.start_upload_limit_worker(plugin) is False
     release.set()
 
@@ -94,3 +94,28 @@ def test_worker_restarts_after_stop_timeout_when_new_start_is_requested():
 
     assert plugin.calls >= 2
     worker.stop_upload_limit_worker(plugin)
+
+
+def test_stop_result_reports_timeout_as_still_running():
+    """join 超时后仍存活的协调线程必须返回未停止，供生命周期阻止竞争实例。"""
+    worker = _load("service.upload_limit_worker")
+    plugin = FakePlugin()
+    entered = threading.Event()
+    release = threading.Event()
+
+    def coordinate():
+        """阻塞当前一轮直到测试放行。"""
+        entered.set()
+        release.wait(5)
+
+    plugin._coordinate_upload_limits = coordinate
+    assert worker.start_upload_limit_worker(plugin) is True
+    assert entered.wait(1)
+
+    try:
+        assert worker.stop_upload_limit_worker(plugin, join_timeout=0.01) is False
+        assert worker.is_upload_limit_worker_running(plugin) is True
+    finally:
+        release.set()
+        assert worker.stop_upload_limit_worker(plugin, join_timeout=1) is True
+    assert worker.is_upload_limit_worker_running(plugin) is False

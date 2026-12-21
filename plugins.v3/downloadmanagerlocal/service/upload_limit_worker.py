@@ -88,7 +88,7 @@ def stop_upload_limit_worker(plugin: Any, join_timeout: float = 10.0) -> bool:
                 plugin._upload_limit_stop_event = None
             if getattr(plugin, "_upload_limit_wake_event", None) is wake_event:
                 plugin._upload_limit_wake_event = None
-    return True
+        return not thread.is_alive()
 
 
 def _upload_limit_loop(
