@@ -25,6 +25,8 @@ except ImportError:
     NotificationField = NotificationLink = PluginNotificationSample = PluginNotificationType = None
 
 
+BOARD_SELECTION_TITLE = "今日策展"
+
 RESERVED_TEMPLATE_NAMES = frozenset({
     "notice", "message", "meta", "mediainfo", "torrentinfo", "transferinfo",
     "file_extension", "episodes_info", "include_raw_objects", "aggregate_music_album",

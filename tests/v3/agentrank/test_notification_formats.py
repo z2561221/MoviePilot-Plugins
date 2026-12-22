@@ -71,6 +71,7 @@ def test_five_item_caption_and_edit_fit_host_and_telegram_limits(monkeypatch, fi
     session.selected_ids = session.candidate_ids[:2]
     service._post(session, board, {"original_message_id": 11, "original_chat_id": "1001"}, field * 120)
     for message in messages:
+        assert message["title"] == "今日策展"
         caption = _caption(message)
         assert len(caption) < 1024
         parser = CaptionParser()

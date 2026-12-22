@@ -249,11 +249,6 @@ class TelegramSelectionService:
         """沿用原门面入口，委托内聚子域并保留实例方法分派。"""
         return telegram_pending._handle_pending_callback(self, event_data)
 
-    def _selection_title(self, session: TelegramSelectionSession) -> str:
-        """限制标题的转义后长度，为五条推荐保留正文空间。"""
-        name = html.unescape(compact_html(self._agent_label(), 64))
-        return f"{name} · Top {len(session.candidate_ids):02d}"
-
     def _selection_detail_link(self) -> str:
         """显式取得宿主默认详情链接，使发送与长度预算使用同一地址。"""
         return notice_adapter.plugin_installed_link(self._plugin) or ""
@@ -323,7 +318,7 @@ class TelegramSelectionService:
                 },
             ]
         )
-        title = title or self._selection_title(session)
+        title = title or notice_format.BOARD_SELECTION_TITLE
         available = self.caption_limit - 1 - caption_units(
             title, "\n".join(lines), detail_link
         )
@@ -346,7 +341,7 @@ class TelegramSelectionService:
     ) -> None:
         """发送单页榜单卡片或原地更新选择状态。"""
         event_data = event_data or {}
-        title = self._selection_title(session)
+        title = notice_format.BOARD_SELECTION_TITLE
         detail_link = self._selection_detail_link()
         text, buttons, image = self._single_page_payload(
             session, board, notice, title=title, detail_link=detail_link

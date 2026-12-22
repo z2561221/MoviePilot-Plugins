@@ -336,6 +336,8 @@ def test_static_types_have_no_io_sensitive_data_or_shared_mutability(rich, monke
     assert {item.type for item in kinds} == {
         "board_summary", "board_selection", "run_failure", "run_retry", "pending_notice",
     }
+    selection = next(item.sample for item in kinds if item.type == "board_selection")
+    assert selection.title == selection.content.title == "今日策展"
     assert len({id(item.sample) for item in kinds}) == 5
     assert len({id(item.sample.variables) for item in kinds}) == 5
     assert len({id(item.sample.content.fields) for item in kinds}) == 5
@@ -655,7 +657,7 @@ def test_selection_post_keeps_cover_html_caption_and_five_three_buttons(rich, se
     assert RICH_KEYS.issubset(payload)
     assert payload["notice_type"] == "board_selection"
     assert isinstance(payload["rich_content"], NotificationContent)
-    assert payload["rich_content"].title == payload["title"]
+    assert payload["rich_content"].title == payload["title"] == "今日策展"
     assert payload["rich_content"].fields[0].value == "0 / 5"
     assert len(payload["rich_content"].blocks) == 5
     assert "推荐：理由<推荐>&" in payload["rich_content"].blocks[0].text
@@ -667,6 +669,7 @@ def test_selection_post_keeps_cover_html_caption_and_five_three_buttons(rich, se
     session.selected_ids = [session.candidate_ids[0]]
     selection._post(session, board(), notice="已选中一部")
     updated = plugin.messages[-1]
+    assert updated["rich_content"].title == updated["title"] == "今日策展"
     assert updated["rich_content"].fields[0].value == "1 / 5"
     assert updated["rich_content"].blocks[0].title.startswith("✓")
     assert updated["rich_content"].blocks[-1].title == "提示"

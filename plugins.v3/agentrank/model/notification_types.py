@@ -13,7 +13,7 @@ def build_notification_types():
             items=[{"rank": 1, "title": "示例作品", "reason": "叙事节奏紧凑", "summary": "一段关于探索的故事"}],
         )),
         ("榜单交互选择", "可交互 Top 榜单的选择状态与推荐内容", fmt.build_board_selection_card(
-            title="示例推荐助手 · Top 01", selected_ids=("sample-candidate",),
+            title=fmt.BOARD_SELECTION_TITLE, selected_ids=("sample-candidate",),
             items=[{"candidate_id": "sample-candidate", "rank": 1, "title": "示例作品",
                     "reason": "叙事节奏紧凑", "summary": "一段关于探索的故事"}],
         )),
