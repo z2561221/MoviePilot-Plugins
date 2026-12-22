@@ -200,8 +200,9 @@ const defaults = {
   iyuu_sites: [], iyuu_nolabels: '', iyuu_nopaths: '',
   iyuu_size: 0, iyuu_auto_category: false,
   iyuu_labelsafterseed: '已整理,🌱铺种', iyuu_categoryafterseed: '',
-  iyuu_clearcache: false,
-  iyuu_retry_failed: true, iyuu_retry_hours: 24, iyuu_permanent_retry_days: 7,
+  iyuu_clearcache: false, iyuu_clear_failures: false,
+  iyuu_retry_failed: true, iyuu_retry_hours: 24, iyuu_second_retry_days: 3,
+  iyuu_permanent_retry_days: 7, iyuu_fourth_retry_days: 30,
   seed_autostart: true, seed_skipverify: false,
   seed_check_interval: 60, seed_max_wait_minutes: 120,
   speed_monitor_enabled: false, speed_monitor_downloaders: [], speed_monitor_mode: 'auto',
@@ -416,6 +417,9 @@ const runtimeSteps = [
 const syncDeletePending = computed(() => Number(overview.value?.modules?.find(item => item.key === 'sync_delete')?.pending || 0))
 function configurationDraft(value) {
   const draft = JSON.parse(JSON.stringify({ ...defaults, ...value }))
+  draft.iyuu_second_retry_days = Math.max(Number(draft.iyuu_second_retry_days), Math.ceil(Number(draft.iyuu_retry_hours) / 24))
+  draft.iyuu_permanent_retry_days = Math.max(Number(draft.iyuu_permanent_retry_days), draft.iyuu_second_retry_days)
+  draft.iyuu_fourth_retry_days = Math.max(Number(draft.iyuu_fourth_retry_days), draft.iyuu_permanent_retry_days)
   delete draft.pieces_sites
   delete draft.pieces_enabled
   delete draft.reseed_mode
@@ -482,6 +486,12 @@ function buildConfigPayload(stored, draft) {
     if (JSON.stringify(value) !== JSON.stringify(savedDraft.value[key]) || (!(key in stored) && key in defaults)) {
       payload[key] = value
     }
+  }
+  payload.iyuu_clearcache = Boolean(draft.iyuu_clearcache)
+  payload.iyuu_clear_failures = Boolean(draft.iyuu_clear_failures)
+  const normalized = configurationDraft(payload)
+  for (const key of ['iyuu_retry_hours', 'iyuu_second_retry_days', 'iyuu_permanent_retry_days', 'iyuu_fourth_retry_days']) {
+    payload[key] = normalized[key]
   }
   delete payload.pieces_sites
   delete payload.pieces_enabled
@@ -615,6 +625,16 @@ async function closeConfig() {
 async function saveConfig() {
   if (configHydrationLoading.value || configHydrationError.value) return
   if (!canManage.value || saving.value || iyuuSubmitting.value || autoDeletePane.value?.busy || tagPane.value?.busy || uploadPane.value?.busy) return
+  const retryValues = [form.iyuu_retry_hours, form.iyuu_second_retry_days, form.iyuu_permanent_retry_days, form.iyuu_fourth_retry_days].map(Number)
+  const retryHours = retryValues.map((value, index) => index === 0 ? value : value * 24)
+  const invalidRetry = retryValues.some((value, index) => !Number.isInteger(value) || value < 1 || value > (index === 0 ? 8760 : 365))
+  if (invalidRetry || retryHours.some((value, index) => index > 0 && value < retryHours[index - 1])) {
+    saveProblem.value = true
+    saveNotice.value = invalidRetry ? '重试间隔须为整数，小时为 1–8760，天数为 1–365' : '四档重试间隔须依次不减'
+    selectMain('iyuu')
+    activeSub.value = 'iyuu_advanced'
+    return
+  }
   cancelConfigHydration()
   stopTransferStatusPolling()
   transferStatusRequest++
@@ -643,7 +663,9 @@ async function saveConfig() {
 
     const stored = await readStoredConfig()
     if (!owns() || !canManage.value) return
-    const edited = 'pieces_sites' in stored || 'pieces_enabled' in stored || Object.keys(draft).some(key => !key.startsWith('auto_delete_')
+    const edited = 'pieces_sites' in stored || 'pieces_enabled' in stored
+      || ['iyuu_clearcache', 'iyuu_clear_failures'].some(key => Boolean(stored[key]) !== Boolean(draft[key]))
+      || Object.keys(draft).some(key => !key.startsWith('auto_delete_')
       && key !== 'upload_limit_site_rules' && JSON.stringify(draft[key]) !== JSON.stringify(savedDraft.value[key]))
     const payload = edited ? buildConfigPayload(stored, draft) : stored
     const changed = Object.keys(payload).some(key => JSON.stringify(payload[key]) !== JSON.stringify(stored[key]))
@@ -655,7 +677,7 @@ async function saveConfig() {
     written = true
     if (form.pieces_site_keys === draft.pieces_site_keys) editingPiecesCredentials.value = false
     // A confirmed one-shot must not be submitted again if readback fails.
-    for (const key of ['onlyonce', 'iyuu_onlyonce']) {
+    for (const key of ['onlyonce', 'iyuu_onlyonce', 'iyuu_clearcache', 'iyuu_clear_failures']) {
       if (payload[key] && form[key] === draft[key]) form[key] = false
       if (payload[key]) draft[key] = false
     }
@@ -666,14 +688,17 @@ async function saveConfig() {
     savedTransferDraft.value = JSON.parse(JSON.stringify(draft))
     const latest = changed ? await readStoredConfig() : stored
     if (!owns()) return
-    const refreshed = { ...defaults, ...latest }
+    const refreshed = configurationDraft(latest)
+    for (const key of ['iyuu_clearcache', 'iyuu_clear_failures']) {
+      if (payload[key]) refreshed[key] = false
+    }
     for (const key of new Set([...Object.keys(draft), ...Object.keys(refreshed)])) {
       if (JSON.stringify(form[key]) !== JSON.stringify(draft[key])) continue
       if (key in refreshed) form[key] = refreshed[key]
       else delete form[key]
     }
     savedDraft.value = JSON.parse(JSON.stringify(refreshed))
-    savedIYUUDraft.value = configurationDraft(latest)
+    savedIYUUDraft.value = configurationDraft(refreshed)
     savedTransferDraft.value = configurationDraft(latest)
     void loadTransferStatus()
     const pendingDraft = autoDeletePane.value?.dirty || Object.keys(form).some(key => !key.startsWith('auto_delete_')
@@ -1044,15 +1069,27 @@ defineExpose({ handleBack, refresh: loadConfigResources })
               <VRow class="dm-form-grid dm-form-grid--single-number">
                 <VCol cols="12" class="dm-form-field"><VTextField :disabled="!canManage" v-model.number="form.reseed_max_additions" label="每轮最多新增任务" type="number" min="1" max="1000" density="compact" variant="outlined" hide-details /></VCol>
               </VRow>
-              <div class="dm-form-section-heading mt-4"><div class="dm-section-title">失败重试</div></div>
-              <div class="dm-switch-group"><div class="dm-switch-row"><span :id="`${controlId}-iyuu-retry`">失败缓存自动到期重试</span><VSwitch :disabled="!canManage" v-model="form.iyuu_retry_failed" :aria-labelledby="`${controlId}-iyuu-retry`" color="success" density="compact" inset hide-details /></div></div>
-              <VRow class="mt-2 dm-form-grid">
-                <VCol cols="12" md="6" class="dm-form-field">
-                  <VTextField v-model.number="form.iyuu_retry_hours" label="临时失败保留" suffix="小时" type="number" min="1" max="8760"
+              <div class="dm-form-section-heading mt-4"><div class="dm-section-title">失败重试</div>
+                <VMenu :close-on-content-click="false"><template #activator="{ props: helpProps }"><VBtn v-bind="helpProps" variant="text" size="small" title="失败重试说明" aria-label="失败重试说明">?</VBtn></template>
+                  <VCard class="dm-help-content pa-3" max-width="420">按四档间隔依次等待，到期后随扫描重试。资源连续 5 次失效，停止重试；临时故障持续，沿用第 4 档；站点认证失败，等待配置更新。清除失败记录后可重新尝试。</VCard>
+                </VMenu>
+              </div>
+              <div class="dm-switch-group"><div class="dm-switch-row"><span :id="`${controlId}-iyuu-retry`">自动重试</span><VSwitch :disabled="!canManage" v-model="form.iyuu_retry_failed" :aria-labelledby="`${controlId}-iyuu-retry`" color="success" density="compact" inset hide-details /></div></div>
+              <VRow class="mt-2 dm-form-grid dm-form-grid--four">
+                <VCol cols="12" sm="6" md="3" class="dm-form-field">
+                  <VTextField v-model.number="form.iyuu_retry_hours" label="第1次失败" suffix="小时" type="number" min="1" max="8760"
                     :disabled="!canManage || !form.iyuu_retry_failed" density="compact" variant="outlined" hide-details />
                 </VCol>
-                <VCol cols="12" md="6" class="dm-form-field">
-                  <VTextField v-model.number="form.iyuu_permanent_retry_days" label="永久失败保留" suffix="天" type="number" min="1" max="365"
+                <VCol cols="12" sm="6" md="3" class="dm-form-field">
+                  <VTextField v-model.number="form.iyuu_second_retry_days" label="第2次失败" suffix="天" type="number" min="1" max="365"
+                    :disabled="!canManage || !form.iyuu_retry_failed" density="compact" variant="outlined" hide-details />
+                </VCol>
+                <VCol cols="12" sm="6" md="3" class="dm-form-field">
+                  <VTextField v-model.number="form.iyuu_permanent_retry_days" label="第3次失败" suffix="天" type="number" min="1" max="365"
+                    :disabled="!canManage || !form.iyuu_retry_failed" density="compact" variant="outlined" hide-details />
+                </VCol>
+                <VCol cols="12" sm="6" md="3" class="dm-form-field">
+                  <VTextField v-model.number="form.iyuu_fourth_retry_days" label="第4次失败" suffix="天" type="number" min="1" max="365"
                     :disabled="!canManage || !form.iyuu_retry_failed" density="compact" variant="outlined" hide-details />
                 </VCol>
               </VRow>
@@ -1064,9 +1101,14 @@ defineExpose({ handleBack, refresh: loadConfigResources })
                 <VCol cols="12" md="6" class="dm-form-field"><VTextField :disabled="!canManage" v-model="form.iyuu_categoryafterseed" label="辅种后增加分类" placeholder="默认 / 兜底分类" density="compact" variant="outlined" hide-details /></VCol>
                 <VCol cols="12" md="6" class="dm-form-field"><VTextField :disabled="!canManage" v-model="form.iyuu_labelsafterseed" label="辅种后增加标签" placeholder="已整理,🌱铺种" density="compact" variant="outlined" hide-details /></VCol>
               </VRow>
-              <div class="dm-form-section-heading mt-4"><div class="dm-section-title">缓存维护</div></div>
+              <div class="dm-form-section-heading mt-4"><div class="dm-section-title">缓存维护</div>
+                <VMenu :close-on-content-click="false"><template #activator="{ props: helpProps }"><VBtn v-bind="helpProps" variant="text" size="small" title="缓存维护说明" aria-label="缓存维护说明">?</VBtn></template>
+                  <VCard class="dm-help-content pa-3" max-width="420">保存时执行一次。清除失败记录保留成功记录，允许失败任务重新尝试。清除全部缓存同时清除成功与失败缓存。</VCard>
+                </VMenu>
+              </div>
               <div class="dm-switch-group">
-                <div class="dm-switch-row"><span :id="`${controlId}-iyuu-cache`">保存时清除辅种缓存</span><VSwitch :disabled="!canManage" v-model="form.iyuu_clearcache" :aria-labelledby="`${controlId}-iyuu-cache`" color="success" density="compact" inset hide-details /></div>
+                <div class="dm-switch-row"><span :id="`${controlId}-iyuu-failures`">清除失败记录</span><VSwitch :disabled="!canManage || saving" v-model="form.iyuu_clear_failures" :aria-labelledby="`${controlId}-iyuu-failures`" color="success" density="compact" inset hide-details /></div>
+                <div class="dm-switch-row"><span :id="`${controlId}-iyuu-cache`">清除全部缓存</span><VSwitch :disabled="!canManage || saving" v-model="form.iyuu_clearcache" :aria-labelledby="`${controlId}-iyuu-cache`" color="success" density="compact" inset hide-details /></div>
               </div>
             </div>
 

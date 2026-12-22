@@ -72,7 +72,7 @@ test('the production reseed metric chip uses Vuetify keyboard handling exactly o
       for (const handler of Array.isArray(handlers) ? handlers : [handlers]) handler({ key, preventDefault() {} })
       await vue.nextTick()
     }
-    assert.deepEqual(calls, ['failed', 'important'])
+    assert.deepEqual(calls, ['failed', 'all'])
   } finally { app.unmount() }
 })
 

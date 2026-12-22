@@ -8,8 +8,17 @@ const props = defineProps({
   subtitle: String,
   status: String,
   color: String,
+  detailOpen: { type: Boolean, default: undefined },
 })
-const expanded = ref(false)
+const emit = defineEmits(['update:detailOpen'])
+const localExpanded = ref(false)
+const expanded = computed({
+  get: () => props.detailOpen ?? localExpanded.value,
+  set: value => {
+    localExpanded.value = value
+    emit('update:detailOpen', value)
+  },
+})
 const timeText = computed(() => formatHistoryTime(props.time))
 function handleBack() {
   if (!expanded.value) return false
@@ -30,6 +39,7 @@ onScopeDispose(() => unregisterBack?.())
         <span class="dm-history-caption-line dm-history-caption-reason" :title="subtitle">{{ subtitle }}</span>
       </div>
       <strong v-else class="dm-history-name" :title="name">{{ name || '—' }}</strong>
+      <slot name="context" />
       <VChip class="dm-history-status" size="x-small" variant="tonal" :color="color" :title="status">{{ status || '—' }}</VChip>
       <VBtn class="dm-history-toggle" size="small" variant="text" color="primary"
         :aria-expanded="expanded" aria-haspopup="dialog" :aria-label="'查看明细 · ' + (name || '记录')"
@@ -45,7 +55,7 @@ onScopeDispose(() => unregisterBack?.())
           <slot />
         </div></VCardText>
         <VDivider />
-        <VCardActions class="dm-dialog-actions"><VSpacer /><VBtn variant="text" @click="expanded = false">关闭</VBtn></VCardActions>
+        <VCardActions class="dm-dialog-actions"><slot name="detail-actions" /><VSpacer /><VBtn variant="text" @click="expanded = false">关闭</VBtn></VCardActions>
       </VCard>
     </VDialog>
   </article>

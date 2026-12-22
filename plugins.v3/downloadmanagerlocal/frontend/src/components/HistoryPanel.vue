@@ -80,7 +80,7 @@ watch(() => props.pagination.data, () => { void nextTick(recalculatePageSize) },
       </div>
     </VAlert>
     <div v-if="canView && (pagination.loading || pagination.total > 0)" class="dm-history-headrow" aria-hidden="true">
-      <span>记录时间</span><span>任务 / 摘要</span><span class="dm-history-status-heading">状态</span><span></span>
+      <slot name="columns"><span>记录时间</span><span>任务 / 摘要</span><span class="dm-history-status-heading">状态</span><span></span></slot>
     </div>
     <div ref="body" class="dm-history-scroll" role="region" :aria-label="label" tabindex="0" :aria-busy="pagination.loading">
       <slot />

@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
-  "revision": "cacd26cd336dfdb4db960320929298681afb71512995b1c0529f71bc098a485f",
-  "path": "dist/assets/rcacd26cd336dfdb4db960320929298681afb71512995b1c0529f71bc098a485f",
+  "revision": "cc6e197636e3a14cfb3f6c34e0ace34e993569a8a903a88b114e3c4d36cb4e66",
+  "path": "dist/assets/rcc6e197636e3a14cfb3f6c34e0ace34e993569a8a903a88b114e3c4d36cb4e66",
   "files": {
-    "__federation_expose_Config-C4yO0R3Y.js": "2d3be5fdac30b978f26668ae9d2af2eee0b825c458745e3974e4f9bf5e3ce621",
-    "__federation_expose_Page-CsUZ-umF.css": "565327bb836fafc9eaaa466ebb835cf701e41fba2f9ec8b15da54fbb876f708c",
-    "__federation_expose_Page-L5hNzBFN.js": "9e1465ea90c9b222fa2ee389f3262d9c8d23c69531be614193501ddd361ff28e",
+    "__federation_expose_Config-BuonUrzs.js": "f9431ee2831cecc268b5544e68339fe05cf0775dffc38311c240585d18ed890e",
+    "__federation_expose_Page-D1jna7xN.css": "4e32193f12cbae32458083a7440131640d09ad927d03b7ad64798f0d837b3618",
+    "__federation_expose_Page-DXUnYK5L.js": "4429c7d383f5a4d2829e16d845251c7a1f4c574e6432dfcaeaaffde65c83cd9a",
     "__federation_fn_import-JrT3xvdd.js": "4776b5a84c2055e4a6907ebf7377f6abd86f26b7d520d685a13b40d5aa8538aa",
-    "hostEntry-Bj8KTW6f.js": "bda23c2a8778f125f8093307525a6be7fda48b5581635641f5ca50878e4b87ce",
     "hostEntry-Dfd-t4C-.css": "97493e1c2546c2dae6d5bb867662d6dc4736cfd75bbbf204d4556594c5b2838d",
-    "remoteEntry.js": "fd119f7dcf74096432354645ba7897d62a757ccb5421e793f2cbf1449d617f5d"
+    "hostEntry-DiviBgZG.js": "dba01e54773a4c3f90bca1c323aa5dde529ab18819309183afb2b10d6b0db1f6",
+    "remoteEntry.js": "1d7c6ed0582184b7d2094eed0682cfca2ac304fd4ed5163d46a5ddd3f553fa75"
   }
 }

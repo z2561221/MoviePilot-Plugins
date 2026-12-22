@@ -42,6 +42,224 @@ function compiledComponent(name, api, components) {
   return new Function('vue', 'api', 'components', 'paginationHelpers', 'statusHelpers', 'timeHelpers', 'transferSettings', 'paneHelpers', script)(vue, api, components, paginationHelpers, statusHelpers, timeHelpers, transferSettings, paneHelpers)
 }
 
+test('approved reseed filters combine exact site, multiword search and reason with newest first', async () => {
+  const requests = []
+  const task = { task_id: 'approved', status: 'completed' }
+  const view = fixture('ReseedTask', {}, { get: {
+    'reseed/history': () => ({ items: [task] }),
+    'reseed/results': ({ params }) => { requests.push(params); return { task_id: task.task_id, task, total: 0, items: [],
+      sites: ['测试甲', '测试乙'], counts: { failed: 2 },
+      reason_groups: [{ state: 'failed', reason: '站点返回网页，3 天后可重试', count: 2 }] } },
+  } })
+  try {
+    await settle()
+    assert.equal(requests[0].state, 'failed')
+    assert.equal(requests[0].order, 'desc')
+    const field = label => view.all(n => n.props.label === label)[0]
+    field('目标站点').props['onUpdate:modelValue']('测试甲')
+    field('搜索名称或原因').props['onUpdate:modelValue']('名称 网页')
+    await settle()
+    assert.equal(requests.at(-1).site, '测试甲')
+    assert.equal(requests.at(-1).keyword, '名称 网页')
+    view.all(n => n.type === 'VBtn' && view.text(n) === '本轮统计')[0].props.onClick()
+    await settle()
+    const reason = view.all(n => n.type === 'VBtn' && view.text(n).includes('站点返回网页，3 天后可重试'))[0]
+    reason.props.onClick()
+    await settle()
+    assert.equal(requests.at(-1).reason, '站点返回网页，3 天后可重试')
+    assert.equal(requests.at(-1).site, '')
+    assert.equal(requests.at(-1).keyword, '')
+    assert.equal(requests.at(-1).offset, 0)
+    view.all(n => n.type === 'VBtn' && view.text(n) === '清除全部筛选')[0].props.onClick()
+    await settle()
+    assert.equal(requests.at(-1).state, 'all')
+    assert.equal(requests.at(-1).reason, '')
+    assert.deepEqual(view.errors, [])
+  } finally { view.close() }
+})
+
+test('approved reseed detail moves across pages and keeps the failed page available for retry', async () => {
+  const task = { task_id: 'detail-round', status: 'completed' }
+  let fail = true
+  const requests = []
+  const view = fixture('ReseedTask', {}, { get: {
+    'reseed/history': () => ({ items: [task] }),
+    'reseed/results': ({ params }) => {
+      requests.push(params)
+      if (params.offset && fail) throw new Error('测试翻页失败')
+      return { task_id: task.task_id, task, total: 16, items: Array.from({ length: params.offset ? 1 : 15 }, (_, i) => ({
+        result_id: String(params.offset + i), source_name: `测试记录 ${params.offset + i}`, state: 'failed',
+        summary: '站点返回网页，已停止重试', retry_state: 'stopped', failure_count: 5,
+      })) }
+    },
+  } })
+  try {
+    await settle()
+    view.all(n => n.type === 'VBtn' && view.text(n) === '明细').at(-1).props.onClick()
+    await settle()
+    const next = () => view.all(n => n.type === 'VBtn' && view.text(n) === '下一条')[0]
+    next().props.onClick()
+    await settle()
+    assert(view.text().includes('测试翻页失败'))
+    assert(view.text().includes('测试记录 14'))
+    fail = false
+    next().props.onClick()
+    await settle()
+    const detail = view.all(n => n.props.class === 'dm-history-expanded')[0]
+    assert(view.text(detail).includes('测试记录 15'))
+    assert(view.text(detail).includes('已停止重试'))
+    assert(view.text(detail).includes('5'))
+    assert.equal(next().props.disabled, true)
+    assert.equal(requests.at(-1).offset, 15)
+    view.all(n => n.type === 'VBtn' && view.text(n) === '上一条')[0].props.onClick()
+    await settle()
+    assert.equal(requests.at(-1).offset, 0)
+    assert(view.text(view.all(n => n.props.class === 'dm-history-expanded')[0]).includes('测试记录 14'))
+    assert.equal(view.back(), true)
+    assert.deepEqual(view.errors, [])
+  } finally { view.close() }
+})
+
+test('approved four retry intervals reject decreasing and out of range drafts before any write', async () => {
+  const view = fixture('Config')
+  try {
+    await settle()
+    view.all(n => n.type === 'VListItem' && view.text(n) === 'IYUU 辅种')[0].props.onClick()
+    await settle()
+    view.all(n => n.type === 'button' && view.text(n) === '高级选项')[0].props.onClick()
+    await settle()
+    const field = label => view.all(n => view.label(n) === label && view.visible(n))[0]
+    assert.deepEqual([1, 2, 3, 4].map(i => field(`第${i}次失败`).props.modelValue), [24, 3, 7, 30])
+    const save = () => view.all(n => n.type === 'VBtn' && view.text(n) === '保存配置')[0].props.onClick()
+    for (const invalid of [0, 366, 2.5]) {
+      field('第2次失败').props['onUpdate:modelValue'](invalid)
+      await save()
+      await settle()
+      assert.equal(view.writes.length, 0)
+    }
+    field('第2次失败').props['onUpdate:modelValue'](3)
+    field('第3次失败').props['onUpdate:modelValue'](2)
+    await save()
+    await settle()
+    assert.equal(view.writes.length, 0)
+    assert(view.text().includes('依次不减'))
+    field('第3次失败').props['onUpdate:modelValue'](7)
+    field('自动重试').props['onUpdate:modelValue'](false)
+    field('清除失败记录').props['onUpdate:modelValue'](true)
+    await save()
+    await settle()
+    const saved = view.writes.find(n => n.path === 'plugin/ScopedInstance').body
+    assert.equal(saved.iyuu_clear_failures, true)
+    assert.equal(saved.iyuu_clearcache, false)
+    assert.equal(saved.iyuu_second_retry_days, 3)
+    assert.equal(saved.iyuu_fourth_retry_days, 30)
+    assert.equal(field('清除失败记录').props.modelValue, false)
+    assert.equal(field('清除失败记录').props.disabled, false)
+    assert.deepEqual(view.errors, [])
+  } finally { view.close() }
+})
+
+test('confirmed reseed cache clearing is never repeated after failed or stale readback', async () => {
+  let stored = { enabled: false, external: 'keep' }
+  let failReadback = false
+  const view = fixture('Config', { initialConfig: stored }, {
+    read: path => {
+      if (path !== '') return undefined
+      if (failReadback) { failReadback = false; throw new Error('测试回读失败') }
+      return structuredClone(stored)
+    },
+    put: (_path, body) => {
+      stored = structuredClone(body)
+      if (body.iyuu_clear_failures) failReadback = true
+      return { success: true }
+    },
+  })
+  try {
+    await settle()
+    view.all(n => n.type === 'VListItem' && view.text(n) === 'IYUU 辅种')[0].props.onClick()
+    await settle()
+    view.all(n => n.type === 'button' && view.text(n) === '高级选项')[0].props.onClick()
+    await settle()
+    const field = label => view.all(n => view.label(n) === label && view.visible(n))[0]
+    field('清除失败记录').props['onUpdate:modelValue'](true)
+    field('清除全部缓存').props['onUpdate:modelValue'](true)
+    const save = () => view.all(n => n.type === 'VBtn' && view.text(n) === '保存配置')[0].props.onClick()
+    await save()
+    await settle()
+    assert(view.text().includes('配置已保存，未能回读最新状态'))
+    assert.equal(field('清除失败记录').props.modelValue, false)
+    assert.equal(field('清除全部缓存').props.modelValue, false)
+    await save()
+    await settle()
+    await save()
+    await settle()
+    assert.equal(view.writes.filter(n => n.body.iyuu_clear_failures).length, 1)
+    assert.equal(view.writes.filter(n => n.body.iyuu_clearcache).length, 1)
+    assert.equal(view.writes.at(-1).body.external, 'keep')
+    assert.deepEqual(view.errors, [])
+  } finally { view.close() }
+})
+
+test('legacy two-interval reseed settings expand to nondecreasing four intervals', async () => {
+  const view = fixture('Config', { initialConfig: { enabled: false, iyuu_retry_hours: 240, iyuu_permanent_retry_days: 7 } })
+  try {
+    await settle()
+    view.all(n => n.type === 'VListItem' && view.text(n) === 'IYUU 辅种')[0].props.onClick()
+    await settle()
+    view.all(n => n.type === 'button' && view.text(n) === '高级选项')[0].props.onClick()
+    await settle()
+    const field = label => view.all(n => view.label(n) === label && view.visible(n))[0]
+    assert.deepEqual([1, 2, 3, 4].map(i => field(`第${i}次失败`).props.modelValue), [240, 10, 10, 30])
+    assert.match(field('第1次失败').parent.parent.props.class, /dm-form-grid--four/)
+    field('清除失败记录').props['onUpdate:modelValue'](true)
+    await view.all(n => n.type === 'VBtn' && view.text(n) === '保存配置')[0].props.onClick()
+    await settle()
+    assert.equal(view.writes[0].body.iyuu_second_retry_days, 10)
+    assert.equal(view.writes[0].body.iyuu_permanent_retry_days, 10)
+    assert.equal(view.writes[0].body.iyuu_fourth_retry_days, 30)
+    assert.deepEqual(view.errors, [])
+  } finally { view.close() }
+})
+
+test('approved reseed rounds reset filters, preserve refreshed selection and retain full-round site options', async () => {
+  const requests = []
+  const runs = [{ task_id: 'new', status: 'completed' }, { task_id: 'old', status: 'completed' }]
+  const view = fixture('ReseedTask', {}, { get: {
+    'reseed/history': () => ({ items: runs }),
+    'reseed/results': ({ params }) => { requests.push(params); return { task_id: params.task_id, task: runs.find(run => run.task_id === params.task_id),
+      items: [], total: 0, sites: ['测试甲', '测试乙'], counts: { pending: 1 }, reason_groups: [{ state: 'pending', reason: '待核实', count: 1 }] } },
+  } })
+  try {
+    await settle()
+    const field = label => view.all(n => n.props.label === label)[0]
+    field('目标站点').props['onUpdate:modelValue']('测试甲')
+    field('搜索名称或原因').props['onUpdate:modelValue']('样本 任务')
+    await settle()
+    assert.deepEqual(field('目标站点').props.items.map(item => item.value), ['', '测试甲', '测试乙'])
+    field('执行轮次').props['onUpdate:modelValue']('old')
+    await settle()
+    assert.equal(requests.at(-1).keyword, '')
+    assert.equal(requests.at(-1).site, '')
+    assert.equal(requests.at(-1).reason, '')
+    assert.equal(requests.at(-1).state, 'failed')
+    await view.refresh()
+    await settle()
+    assert.equal(requests.at(-1).task_id, 'old')
+    view.all(n => n.type === 'VBtn' && n.props['aria-label'] === '更多筛选')[0].props.onClick()
+    await settle()
+    field('处理结果').props['onUpdate:modelValue']('pending')
+    field('归因分类').props['onUpdate:modelValue']('configuration')
+    await settle()
+    assert.equal(requests.at(-1).state, 'pending')
+    assert.equal(requests.at(-1).cause, 'configuration')
+    view.props.canManage = false
+    await settle()
+    assert.equal(view.all(n => n.type === 'VSelect').length, 0)
+    assert.equal(view.all(n => n.props.class === 'dm-history-row').length, 0)
+    assert.deepEqual(view.errors, [])
+  } finally { view.close() }
+})
+
 test('toolbar external label keeps switch binding, permission guard and compact grouping', async () => {
   const view = fixture('Config', { initialConfig: { enabled: true } })
   try {
@@ -966,7 +1184,7 @@ test('reseed records use shared history rows, server filters and details', async
     assert(view.text().includes('站点返回 HTTP 403'))
     assert(view.text().includes('高清杜比'))
     assert(view.all(n => n.props.class === 'dm-history-summary').length === 1)
-    assert.equal(requests[0].state, 'important')
+    assert.equal(requests[0].state, 'failed')
     const pagination = view.all(n => n.type === 'VPagination')[0]
     assert.equal(pagination.props.length, 3)
     pagination.props['onUpdate:modelValue'](2)
@@ -976,6 +1194,8 @@ test('reseed records use shared history rows, server filters and details', async
     view.all(n => n.type === 'VBtn' && view.text(n) === '明细')[0].props.onClick({ stopPropagation() {} })
     await settle()
     assert(view.text().includes('获取种子'))
+    view.all(n => n.type === 'VBtn' && n.props['aria-label'] === '更多筛选')[0].props.onClick()
+    await settle()
     const filter = view.all(n => n.type === 'VSelect' && n.props.label === '处理结果')[0]
     filter.props['onUpdate:modelValue']('skipped')
     await settle()
@@ -1007,12 +1227,16 @@ test('history footer stays outside the scroll region and shows the filtered page
     }
     view.all(node => node.type === 'VListItem' && view.text(node) === '辅种记录')[0].props.onClick()
     await settle()
+    view.all(node => node.type === 'VChip' && view.text(node).startsWith('全部记录'))[0].props.onClick()
+    await settle()
     const next = view.all(node => node.type === 'VBtn' && node.props['aria-label'] === '下一页')[0]
     byClass('dm-history-scroll')[0].scrollTop = 120
     next.props.onClick()
     await settle()
     assert.equal(byClass('dm-history-scroll')[0].scrollTop, 0)
     assert(view.text(byClass('dm-history-pagination')[0]).includes('第 2 / 2 页'))
+    view.all(node => node.type === 'VBtn' && node.props['aria-label'] === '更多筛选')[0].props.onClick()
+    await settle()
     view.all(node => node.type === 'VSelect' && node.props.label === '处理结果')[0].props['onUpdate:modelValue']('failed')
     await settle()
     assert.equal(view.text(byClass('dm-history-range')[0]), '共 1 条')
@@ -1225,7 +1449,7 @@ test('configuration navigation preserves drafts and places settings in their fun
     assert.equal(shownField('辅种后增加标签').length, 0)
     await sub('高级选项')
     assert.equal(shownField('辅种后增加标签').length, 1)
-    assert.equal(shownField('保存时清除辅种缓存').length, 1)
+    assert.equal(shownField('清除全部缓存').length, 1)
 
     await nav('同步删除')
     assert.equal(shownField('Emby 服务器').length, 1)
@@ -1983,9 +2207,9 @@ test('failure cache retry settings keep shared layout, defaults and saved draft'
     await settle()
     await find('button', '高级选项').props.onClick()
     await settle()
-    const toggle = field('失败缓存自动到期重试')
-    const temporary = () => field('临时失败保留')
-    const permanent = () => field('永久失败保留')
+    const toggle = field('自动重试')
+    const temporary = () => field('第1次失败')
+    const permanent = () => field('第3次失败')
     assert.equal(toggle.props.modelValue, true)
     assert.equal(temporary().props.modelValue, 24)
     assert.equal(permanent().props.modelValue, 7)
@@ -2202,7 +2426,7 @@ test('v33 grouped switches have unique associated titles, right-edge rows and pr
         switches.forEach(control => ids.add(control.props['aria-labelledby']))
       }
     }
-    assert.equal(ids.size, 31)
+    assert.equal(ids.size, 32)
     assert.deepEqual(view.writes, [])
     assert.deepEqual(view.errors, [])
     assert.deepEqual(view.warnings, [])
@@ -2222,7 +2446,7 @@ test('v33 unit fields use native suffixes and syntax menus stay closed until req
       ['转移做种', '基础设置', [['延迟时间', '分钟']]],
       ['转移做种', '高级选项', [['兜底间隔', '分钟']]],
       ['IYUU 辅种', '条件筛选', [['最小体积', 'GB']]],
-      ['IYUU 辅种', '高级选项', [['临时失败保留', '小时'], ['永久失败保留', '天']]],
+      ['IYUU 辅种', '高级选项', [['第1次失败', '小时'], ['第2次失败', '天'], ['第3次失败', '天'], ['第4次失败', '天']]],
       ['做种校验', null, [['检查间隔', '秒'], ['最大等待', '分钟']]],
     ]) {
       view.all(node => node.type === 'VListItem' && view.text(node) === title)[0].props.onClick()
@@ -2511,7 +2735,7 @@ test('reseed retry details always use Shanghai time and reject invalid timestamp
         await settle()
         const expanded = view.all(node => String(node.props.class || '') === 'dm-history-expanded')[0]
         const text = view.text(expanded)
-        assert.equal(text.includes('下次可重试'), Boolean(expected), String(retryAt))
+        assert.equal(text.includes('最早可重试时间'), Boolean(expected), String(retryAt))
         if (expected) assert(text.includes(`${expected}（上海时间）`), text)
         assert(!text.includes('本地时间'))
         assert.deepEqual(view.errors, [])
@@ -2643,7 +2867,7 @@ test('desktop container changes update every history API page size, offset and d
         assert.equal(resultRequests.at(-1).limit, 8)
         assert.equal(resultRequests.at(-1).offset, 0)
         assert.equal(resultRequests.at(-1).task_id, task.task_id)
-        assert.equal(resultRequests.at(-1).state, 'important')
+        assert.equal(resultRequests.at(-1).state, 'failed')
       } else {
         assert(view.reads.some(path => path.startsWith(endpoint + '?') && path.includes('page_size=8')), tab)
       }
@@ -3068,7 +3292,7 @@ test('UI 2.0 fields follow business order and singleton fields span full rows', 
     await navigate('IYUU 辅种', '条件筛选')
     assert.deepEqual(fields(), ['IYUU 匹配站点', '排除标签', '最小体积', '排除目录'])
     await navigate('IYUU 辅种', '高级选项')
-    assert.deepEqual(fields(), ['每轮最多新增任务', '失败缓存自动到期重试', '临时失败保留', '永久失败保留', '复用分类 · qBittorrent', '辅种后增加分类', '辅种后增加标签', '保存时清除辅种缓存'])
+    assert.deepEqual(fields(), ['每轮最多新增任务', '自动重试', '第1次失败', '第2次失败', '第3次失败', '第4次失败', '复用分类 · qBittorrent', '辅种后增加分类', '辅种后增加标签', '清除失败记录', '清除全部缓存'])
     await navigate('做种校验')
     assert.deepEqual(fields(), ['启用自动开始做种', '跳过校验 · qBittorrent', '检查间隔', '最大等待'])
     assert.equal(view.all(node => hasClass(node, 'dm-subtab')).length, 0)
@@ -3357,7 +3581,9 @@ test('reseed metric chips toggle their backend filter and accessible active feed
   } })
   try {
     await settle()
-    const chip = () => view.all(node => node.type === 'VChip' && view.text(node).startsWith('失败'))[0]
+    view.all(node => node.type === 'VChip' && view.text(node).startsWith('添加成功'))[0].props.onClick()
+    await settle()
+    const chip = () => view.all(node => node.type === 'VChip' && view.text(node).startsWith('添加失败'))[0]
     chip().props.onClick()
     await settle()
     assert.equal(chip().props['aria-pressed'], true)
