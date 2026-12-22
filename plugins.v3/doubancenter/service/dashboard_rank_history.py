@@ -2,6 +2,7 @@
 
 from typing import Callable, Dict, List
 
+from ..model.rank import infer_media_type
 from ..storage import records as storage
 from . import status_radar
 from .rank_pipeline import get_rank_definitions
@@ -25,6 +26,10 @@ def _normalize_display_item(rank_key: str, item: dict) -> dict:
     if not isinstance(item, dict):
         return item
     normalized = dict(item)
+    if not (item.get("media_type") or item.get("type") or item.get("mtype")):
+        kind = infer_media_type({"key": rank_key, "route": item.get("rank_route")}, item)
+        if kind != "unknown":
+            normalized["media_type"] = kind
     if rank_key == "bangumi":
         return normalized
     title = str(normalized.get("title") or "").strip()

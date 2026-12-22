@@ -158,7 +158,7 @@ def test_five_static_samples_have_no_io_and_no_shared_state(rich, monkeypatch):
         'observation_entry', 'observation_action', 'folio_sync', 'wish_sync', 'account_alert',
     }
     assert [item.sample.title for item in kinds] == [
-        '豆瓣中心·进入观察区', '豆瓣中心·订阅待定', '豆瓣中心·观影档案同步',
+        '豆瓣中心·订阅待定入队', '豆瓣中心·订阅待定', '豆瓣中心·观影档案同步',
         '豆瓣中心·想看同步失败', '豆瓣中心·CK 请求失败',
     ]
     assert len({id(item.sample) for item in kinds}) == 5
@@ -269,9 +269,9 @@ def test_all_five_business_notifications_reach_rich_host(rich, plugin, monkeypat
     send_notice(plugin)
     entry = plugin.messages[0]
     assert_rich(entry, 'observation_entry')
-    assert '尚未订阅 · 观察中' in entry['text'] and '第 2 季' in entry['text']
+    assert '尚未订阅 · 待定中' in entry['text'] and '待定期' in entry['text'] and '第 2 季' in entry['text']
     assert entry['source'] == ROUTE['name'] and entry['userid'] == '123456'
-    assert entry['rich_content'].links[0].label == '打开观察区'
+    assert entry['rich_content'].links[0].label == '打开订阅待定区'
     monkeypatch.setattr(plugin.chain, 'run_module', lambda *_args, **_kwargs: False)
     assert actions.handle_callback(plugin, callback(plugin, 'r'))
     assert_rich(plugin.messages[-1], 'observation_action')

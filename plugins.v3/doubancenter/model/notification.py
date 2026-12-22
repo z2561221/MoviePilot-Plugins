@@ -171,12 +171,12 @@ def build_observation_entry_card(*, title, rank_name, days, deadline, season=Non
     """构造真实入观察通知，说明尚未订阅及可用操作。"""
     media = _media_title(title, season)
     return Card(
-        notification_title('进入观察区'), 'observation_entry',
+        notification_title('订阅待定入队'), 'observation_entry',
         fields=(('作品', media, True), ('来源榜单', field(rank_name), False),
-                ('观察期限', f'{days} 天', False), ('预计到期', field(deadline), False),
-                ('状态', '尚未订阅 · 观察中', True)),
-        blocks=(('操作说明', '可立即订阅，或移除以忽略该榜单条目；也可打开插件观察区处理。', False),),
-        links=(('打开观察区', link),) if link else (),
+                ('待定期', f'{days} 天', False), ('预计到期', field(deadline), False),
+                ('状态', '尚未订阅 · 待定中', True)),
+        blocks=(('操作说明', '可立即订阅，或移除以忽略该榜单条目；也可打开插件订阅待定区处理。', False),),
+        links=(('打开订阅待定区', link),) if link else (),
         variables={'title': media, 'rank_name': field(rank_name), 'days': days,
                    'deadline': field(deadline), 'status': 'observing'},
     )

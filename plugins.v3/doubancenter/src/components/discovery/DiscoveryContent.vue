@@ -14,7 +14,7 @@ const emit = defineEmits(['open-settings'])
 const host = usePluginHost(props, { onBack: () => discovery.closeOverlays() })
 const discovery = useDiscoveryRuntime(host.props)
 const searchField = ref(null)
-const statuses = [{ value: '', label: '全部状态' }, { value: 'new', label: '新片' }, { value: 'observing', label: '观察中' }, { value: 'subscribed', label: '已订阅' }, { value: 'in_library', label: '已入库' }, { value: 'watched', label: '已看过' }]
+const statuses = [{ value: '', label: '全部状态' }, { value: 'new', label: '新片' }, { value: 'observing', label: '待定中' }, { value: 'subscribed', label: '已订阅' }, { value: 'in_library', label: '已入库' }, { value: 'watched', label: '已看过' }]
 const types = [{ value: '', label: '全部类型' }, { value: 'movie', label: '电影' }, { value: 'tv', label: '剧集' }]
 function openSettings() { if (discovery.canManage) emit('open-settings') }
 defineExpose({ closeOverlays: () => discovery.closeOverlays() })

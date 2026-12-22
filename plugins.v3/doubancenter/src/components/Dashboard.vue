@@ -86,8 +86,8 @@ onUnmounted(() => {
           <div class="dc-obs-poster"><VImg v-if="item.poster" :src="toPosterThumbnail(item.poster)" cover /><VIcon v-else icon="mdi-clock-outline" size="18" /></div>
           <div class="dc-obs-info">
             <strong>{{ item.title }}</strong>
-            <div>{{ item.rank_name || rankNameOf(item.rank_key, item) }} · 观察 {{ item.elapsed_days || 0 }}/{{ item.observe_days || 0 }} 天</div>
-            <div class="dc-obs-progress" role="progressbar" aria-label="观察进度" :aria-valuenow="Math.round(observationProgress(item) * 100)" aria-valuemin="0" aria-valuemax="100"><span :style="{ width: observationProgress(item) * 100 + '%' }" /></div>
+            <div>{{ item.rank_name || rankNameOf(item.rank_key, item) }} · 待定期 {{ item.elapsed_days || 0 }}/{{ item.observe_days || 0 }} 天</div>
+            <div class="dc-obs-progress" role="progressbar" aria-label="待定进度" :aria-valuenow="Math.round(observationProgress(item) * 100)" aria-valuemin="0" aria-valuemax="100"><span :style="{ width: observationProgress(item) * 100 + '%' }" /></div>
             <span v-if="item.trend_label" class="dc-obs-trend">{{ item.trend_label }}</span>
           </div>
           <div class="dc-obs-actions">

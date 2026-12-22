@@ -136,13 +136,15 @@ test('configuration observation vocabulary uses the shared pending labels', () =
   const dashboardOverview = fs.readFileSync(path.join(root, 'service/dashboard_overview.py'), 'utf8')
   for (const text of [config, rank, overview, dashboardOverview]) {
     assert.ok(text.includes('订阅待定'))
-    assert.doesNotMatch(text, /订阅观察|观察设置|观察队列|观察治理|待观察|防刷日志/)
+    assert.doesNotMatch(text, /订阅观察|观察设置|观察队列|观察治理|待观察|观察榜单|观察期|防刷日志/)
   }
   assert.ok(rank.includes('待定区'))
+  assert.ok(rank.includes('待定榜单'))
+  assert.ok(rank.includes('待定期'))
   assert.ok(overview.includes('待定日志'))
   assert.ok(config.includes("title: '订阅待定'"))
   assert.ok(config.includes('条待定'))
-  assert.ok(dashboardOverview.includes('进入待定'))
+  assert.ok(config.includes('待定期'))
 })
 
 test('App top switch has independent unique label; sidebar and single-tab navigation stay compact', async () => {

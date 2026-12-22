@@ -20,7 +20,7 @@ LEGACY_BLACKLIST_REASON = "黑名单关键词"
 BLACKLIST_SOURCE_NAME = "黑名拦截"
 OBSERVATION_SOURCE_NAME = "待定日志"
 OBSERVATION_COMPLETED_SOURCE = "observation_completed"
-OBSERVATION_QUEUE_SOURCE_NAME = "观察队列"
+OBSERVATION_QUEUE_SOURCE_NAME = "订阅待定"
 SUBSCRIBE_HISTORY_SOURCE_NAME = "订阅历史"
 OBSERVATION_START_REASON = "开始观察"
 OBSERVATION_WAIT_REASON = "继续观察"
@@ -61,8 +61,8 @@ def observation_display_status(record: dict) -> str:
     elapsed = (record or {}).get("elapsed_days")
     total = (record or {}).get("observe_days")
     if elapsed not in (None, "") and total not in (None, ""):
-        return f"观察 {elapsed} / {total} 天"
-    return normalize_reason((record or {}).get("reason") or "") or "观察中"
+        return f"待定期 {elapsed} / {total} 天"
+    return normalize_reason((record or {}).get("reason") or "") or "待定中"
 
 
 def normalize_archive_item(archive: dict) -> dict:

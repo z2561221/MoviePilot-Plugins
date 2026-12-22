@@ -28,7 +28,7 @@ def fingerprint(item: dict) -> list[str]:
 
 def _buttons(plugin, token: str) -> list[list[dict]]:
     buttons = [{"text": text, "callback_data": f"[PLUGIN]{plugin.__class__.__name__}|dco:{token}:{action}"}
-               for text, action in (("立即订阅", "s"), ("移除观察", "r"))]
+               for text, action in (("立即订阅", "s"), ("移出待定", "r"))]
     return [buttons] if all(len(button["callback_data"].encode("utf-8")) <= 64 for button in buttons) else []
 
 
@@ -81,7 +81,7 @@ def _reply(plugin, data: dict, text: str, *, token: str = "", edit: bool = True,
     except lifecycle.RunStopped:
         raise
     except Exception as error:
-        logger.warning(f"豆瓣中心：观察操作回执提交失败（{type(error).__name__}），请以观察区状态为准")
+        logger.warning(f"豆瓣中心：观察操作回执提交失败（{type(error).__name__}），请以订阅待定区状态为准")
 
 
 def _current_item(plugin, session: dict):
@@ -126,8 +126,8 @@ def _execute(plugin, session: dict, item: dict, action: str) -> dict:
     status = result.get("status")
     if status in ("success", "existing"):
         _settle_subscription(plugin, session, status)
-        return {"success": True, "message": "已确认订阅，观察条目已收束" if status == "success" else "订阅已存在，观察条目已收束"}
-    return {"success": False, "message": result.get("message") or "订阅未成功，仍保留在观察区"}
+        return {"success": True, "message": "已确认订阅，已移出待定列表" if status == "success" else "订阅已存在，已移出待定列表"}
+    return {"success": False, "message": result.get("message") or "订阅未成功，仍保留在订阅待定区"}
 
 
 def _handle_locked(plugin, data: dict, token: str, action: str) -> bool:
@@ -147,10 +147,10 @@ def _handle_locked(plugin, data: dict, token: str, action: str) -> bool:
                and route["type"] == "telegram" for route in routes):
         return False
     if float(session.get("expires_at") or 0) <= time.time():
-        _reply(plugin, data, "这条通知已过期，请打开插件观察区处理。")
+        _reply(plugin, data, "这条通知已过期，请打开插件订阅待定区处理。")
         return True
     if session.get("state") != "open":
-        _reply(plugin, data, session.get("result") or "该操作已受理或结果待核验，不会重复提交；请查看观察区。")
+        _reply(plugin, data, session.get("result") or "该操作已受理或结果待核验，不会重复提交；请查看订阅待定区。")
         return True
     history, item = _current_item(plugin, session)
     del history
@@ -158,7 +158,7 @@ def _handle_locked(plugin, data: dict, token: str, action: str) -> bool:
             or not observation.rank_observe_enabled(plugin, session["rank_key"])
             or item is None or not rank_notifications.is_observing(item)
             or fingerprint(item) != session["fingerprint"]):
-        _reply(plugin, data, "观察状态或配置已变化，这条旧通知不会执行操作。")
+        _reply(plugin, data, "待定状态或配置已变化，这条旧通知不会执行操作。")
         return True
     # 先认领动作。异常可能发生在宿主写入之后，未知结果不能自动恢复成可重试。
     session["state"] = "processing"

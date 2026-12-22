@@ -374,7 +374,7 @@ def _process_snapshot(self, snapshot, rd, coming, result_lines, history, history
     if _check_observe(self, unique, history, title=title, rank_key=rd["key"]):
         rank_notifications.enrich_observation(history, unique, rd, item, mediainfo, meta,
                                              year=year, air_date=air_date, media_type=mtype)
-        _log_rank_skip(rd, title, "观察期规则拦截", result_lines=result_lines)
+        _log_rank_skip(rd, title, "待定期未满", result_lines=result_lines)
         return
     display_title = entry.get("title") or item.get("display_title") or title
     options = {} if coming else {"record_title": display_title, "record_year": year}

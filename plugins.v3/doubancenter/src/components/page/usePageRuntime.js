@@ -280,7 +280,7 @@ export function usePageRuntime({ api, pluginId, nativeSubscribe, hostSdk = () =>
   }
 
   async function deleteObservation(item, index) {
-    await runDelete('delete_observation', { unique: item?.unique || '', rank_key: item?.rank_key || '', title: item?.title || '' }, rowKey('obs', item, index), '已删除观察条目')
+    await runDelete('delete_observation', { unique: item?.unique || '', rank_key: item?.rank_key || '', title: item?.title || '' }, rowKey('obs', item, index), '已删除待定条目')
   }
 
   async function promoteObservation(item, index) {

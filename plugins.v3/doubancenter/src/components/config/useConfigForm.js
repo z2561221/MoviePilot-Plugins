@@ -163,7 +163,7 @@ export function useConfigForm({ api, pluginId, initialConfig, emit, hostSdk = ()
         icon: 'mdi-shield-check-outline',
         color: cards.observe?.pending ? 'warning' : 'success',
         value: `${cards.observe?.pending || 0} 条待定`,
-        desc: `观察期 ${cards.observe?.days || 0} 天，已忽略 ${cards.observe?.ignored || 0}`,
+        desc: `待定期 ${cards.observe?.days || 0} 天，已忽略 ${cards.observe?.ignored || 0}`,
       },
       {
         title: '豆瓣时间',

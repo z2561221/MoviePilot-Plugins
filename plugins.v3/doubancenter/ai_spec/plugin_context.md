@@ -21,7 +21,7 @@ DoubanCenter 是 MoviePilot V3 专用本地插件，当前版本以源码 `plugi
 - `service/observation.py`：观察期启用判断、首次记录、完成与跌出候选状态机，以及原有日志和列表公开门面。
 - `service/observation_query.py`：单榜观察项聚合、列表展示投影、真实趋势计算、溢出归档与日志查询；只读模式不识别、不落盘。
 - `service/observation_decision.py`：观察队列管理员快捷决策（`promote_observation` 提前订阅收束与 `blacklist_observation` 提词加黑名并归档）。
-- `service/status_radar.py`：基于本地订阅记录、观影档案与单页 SDK 订阅身份生成的只读状态雷达投影（零外网阻塞）。
+- `service/status_radar.py`：通过 MP 本地媒体库索引核验入库，单次响应内复用同一查询。观影档案只用于观看状态，订阅和观影匹配均区分电影与剧集。
 - `service/observation_logs.py`：日志归一、去重、清理、完成事实补齐与媒体摘要协调。
 - `service/observation_metadata.py`：日志写入时保留媒体快照，按唯一身份补齐旧记录的海报与榜单信息，保留原始时间、状态和计数。
 - `service/archive.py`：归档读写、首次匹配/完整度替换协调、归档恢复和移除；旧匹配符号兼容转发到纯模型。

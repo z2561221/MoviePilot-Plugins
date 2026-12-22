@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from app.schemas.types import MediaSource, MediaType
 
 from app.plugins.doubancenter.model.identity import identity_from_media, legacy_identity, recognize_media
-from app.plugins.doubancenter.service import dashboard_rank_subscription, subscription
+from app.plugins.doubancenter.service import dashboard_rank_subscription, rank_media, subscription
 
 
 class CaptureMediaChain:
@@ -165,6 +165,20 @@ def test_library_media_check_uses_v3_identity_and_type():
         "mtype": MediaType.MOVIE.value,
         "season": None,
     }]
+
+
+def test_coming_rejects_movie_identity_before_updating_tv_snapshot():
+    """识别类型冲突时不能把同名电影的 ID、海报或年份写入剧集快照。"""
+    item = {"title": "哈利·波特与魔法石", "year": "2026"}
+    entry = {**item, "media_type": "tv"}
+
+    def recognize(**kwargs):
+        assert kwargs["mtype"] == MediaType.TV
+        return SimpleNamespace(type=MediaType.MOVIE, tmdb_id=671, year="2001")
+
+    plugin = SimpleNamespace(chain=SimpleNamespace(recognize_media=recognize))
+    assert rank_media._apply_display_recognition(plugin, item, entry, "coming", {"key": "coming"}) is None
+    assert entry == {**item, "media_type": "tv"}
 
 
 def test_library_media_check_falls_back_to_title_and_year():

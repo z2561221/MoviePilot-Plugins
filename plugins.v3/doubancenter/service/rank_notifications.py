@@ -72,20 +72,20 @@ def observation_deadline(item: dict, days: int) -> str:
         start = datetime.datetime.strptime(item["first_seen"], "%Y-%m-%d %H:%M:%S")
         deadline = (start + datetime.timedelta(days=days)).strftime("%Y-%m-%d %H:%M")
     except (KeyError, TypeError, ValueError):
-        deadline = "以观察区显示为准"
+        deadline = "以订阅待定区显示为准"
     return deadline
 
 
 def message_text(item: dict, rank: dict, days: int) -> str:
-    """通知明确指出尚未订阅，并展示观察期限。"""
+    """通知明确指出尚未订阅，并展示待定期限。"""
     title = str(item.get("title") or "未命名条目")[:160]
     season = item.get("season")
     season_text = f" · 第 {season} 季" if season is not None else ""
     deadline = observation_deadline(item, days)
     return (
         f"{title}{season_text}\n榜单：{str(rank.get('name') or rank['key'])[:100]}\n"
-        f"观察期：{days} 天，预计到期 {deadline}\n"
-        "当前尚未订阅。可立即订阅，或移除以忽略该榜单条目；也可打开插件观察区处理。"
+        f"待定期：{days} 天，预计到期 {deadline}\n"
+        "当前尚未订阅。可立即订阅，或移除以忽略该榜单条目；也可打开插件订阅待定区处理。"
     )
 
 

@@ -276,7 +276,7 @@ export function useDashboardRuntime(props) {
       const response = await postPluginApi(props.api, dashboardPluginId.value, `${path}?${params}`, {})
       if (!current()) return
       if (!response?.success) throw new Error(response?.message || '操作失败')
-      subscribeResult.value = response.message || '观察决策已完成'
+      subscribeResult.value = response.message || '已处理待定条目'
       blacklistDialog.value = false
       // Supersede the initial snapshot before issuing the post-decision read.
       const rankRequestEpoch = ++rankEpoch

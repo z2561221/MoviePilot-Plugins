@@ -41,10 +41,10 @@ def _clean_logs(plugin, item, key):
 def promote_observation(plugin, *, unique="", rank_key="", title="", ranks, rank_history_reader, subscribe_callback):
     """确认订阅成功或已存在后收束观察，失败保留原队列。"""
     if not unique:
-        return {"success": False, "message": "缺少观察条目标识"}
+        return {"success": False, "message": "缺少待定条目标识"}
     key, history, item = _find_item(plugin, unique, rank_key, ranks, rank_history_reader)
     if item is None:
-        return {"success": False, "message": "未找到观察条目"}
+        return {"success": False, "message": "未找到待定条目"}
     rank_name = next((rank.get("name") for rank in ranks if isinstance(rank, dict) and rank.get("key") == key), "")
     result = subscribe_callback(
         plugin, tmdb_id=item.get("tmdbid") or item.get("tmdb_id"),
@@ -69,7 +69,7 @@ def promote_observation(plugin, *, unique="", rank_key="", title="", ranks, rank
         item.update(subscribed=True, subscribed_at=now)
     storage.save_rank_history(plugin, key, history)
     _clean_logs(plugin, item, key)
-    message = "已提前订阅并移出观察队列" if status == "success" else "订阅已存在，已移出观察队列"
+    message = "已提前订阅并移出待定列表" if status == "success" else "订阅已存在，已移出待定列表"
     return {"success": True, "message": message, "status": status}
 
 

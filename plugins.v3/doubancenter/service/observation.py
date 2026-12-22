@@ -28,7 +28,7 @@ __all__ = [
 DETAIL_SECTION_LIMIT = 5
 DETAIL_OVERFLOW_REASON = "超过详情页显示上限归档"
 OBSERVATION_SOURCE = "observation"
-OBSERVATION_SOURCE_NAME = "观察队列"
+OBSERVATION_SOURCE_NAME = "订阅待定"
 BLACKLIST_REASON = "黑名拦截"
 OBSERVE_START_REASON = "开始观察"
 OBSERVE_WAIT_REASON = "继续观察"
@@ -164,7 +164,7 @@ def check_observe(plugin, unique: str, history: List[dict], title: str = "", ran
             item.pop("observe_dropped_detail", None)
             logger.info(f"豆瓣中心：条目《{item.get('title') or title or unique}》重新进入观察期（0/{days} 天），跳过订阅")
             rank_notifications.started(plugin, item)
-            _log_observation(plugin, OBSERVE_START_REASON, item, f"需要观察 {days} 天")
+            _log_observation(plugin, OBSERVE_START_REASON, item, f"待定期 {days} 天")
             return True
         first_seen = item.get("first_seen") or item.get("time", "")
         if first_seen:
@@ -203,7 +203,7 @@ def check_observe(plugin, unique: str, history: List[dict], title: str = "", ran
     })
     logger.info(f"豆瓣中心：条目《{title or unique}》首次进入观察期（0/{days} 天），跳过订阅")
     rank_notifications.started(plugin, history[-1])
-    _log_observation(plugin, OBSERVE_START_REASON, history[-1], f"需要观察 {days} 天")
+    _log_observation(plugin, OBSERVE_START_REASON, history[-1], f"待定期 {days} 天")
     return True
 
 
@@ -237,7 +237,7 @@ def delete_observation(
 ) -> dict:
     """从观察队列删除条目，并标记为已忽略以避免再次自动进入队列。"""
     if not unique:
-        return {"success": False, "message": "缺少观察条目标识"}
+        return {"success": False, "message": "缺少待定条目标识"}
     rank_keys = [rank_key] if rank_key else [rank.get("key") for rank in ranks if isinstance(rank, dict)]
     now_text = (now or datetime.datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
     for key in rank_keys:
@@ -261,8 +261,8 @@ def delete_observation(
             continue
         archive = archive_record_callback(plugin, OBSERVATION_SOURCE, record, OBSERVATION_SOURCE_NAME)
         storage.save_rank_history(plugin, key, history)
-        return {"success": True, "message": "已归档观察条目", "archive_id": archive.get("id") if archive else ""}
-    return {"success": False, "message": "未找到观察条目"}
+        return {"success": True, "message": "已归档待定条目", "archive_id": archive.get("id") if archive else ""}
+    return {"success": False, "message": "未找到待定条目"}
 
 
 def delete_anti_cheat_log(

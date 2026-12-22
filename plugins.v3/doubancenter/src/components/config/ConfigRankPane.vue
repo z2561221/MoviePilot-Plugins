@@ -12,7 +12,7 @@ const selection = useSingleLineSelection(() => props.config.form.observe_rank_ke
   <div v-show="config.activeSub === 'basic'" class="dc-pane">
     <div class="dc-section-heading"><div class="dc-section-title">基础设置</div>
       <VMenu :close-on-content-click="false"><template #activator="{ props: helpProps }"><VBtn v-bind="helpProps" variant="text" size="small" title="榜单订阅说明" aria-label="榜单订阅说明">?</VBtn></template>
-        <VCard class="pa-3" max-width="360">周期使用五段 Cron；一次性任务在保存配置后按现有调度执行。新条目进入订阅待定区时通知，同一观察期不重复发送；Telegram 支持订阅或移除，其他渠道可打开订阅待定区处理。RSSHub 默认 https://rsshub.ddsrem.com，所有榜单共用；订阅用户名统一为「豆瓣中心」。</VCard>
+        <VCard class="pa-3" max-width="360">周期使用五段 Cron；一次性任务在保存配置后按现有调度执行。新条目进入订阅待定区时通知，同一待定期不重复发送；Telegram 支持订阅或移除，其他渠道可打开订阅待定区处理。RSSHub 默认 https://rsshub.ddsrem.com，所有榜单共用；订阅用户名统一为「豆瓣中心」。</VCard>
       </VMenu>
     </div>
     <div class="dc-switch-group">
@@ -101,17 +101,17 @@ const selection = useSingleLineSelection(() => props.config.form.observe_rank_ke
   <div v-show="config.activeSub === 'filter'" class="dc-pane">
     <div class="dc-section-heading"><div class="dc-section-title">订阅待定</div>
       <VMenu :close-on-content-click="false"><template #activator="{ props: helpProps }"><VBtn v-bind="helpProps" variant="text" size="small" title="订阅待定说明" aria-label="订阅待定说明">?</VBtn></template>
-        <VCard class="pa-3" max-width="360">选中的榜单先进入订阅待定区，达到观察期后再订阅；观察期为 0 时不启用。黑名单一行一个，标题包含任一片段则跳过订阅，例如「综艺」会匹配包含它的剧名。</VCard>
+        <VCard class="pa-3" max-width="360">所选榜单中的候选作品先进入订阅待定区，待定期满后再自动订阅。设为 0 天可跳过待定期。黑名单一行一个，标题包含任一片段则跳过订阅，例如「综艺」会匹配包含它的剧名。</VCard>
       </VMenu>
     </div>
     <VRow class="dc-form-grid">
-      <VCol cols="12" class="dc-form-col"><VSelect :ref="element => selection.select = element" v-model="config.form.observe_rank_keys" :items="config.rankDefs.map(rank => ({ title: rank.name, value: rank.key }))" label="观察榜单" multiple clearable density="compact" variant="outlined" hide-details class="dc-multi-select">
+      <VCol cols="12" class="dc-form-col"><VSelect :ref="element => selection.select = element" v-model="config.form.observe_rank_keys" :items="config.rankDefs.map(rank => ({ title: rank.name, value: rank.key }))" label="待定榜单" multiple clearable density="compact" variant="outlined" hide-details class="dc-multi-select">
         <template #selection="{ index }"><span v-if="index === 0" class="dc-selection">
           <span v-for="key in config.form.observe_rank_keys.slice(0, selection.selectionLimit)" :key="key" class="dc-selection-name" :title="config.rankDefs.find(rank => rank.key === key)?.name || key">{{ config.rankDefs.find(rank => rank.key === key)?.name || key }}</span>
           <span v-if="selection.hiddenCount" class="dc-selection-count">+{{ selection.hiddenCount }}</span>
         </span></template>
       </VSelect></VCol>
-      <VCol cols="12" class="dc-form-col"><VTextField v-model.number="config.form.observe_days" label="观察期" suffix="天" type="number" min="0" density="compact" variant="outlined" hide-details /></VCol>
+      <VCol cols="12" class="dc-form-col"><VTextField v-model.number="config.form.observe_days" label="待定期" suffix="天" type="number" min="0" density="compact" variant="outlined" hide-details /></VCol>
     </VRow>
     <VRow class="dc-form-grid"><VCol cols="12" class="dc-form-col dc-form-col--full"><VTextarea v-model="config.form.blacklist_keywords" label="黑名单关键词" placeholder="一行一个关键词" rows="3" density="compact" variant="outlined" hide-details /></VCol></VRow>
   </div>

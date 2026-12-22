@@ -160,10 +160,10 @@ def test_promote_http_settles_only_confirmed_subscription(backend, monkeypatch, 
     assert saved["observing"] is False and body["data"]["status"] == status
     if status == "success":
         assert saved["subscribed"] is True and saved["subscribed_at"]
-        assert body["message"] == "已提前订阅并移出观察队列"
+        assert body["message"] == "已提前订阅并移出待定列表"
     else:
         assert saved["existing"] is True and saved["existing_reason"] == "subscribe" and saved["existing_at"]
-        assert body["message"] == "订阅已存在，已移出观察队列"
+        assert body["message"] == "订阅已存在，已移出待定列表"
     assert backend.state["anti_cheat_logs"] == before["anti_cheat_logs"][2:]
 
 
@@ -179,8 +179,8 @@ def test_promote_rereads_history_after_callback_and_validates_identity(backend):
         return {"status": "success"}
 
     options = dict(ranks=[{"key": "coming"}], rank_history_reader=storage.read_rank_history, subscribe_callback=Mock(side_effect=subscribe))
-    assert observation_decision.promote_observation(backend.plugin, **options)["message"] == "缺少观察条目标识"
-    assert observation_decision.promote_observation(backend.plugin, unique="missing", **options)["message"] == "未找到观察条目"
+    assert observation_decision.promote_observation(backend.plugin, **options)["message"] == "缺少待定条目标识"
+    assert observation_decision.promote_observation(backend.plugin, unique="missing", **options)["message"] == "未找到待定条目"
     options["subscribe_callback"].assert_not_called()
     assert observation_decision.promote_observation(backend.plugin, unique="u1", **options)["success"] is True
     assert storage.read_rank_history(backend.plugin, "coming")[0]["callback_fact"] == "preserved"
@@ -241,7 +241,8 @@ def test_blacklist_handles_title_fallback_and_minimal_plugins():
 
 
 @pytest.mark.parametrize("item,expected", [
-    ({"existing": True, "existing_reason": "library", "subscribed": True, "observing": True}, "in_library"),
+    ({"existing": True, "existing_reason": "library", "subscribed": True, "observing": True}, "subscribed"),
+    ({"media_type": "movie", "tmdbid": 12, "subscribed": True}, "in_library"),
     ({"tmdbid": 11, "subscribed": True, "observing": True}, "watched"),
     ({"existing": True, "existing_reason": "subscribe", "observing": True}, "subscribed"),
     ({"subscribed_at": "now", "observing": True}, "subscribed"),
@@ -252,7 +253,8 @@ def test_blacklist_handles_title_fallback_and_minimal_plugins():
 ])
 def test_radar_priority_and_zero_mutation(item, expected):
     """状态优先级由真实事实决定，响应富化不修改历史或上下文。"""
-    context = {"watched_keys": {("themoviedb", "11")}, "library_keys": set(), "subscribed_keys": set()}
+    context = {"watched_keys": {("unknown", "themoviedb", "11")}, "subscribed_keys": set(),
+               "library_lookup": lambda source, mid, *args: mid == "12"}
     before, context_before = deepcopy(item), deepcopy(context)
     annotated = status_radar.annotate_rank_item(item, context)
     assert annotated["radar_status"] == expected and annotated is not item
@@ -264,32 +266,87 @@ def test_radar_context_merges_local_batch_and_legacy_folio_evidence(backend):
     """不同来源身份和档案标题可匹配，失败订阅、不同年份或类型不误报。"""
     backend.state["subscribe_records"] = [{"bangumi_id": 22}, {"tmdb_id": 33, "status": "failed"},
         {"title": " Titled  Work ", "media_type": "tv", "year": 2026}]
-    backend.active.return_value = {("vendor.one", "77")}
+    backend.active.return_value = {("tv", "vendor.one", "77")}
     backend.state[("DoubanCenter", "folio_data")] = {
         "one": {"subject_id": "44", "library_poster": "poster"},
         "two": {"subject_name": " Legacy  Title "},
         "three": {"origin": {"tmdb_id": 55, "mediaserver": {"server": "Emby"}}},
+        "four": {"title": "哈利·波特与魔法石", "media_type": "movie", "library_poster": "poster"},
     }
     before = deepcopy(backend.state)
     context = status_radar.build_radar_context(backend.plugin)
     for item, status in [({"bangumiid": 22}, "subscribed"), ({"tmdbid": 33}, "new"),
-            ({"media_source": "vendor.one", "media_id": "77"}, "subscribed"),
-            ({"douban_id": 44}, "in_library"), ({"tmdb_id": 55}, "in_library"),
+            ({"media_source": "vendor.one", "media_id": "77", "type": "tv"}, "subscribed"),
+            ({"media_source": "vendor.one", "media_id": "77", "type": "movie"}, "new"),
+            ({"douban_id": 44}, "watched"), ({"tmdb_id": 55}, "watched"),
             ({"title": "legacy title", "year": "2026"}, "watched"),
             ({"title": "titled work", "media_type": "电视剧", "year": "2026"}, "subscribed"),
             ({"title": "titled work", "media_type": "movie", "year": "2026"}, "new"),
-            ({"title": "titled work", "media_type": "tv", "year": "2025"}, "new")]:
+            ({"title": "titled work", "media_type": "tv", "year": "2025"}, "new"),
+            ({"title": "哈利·波特与魔法石", "media_type": "tv"}, "new"),
+            ({"title": "哈利·波特与魔法石", "media_type": "movie"}, "watched")]:
         assert status_radar.annotate_rank_item(item, context)["radar_status"] == status
     backend.active.assert_called_once_with()
     assert backend.state == before and backend.writes == []
 
 
+def test_rank_library_uses_host_type_and_season_only_once_per_response(backend, monkeypatch):
+    """同名电影有档案、剧集已订阅。榜单刷新后以 MP 当前库状态为准。"""
+    title = "哈利·波特与魔法石"
+    backend.state["folio_data"] = {"movie": {
+        "subject_name": title, "type": "电影", "subject_id": "1295038",
+        "origin": {"type": "movie", "tmdb_id": 671, "mediaserver": {"server": "Emby"}},
+    }}
+    tv = {"title": title, "year": "2026", "media_source": "themoviedb", "media_id": "224377",
+          "douban_id": "36343738", "existing": True, "existing_reason": "subscribe"}
+    movie = {"title": title, "year": "2001", "media_type": "movie", "tmdbid": 671}
+    backend.plugin._dashboard_rank_keys = ["coming", "tv_global", "movie_weekly"]
+    for key, row in zip(backend.plugin._dashboard_rank_keys, [tv, dict(tv, media_type="tv"), movie]):
+        storage.save_rank_history(backend.plugin, key, [row])
+    backend.writes.clear()
+    library = Mock()
+    library.exists.side_effect = lambda **query: query["mtype"] == "电影"
+    monkeypatch.setattr(status_radar, "MediaServerOper", lambda: library)
+    with _client(backend) as client:
+        ranks = client.get("/rank_history").json()["data"]
+        show = ranks["coming"][0]
+        assert show["radar_status"] == "subscribed" and not show["in_library"] and not show["is_watched"]
+        assert ranks["movie_weekly"][0]["radar_status"] == "in_library"
+        assert library.exists.call_count == 2
+        assert library.exists.call_args_list[0].kwargs == {
+            "mtype": "电视剧", "media_source": "themoviedb", "media_id": "224377",
+            "title": title, "year": "2026", "season": None,
+        }
+        library.exists.side_effect = lambda **query: query["mtype"] == "电视剧"
+        refreshed = client.get("/rank_history").json()["data"]
+        assert refreshed["coming"][0]["radar_status"] == "in_library"
+        assert refreshed["movie_weekly"][0]["radar_status"] == "watched"
+    assert backend.writes == []
+
+
+def test_library_lookup_separates_same_id_and_specials_and_handles_failure(backend, monkeypatch):
+    library = Mock()
+    library.exists.side_effect = [True, False, RuntimeError("unavailable")]
+    monkeypatch.setattr(status_radar, "MediaServerOper", lambda: library)
+    backend.state["folio_data"] = {"film": {"type": "电影", "tmdbid": 123, "library_poster": "poster"}}
+    context = status_radar.build_radar_context(backend.plugin)
+    item = {"tmdb_id": "123", "media_type": "tv", "title": "同名"}
+    for season, expected in [(0, "in_library"), (1, "new"), (2, "new")]:
+        row = status_radar.annotate_rank_item(dict(item, season=season), context)
+        assert row["radar_status"] == expected and not row["is_watched"]
+    for row in [{"title": "同名", "type": "电影"}, {"title": "同名", "year": 2026, "tmdbid": 99}]:
+        assert not status_radar.annotate_rank_item(row, context)["in_library"]
+    assert [call.kwargs["season"] for call in library.exists.call_args_list] == [0, 1, 2]
+
+
 def test_subscription_batch_query_is_bounded_normalized_and_safe(monkeypatch):
     """订阅批量查询只读一页，SDK 缺失或故障时降级为空。"""
-    query = Mock(return_value=SimpleNamespace(items=[{"tmdb_id": 1}, SimpleNamespace(bangumi_id=2),
+    query = Mock(return_value=SimpleNamespace(items=[{"tmdb_id": 1, "type": "电影"}, SimpleNamespace(bangumi_id=2, type="tv"),
         {"douban_id": 3}, {"media_source": "vendor.one", "media_id": "4"}, {}]))
     monkeypatch.setattr(subscription_query, "_sdk_queries", lambda: SimpleNamespace(list_subscriptions=query))
-    assert subscription_query.list_active_identities() == {("themoviedb", "1"), ("bangumi", "2"), ("douban", "3"), ("vendor.one", "4")}
+    assert subscription_query.list_active_identities() == {
+        ("movie", "themoviedb", "1"), ("tv", "bangumi", "2"), ("unknown", "douban", "3"), ("unknown", "vendor.one", "4"),
+    }
     query.assert_called_once_with(page={"page": 1, "count": 500})
     query.side_effect = RuntimeError("host unavailable")
     assert subscription_query.list_active_identities(30) == set()

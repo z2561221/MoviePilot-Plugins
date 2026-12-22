@@ -93,8 +93,8 @@ defineProps({
           <div class="dc-observation-poster"><VImg v-if="item.poster" :src="page.toPosterThumbnail(item.poster)" cover /><VIcon v-else icon="mdi-clock-outline" size="18" /></div>
           <div class="dc-history-info">
             <div class="dc-history-title">{{ item.title }}</div>
-            <div class="dc-history-meta"><VChip size="x-small" :style="page.rankChipStyle(item.rank_key)" variant="tonal" class="dc-rank-chip mr-1">{{ item.rank_name || page.rankNameOf(item.rank_key, item) }}</VChip><span class="dc-observation-days">观察 {{ item.elapsed_days || 0 }} / {{ item.observe_days || 0 }} 天</span></div>
-            <div class="dc-obs-progress" role="progressbar" aria-label="观察进度" :aria-valuenow="Math.round(page.observationProgress(item) * 100)" aria-valuemin="0" aria-valuemax="100"><span :class="{ 'dc-obs-progress--ready': page.observationProgress(item) >= 1 }" :style="{ width: page.observationProgress(item) * 100 + '%' }" /></div>
+            <div class="dc-history-meta"><VChip size="x-small" :style="page.rankChipStyle(item.rank_key)" variant="tonal" class="dc-rank-chip mr-1">{{ item.rank_name || page.rankNameOf(item.rank_key, item) }}</VChip><span class="dc-observation-days">待定期 {{ item.elapsed_days || 0 }} / {{ item.observe_days || 0 }} 天</span></div>
+            <div class="dc-obs-progress" role="progressbar" aria-label="待定进度" :aria-valuenow="Math.round(page.observationProgress(item) * 100)" aria-valuemin="0" aria-valuemax="100"><span :class="{ 'dc-obs-progress--ready': page.observationProgress(item) >= 1 }" :style="{ width: page.observationProgress(item) * 100 + '%' }" /></div>
             <div class="dc-observation-trends"><VChip v-if="item.trend_label" size="x-small" variant="tonal" class="dc-trend-chip">{{ item.trend_label }}</VChip><VChip size="x-small" color="warning" variant="tonal">剩余 {{ item.remaining_days || 0 }} 天</VChip></div>
           </div>
           <div class="dc-observation-actions">

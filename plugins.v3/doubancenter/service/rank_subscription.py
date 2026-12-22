@@ -92,7 +92,7 @@ def describe_rank_filter(
     if regions:
         parts.append(f"地区={'/'.join(regions)}")
     if observe_enabled:
-        parts.append("观察期")
+        parts.append("待定期")
     if blacklist_enabled:
         parts.append("黑名单")
     if len(parts) == 1:

@@ -1,6 +1,6 @@
 // Shared, read-only presentation rules. Unknown status remains unknown.
-export const radarLabels = { in_library: '已入库', watched: '已看过', subscribed: '已订阅', observing: '观察中' }
-export const radarLetters = { in_library: '库', watched: '看', subscribed: '订', observing: '观' }
+export const radarLabels = { in_library: '已入库', watched: '已看过', subscribed: '已订阅', observing: '待定中' }
+export const radarLetters = { in_library: '库', watched: '看', subscribed: '订', observing: '待' }
 
 export function observationProgress(item) {
   const days = Number(item?.observe_days) || 0

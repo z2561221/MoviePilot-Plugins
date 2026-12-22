@@ -15,6 +15,7 @@ from ..adapter import bangumi as bangumi_adapter
 from ..adapter import rss as rss_adapter
 from ..adapter.host_media import MediaChain
 from ..model import rank as rank_model
+from ..model.folio_record import media_kind
 from ..model.identity import (
     convert_identity,
     identity_payload,
@@ -169,6 +170,10 @@ def _apply_display_recognition(
     if resolved is None:
         return None
     mediainfo, recognized_source, recognized_id = resolved
+    actual_type = media_kind(getattr(mediainfo, "type", None))
+    if inferred_type in ("movie", "tv") and actual_type in ("movie", "tv") and actual_type != inferred_type:
+        logger.warning(f"豆瓣中心：榜单《{title}》识别类型冲突，保留原始条目待下次识别")
+        return None
     return _apply_display_metadata(
         self, item, entry, existing, title, rd, mediainfo, meta, recognized_source, recognized_id,
     )
