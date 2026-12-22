@@ -12,16 +12,63 @@ from ..utils.indexed_cache import ensure_iyuu_indexes
 from ..utils.reseed_diagnostics import fields
 
 _KINDS = (
-    ("transient", "_iyuu_error_caches", "_iyuu_retry_hours", 24, 3600, 8760),
-    (
-        "permanent",
-        "_iyuu_permanent_error_caches",
-        "_iyuu_permanent_retry_days",
-        7,
-        86400,
-        365,
-    ),
+    ("transient", "_iyuu_error_caches"),
+    ("permanent", "_iyuu_permanent_error_caches"),
 )
+
+_TIERS = (
+    ("_iyuu_retry_hours", 24, 3600, 8760),
+    ("_iyuu_second_retry_days", 3, 86400, 365),
+    ("_iyuu_permanent_retry_days", 7, 86400, 365),
+    ("_iyuu_fourth_retry_days", 30, 86400, 365),
+)
+
+
+def _policy(detail, reason):
+    """只把资源失效计入停试次数；限流、登录页和接口故障不作删种证据。"""
+    if detail["cause_category"] == "configuration" or detail["response_kind"] == "html_login":
+        return "configuration"
+    if detail["cause_category"] == "transient" or detail["response_kind"] == "html_waf":
+        return "temporary"
+    if reason in {"torrent_unavailable", "torrent_deleted"} and (
+        detail["cause_category"] == "not_applicable" or detail["http_status"] in (404, 410)
+    ):
+        return "missing"
+    return "temporary"
+
+
+def _retry_delay(plugin, kind, detail):
+    """旧缓存继续使用原档位，只有新失败适用阶梯。None 表示等待人工恢复。"""
+    if detail.get("policy"):
+        count = safe_int(detail.get("streak"), 1, 1, 10000)
+        if detail["policy"] == "configuration" or (detail["policy"] == "missing" and count >= 5):
+            return None
+        setting, default, unit, maximum = _TIERS[min(count, len(_TIERS)) - 1]
+    else:
+        setting, default, unit, maximum = _TIERS[2 if kind == "permanent" else 0]
+    return safe_int(getattr(plugin, setting, default), default, 1, maximum) * unit
+
+
+def forget_failure(plugin, key):
+    """目标已恢复或站点配置已变化，下一次失败从首档开始。"""
+    times = getattr(plugin, "_iyuu_failure_cache_times", None)
+    if not isinstance(times, dict):
+        return
+    for kind, attr in _KINDS:
+        values = getattr(plugin, attr, [])
+        if key in values:
+            values.remove(key)
+        if isinstance(times.get(kind), dict):
+            times[kind].pop(key, None)
+    for bucket in ("details", "holds"):
+        if isinstance(times.get(bucket), dict):
+            times[bucket].pop(key, None)
+
+
+def _held(times, key):
+    holds = times.get("holds")
+    detail = holds.get(key) if isinstance(holds, dict) else None
+    return detail if isinstance(detail, dict) and detail.get("policy") in {"missing", "configuration"} else {}
 
 
 def cache_times(plugin):
@@ -29,7 +76,7 @@ def cache_times(plugin):
     raw = getattr(plugin, "_iyuu_failure_cache_times", {})
     raw = raw if isinstance(raw, dict) else {}
     result = {}
-    for kind, attr, *_ in _KINDS:
+    for kind, attr in _KINDS:
         times = raw.get(kind)
         times = times if isinstance(times, dict) else {}
         result[kind] = {
@@ -37,8 +84,9 @@ def cache_times(plugin):
             for key in getattr(plugin, attr, [])
             if isinstance(key, str) and key in times
         }
-    if isinstance(raw.get("details"), dict):
-        result["details"] = deepcopy(dict(list(raw["details"].items())[-10000:]))
+    for bucket in ("details", "holds"):
+        if isinstance(raw.get(bucket), dict):
+            result[bucket] = deepcopy(dict(list(raw[bucket].items())[-10000:]))
     return result
 
 
@@ -60,24 +108,35 @@ def remember_failure(plugin, info_hash, *, permanent=False, site=None, diagnosti
     if diagnostics is not None:
         detail = fields(diagnostics)
         reason = diagnostics.get("reason_code", "torrent_fetch_failed")
-        previous = times.get("details", {}).get(info_hash, {})
-        fingerprint = site_fingerprint(site) if site else ""
-        same = (previous.get("reason_code") == reason
-                and previous.get("http_status") == detail["http_status"]
-                and previous.get("site_fingerprint", "") == fingerprint)
-        streak = min(10000, safe_int(previous.get("streak", 0), 0, 0, 10000) + 1) if same else 1
-        permanent = permanent or detail["cause_category"] == "not_applicable" or (
-            reason == "torrent_unavailable" and detail["http_status"] in (404, 410) and streak >= 2
-        )
-        detail.update(reason_code=reason, streak=streak, site_fingerprint=fingerprint)
         details = times.get("details")
         if not isinstance(details, dict):
-            details = {}
-            times["details"] = details
+            details = times["details"] = {}
+        previous = details.pop(info_hash, {}) or _held(times, info_hash)
+        if not isinstance(previous, dict):
+            previous = {}
+        fingerprint = site_fingerprint(site) if site else ""
+        policy = _policy(detail, reason)
+        same = previous.get("site_fingerprint", "") == fingerprint and (
+            previous.get("policy") == policy if previous.get("policy") else
+            previous.get("reason_code") == reason and previous.get("http_status") == detail["http_status"]
+        )
+        streak = min(10000, safe_int(previous.get("streak", 0), 0, 0, 10000) + 1) if same else 1
+        permanent = permanent or policy == "missing" and streak >= 2
+        detail.update(reason_code=reason, streak=streak, policy=policy, site_fingerprint=fingerprint)
+        # 普通冷却项轮转时，等待配置和停止重试的记录独立保留。
+        holds = times.get("holds")
+        if isinstance(holds, dict):
+            holds.pop(info_hash, None)
+        if _retry_delay(plugin, "", detail) is None:
+            if not isinstance(holds, dict):
+                holds = times["holds"] = {}
+            holds[info_hash] = detail
+            while len(holds) > 10000:
+                del holds[next(iter(holds))]
         details[info_hash] = detail
         while len(details) > 10000:
             del details[next(iter(details))]
-    kind, attr, *_ = _KINDS[int(permanent)]
+    kind, attr = _KINDS[int(permanent)]
     values = getattr(plugin, attr)
     if info_hash not in values:
         values.append(info_hash)
@@ -88,7 +147,7 @@ def remember_failure(plugin, info_hash, *, permanent=False, site=None, diagnosti
         if isinstance(key, str) and key not in values:
             times[kind].pop(key, None)
     times[kind][info_hash] = time()
-    other_kind, other_attr, *_ = _KINDS[int(not permanent)]
+    other_kind, other_attr = _KINDS[int(not permanent)]
     other = getattr(plugin, other_attr)
     if info_hash in other:
         other.remove(info_hash)
@@ -113,31 +172,34 @@ def failure_entry(plugin, key, site=None):
     times = times if isinstance(times, dict) else {}
     details = times.get("details")
     detail = details.get(key, {}) if isinstance(details, dict) else {}
-    detail = detail if isinstance(detail, dict) else {}
-    cached_failure = any(key in getattr(plugin, attr) for _, attr, *_ in _KINDS)
-    revalidate_site = detail.get("cause_category") in {"configuration", "unknown"} or str(key).startswith("pieces::")
+    held = _held(times, key)
+    detail = held or (detail if isinstance(detail, dict) else {})
+    cached_failure = held or any(key in getattr(plugin, attr) for _, attr in _KINDS)
+    revalidate_site = (detail.get("cause_category") in {"configuration", "unknown"}
+                       or detail.get("policy") == "configuration" or str(key).startswith("pieces::"))
     if site is not None and cached_failure and revalidate_site \
             and detail.get("site_fingerprint") != site_fingerprint(site):
-        times = cache_times(plugin)
-        details = times.setdefault("details", {})
-        for kind, attr, *_ in _KINDS:
-            values = getattr(plugin, attr)
-            if key in values:
-                values.remove(key)
-            times[kind].pop(key, None)
-        details.pop(key, None)
-        plugin._iyuu_failure_cache_times = times
+        forget_failure(plugin, key)
         return None
-    for kind, attr, setting, default, unit, maximum in _KINDS:
-        if key not in getattr(plugin, attr):
+    for kind, attr in _KINDS:
+        if not held and key not in getattr(plugin, attr):
             continue
-        ttl = safe_int(getattr(plugin, setting, default), default, 1, maximum) * unit
+        ttl = _retry_delay(plugin, kind, detail)
         stamps = times.get(kind)
         stamp = stamps.get(key) if isinstance(stamps, dict) else None
-        retry_at = stamp + ttl if type(stamp) in (int, float) and isfinite(stamp) else None
-        if getattr(plugin, "_iyuu_retry_failed", True) and retry_at is not None and retry_at <= time():
-            continue
-        return {**fields(detail), "retry_at": retry_at}
+        retry_at = None
+        if ttl is None:
+            state = "configuration" if detail["policy"] == "configuration" else "stopped"
+        elif not getattr(plugin, "_iyuu_retry_failed", True):
+            state = "disabled"
+        else:
+            state = "scheduled"
+            if type(stamp) in (int, float) and 0 < stamp < 1e12 and isfinite(stamp):
+                retry_at = stamp + ttl
+                if retry_at <= time():
+                    continue
+        return {**fields(detail), "retry_at": retry_at, "retry_state": state,
+                "failure_count": safe_int(detail.get("streak"), 0, 0, 10000)}
     return None
 
 
@@ -149,8 +211,7 @@ def expire_failures(plugin):
     enabled = getattr(plugin, "_iyuu_retry_failed", True)
     replacements = {}
     removed = 0
-    for kind, attr, setting, default, unit, maximum in _KINDS:
-        ttl = safe_int(getattr(plugin, setting, default), default, 1, maximum) * unit
+    for kind, attr in _KINDS:
         retained = []
         for key in getattr(plugin, attr, []):
             if not isinstance(key, str):
@@ -164,7 +225,9 @@ def expire_failures(plugin):
                 or not isfinite(stamp)
             ):
                 stamp = now
-            if enabled and now - stamp >= ttl:
+            detail = _held(times, key) or times.get("details", {}).get(key)
+            ttl = _retry_delay(plugin, kind, detail if isinstance(detail, dict) else {})
+            if enabled and ttl is not None and now - stamp >= ttl:
                 times[kind].pop(key, None)
                 removed += 1
             else:

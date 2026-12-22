@@ -155,33 +155,38 @@ def initialize_runtime_config(plugin, config: dict | None = None) -> dict:
     plugin._iyuu_categoryafterseed = config.get("iyuu_categoryafterseed", defaults["iyuu_categoryafterseed"])
     plugin._iyuu_retry_failed = bool(config.get("iyuu_retry_failed", defaults["iyuu_retry_failed"]))
     plugin._iyuu_retry_hours = safe_int(config.get("iyuu_retry_hours"), 24, 1, 8760)
-    plugin._iyuu_permanent_retry_days = safe_int(config.get("iyuu_permanent_retry_days"), 7, 1, 365)
+    plugin._iyuu_second_retry_days = max((plugin._iyuu_retry_hours + 23) // 24,
+                                         safe_int(config.get("iyuu_second_retry_days"), 3, 1, 365))
+    plugin._iyuu_permanent_retry_days = max(plugin._iyuu_second_retry_days,
+                                            safe_int(config.get("iyuu_permanent_retry_days"), 7, 1, 365))
+    plugin._iyuu_fourth_retry_days = max(plugin._iyuu_permanent_retry_days,
+                                         safe_int(config.get("iyuu_fourth_retry_days"), 30, 1, 365))
     config.update({
         "iyuu_retry_failed": plugin._iyuu_retry_failed,
         "iyuu_retry_hours": plugin._iyuu_retry_hours,
+        "iyuu_second_retry_days": plugin._iyuu_second_retry_days,
         "iyuu_permanent_retry_days": plugin._iyuu_permanent_retry_days,
+        "iyuu_fourth_retry_days": plugin._iyuu_fourth_retry_days,
     })
     plugin._iyuu_failure_cache_times = deepcopy(config.get(IYUU_FAILURE_CACHE_TIMES_KEY) or {})
     plugin._iyuu_clearcache = config.get(IYUU_CLEAR_CACHE_KEY, defaults["iyuu_clearcache"])
-    plugin._iyuu_permanent_error_caches = (
-        [] if plugin._iyuu_clearcache else list(config.get(IYUU_PERMANENT_ERROR_CACHES_KEY) or [])
-    )
-    plugin._iyuu_error_caches = (
-        [] if plugin._iyuu_clearcache else list(config.get(IYUU_ERROR_CACHES_KEY) or [])
-    )
-    plugin._iyuu_success_caches = (
-        [] if plugin._iyuu_clearcache else list(config.get(IYUU_SUCCESS_CACHES_KEY) or [])
-    )
-    if plugin._iyuu_clearcache:
-        plugin._iyuu_failure_cache_times = {}
+    if plugin._iyuu_clearcache or config["iyuu_clear_failures"]:
+        clear_all = plugin._iyuu_clearcache
         config[IYUU_FAILURE_CACHE_TIMES_KEY] = {}
         config[IYUU_PERMANENT_ERROR_CACHES_KEY] = []
         config[IYUU_ERROR_CACHES_KEY] = []
-        config[IYUU_SUCCESS_CACHES_KEY] = []
-        plugin._iyuu_clearcache = False
+        if clear_all:
+            config[IYUU_SUCCESS_CACHES_KEY] = []
+        config["iyuu_clear_failures"] = False
         config[IYUU_CLEAR_CACHE_KEY] = False
-        plugin.update_config(config=config)
-        logger.info("IYUU辅种：已清除所有辅种缓存")
+        if plugin.update_config(config=config) is False:
+            raise RuntimeError("辅种缓存清除失败，请重新保存")
+        plugin._iyuu_failure_cache_times = {}
+        plugin._iyuu_clearcache = False
+        logger.info("辅种：已清除全部缓存" if clear_all else "辅种：已清除失败缓存")
+    plugin._iyuu_permanent_error_caches = list(config.get(IYUU_PERMANENT_ERROR_CACHES_KEY) or [])
+    plugin._iyuu_error_caches = list(config.get(IYUU_ERROR_CACHES_KEY) or [])
+    plugin._iyuu_success_caches = list(config.get(IYUU_SUCCESS_CACHES_KEY) or [])
     plugin._trim_seed_cache(plugin._iyuu_permanent_error_caches)
     plugin._trim_seed_cache(plugin._iyuu_error_caches)
     plugin._trim_seed_cache(plugin._iyuu_success_caches)

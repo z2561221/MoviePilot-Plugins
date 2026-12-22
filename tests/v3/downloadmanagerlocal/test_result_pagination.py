@@ -27,6 +27,29 @@ def fixture_store():
     return SimpleNamespace(get_data=load), stored, reads, task_id
 
 
+def test_round_filters_cover_late_pages_and_warm_navigation_reads_only_selected_pages():
+    plugin, stored, reads, task_id = fixture_store()
+    for page, site in [(0, "甲站"), (56, "乙站"), (92, "甲站")]:
+        stored[f"reseed_result_{page}"]["items"][0].update(
+            source_name="Example 剧集", site=site, state="failed", recorded_at=1000, retry_at=260200,
+            reason_code="torrent_unavailable", response_kind="html_other", http_status=404,
+            retry_state="scheduled", failure_count=2, message="站点返回网页内容（HTTP 404）",
+        )
+    result = reseed.results(plugin, task_id, limit=1, state="failed", keyword="eXample 404", site="甲站", order="desc")
+    assert result["total"] == 2 and result["counts"]["failed"] == 3
+    assert result["items"][0]["target_hash"] == "9200"
+    assert set(result["sites"]) == {"甲站", "乙站"}
+    summary = result["items"][0]["summary"]
+    assert summary == "站点返回网页，3 天后可重试"
+    assert {"reason": summary, "state": "failed", "count": 3} in result["reason_groups"]
+    assert sum(group["count"] for group in result["reason_groups"]) == 10000
+    reads.clear()
+    page = reseed.results(plugin, task_id, offset=1, limit=1, order="desc", reason=summary)
+    assert page["total"] == 3 and page["items"][0]["target_hash"] == "5600"
+    assert sum(n for key, n in reads.items() if key.startswith("reseed_result_")) == 1
+    assert reseed.results(plugin, task_id, keyword="无结果")["total"] == 0
+
+
 def test_warm_page_reads_one_detail_page_and_receipt_changes_rebuild_counts():
     plugin, stored, reads, task_id = fixture_store()
     first = reseed.results(plugin, task_id, 0, 15)

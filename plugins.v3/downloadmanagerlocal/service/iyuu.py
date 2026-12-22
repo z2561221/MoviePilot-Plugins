@@ -57,7 +57,13 @@ from ..utils.torrent_adapter import normalize_torrent
 from .activity import observed
 from .auto_delete_relations import target_retired
 from .coordination import coordinated, operation_lock, task_blocked
-from .iyuu_cache import cache_times, expire_failures, failure_entry, remember_failure
+from .iyuu_cache import (
+    cache_times,
+    expire_failures,
+    failure_entry,
+    forget_failure,
+    remember_failure,
+)
 from .iyuu_postprocess import finish_target
 from .pieces import count_result as count_pieces_result
 from .pieces import torrent_info_hash
@@ -505,7 +511,8 @@ def iyuu_seed_torrents(plugin, hash_strs: list, service: ServiceInfo, stop_gener
                 continue
             with operation_lock(plugin):
                 cached_failure = failure_entry(plugin, seed.get("info_hash"), site_info)
-                if (is_hddolby_iyuu_site(site_info) and seed.get("info_hash") not in
+                if (cached_failure and not cached_failure.get("failure_count") and
+                        is_hddolby_iyuu_site(site_info) and seed.get("info_hash") not in
                         getattr(plugin, "_iyuu_failure_cache_times", {}).get("details", {})):
                     cached_failure = None  # 旧杜比取种配方的失败不阻挡新票据传输。
             if cached_failure:
@@ -586,10 +593,11 @@ def iyuu_download_torrent(plugin, seed: dict, service: ServiceInfo, save_path: s
     plugin._iyuu_total += 1
     site_url, download_page = plugin.iyuu_helper.get_torrent_url(seed.get("sid"))
     if not site_url:
-        _remember_iyuu_failure(plugin, seed.get("info_hash"), generation)
+        receipt = _remember_iyuu_failure(plugin, seed.get("info_hash"), generation, site=site_info,
+                                         diagnostics={"reason_code": "missing_site_url"})
         plugin._iyuu_fail += 1
         plugin._iyuu_cached += 1
-        return rejected("failed", "IYUU 未提供站点下载地址", "fetch", "missing_site_url")
+        return rejected("failed", "IYUU 未提供站点下载地址", "fetch", "missing_site_url", **(receipt or {}))
 
     if not site_info:
         site_info, reason = _iyuu_site_directory(plugin)(site_url)
@@ -601,10 +609,11 @@ def iyuu_download_torrent(plugin, seed: dict, service: ServiceInfo, save_path: s
         return rejected("skipped", "站点未选择，未提交", "prepare", "site_excluded")
     hddolby = is_hddolby_iyuu_site(site_info)
     if not download_page and not (hddolby or native_iyuu_site(site_info)):
-        _remember_iyuu_failure(plugin, seed.get("info_hash"), generation)
+        receipt = _remember_iyuu_failure(plugin, seed.get("info_hash"), generation, site=site_info,
+                                         diagnostics={"reason_code": "missing_download_page"})
         plugin._iyuu_fail += 1
         plugin._iyuu_cached += 1
-        return rejected("failed", "IYUU 未提供种子下载入口", "fetch", "missing_download_page")
+        return rejected("failed", "IYUU 未提供种子下载入口", "fetch", "missing_download_page", **(receipt or {}))
 
     plugin._iyuu_realtotal += 1
     downloader_obj = service.instance
@@ -982,6 +991,7 @@ def _finish_iyuu_pending(plugin, key, item, service, generation) -> bool:
         pending.pop(key, None)
         plugin.save_data(IYUU_PENDING_KEY, pending)
         append_iyuu_cache(plugin._iyuu_success_caches, item["expected_hash"], item.get("downloader"))
+        forget_failure(plugin, item["expected_hash"])
         if item.get("provider") == "pieces":
             count_pieces_result(plugin, success=True)
         else:
@@ -1238,7 +1248,7 @@ def _record_iyuu_fetch_error(plugin, seed, generation, message, execution, budge
     cached = _remember_iyuu_failure(plugin, seed.get("info_hash"), generation, site=site,
                                     diagnostics={"reason_code": reason_code, **diagnostics})
     if cached:
-        diagnostics["retry_at"] = cached["retry_at"]
+        diagnostics.update({key: cached[key] for key in ("retry_at", "retry_state", "failure_count")})
     logger.warning(f"IYUU辅种：{detail}")
     return rejected("skipped" if diagnostics["cause_category"] == "not_applicable" else "failed",
                     detail, "fetch", reason_code, **diagnostics)

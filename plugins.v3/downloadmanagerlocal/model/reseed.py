@@ -42,6 +42,7 @@ class ResultItem(BaseModel):
 
     state: str
     message: str
+    summary: str = ""
     source_hash: str = ""
     site: str = ""
     target_hash: str = ""
@@ -59,6 +60,8 @@ class ResultItem(BaseModel):
     response_kind: str = ""
     business_code: str = Field(default="", max_length=64)
     retry_at: float | None = None
+    retry_state: str = ""
+    failure_count: int = 0
     related_result_id: str = ""
 
 
@@ -80,6 +83,14 @@ class ResultCounts(BaseModel):
     skipped: int = 0
 
 
+class ReasonGroup(BaseModel):
+    """按整轮结果和摘要归组，点击时使用同一筛选条件。"""
+
+    state: str
+    reason: str
+    count: int
+
+
 class ResultPage(BaseModel):
     """当前任务结果的分页视图。"""
 
@@ -87,6 +98,8 @@ class ResultPage(BaseModel):
     cause_counts: dict[str, int] = Field(default_factory=dict)
     filter_summary: dict = Field(default_factory=dict)
     items: list[ResultItem] = Field(default_factory=list)
+    sites: list[str] = Field(default_factory=list)
+    reason_groups: list[ReasonGroup] = Field(default_factory=list)
     total: int = 0
     task: TaskResult = Field(default_factory=TaskResult)
     counts: ResultCounts = Field(default_factory=ResultCounts)

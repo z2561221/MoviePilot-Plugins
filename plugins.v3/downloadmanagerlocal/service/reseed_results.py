@@ -2,12 +2,68 @@
 
 import hashlib
 import json
+from collections import Counter
 
 from ..storage import reseed_history
 from ..utils.reseed_diagnostics import ACTIONABLE, CAUSES, fields
 from .reseed_state import task_lock
 
 GROUPS = ("added", "failed", "pending", "skipped")
+
+_REASONS = {
+    "already_exists": "任务已存在，无需重复添加", "duplicate": "本轮已处理，无需重复添加",
+    "limit": "本轮名额已满，下轮继续扫描", "site_wait": "站点冷却中，本轮暂缓处理",
+    "torrent_hash_mismatch": "种子与站点候选不一致", "site_credentials": "站点认证失败",
+    "site_rate_limited": "站点限制访问", "site_unavailable": "站点暂时不可用",
+    "torrent_fetch_failed": "未取到种子文件", "torrent_unavailable": "站点资源不可用",
+    "postprocess_completed": "下载器已确认添加", "submission_unknown": "提交结果待核实",
+    "submission_rejected": "下载器拒绝添加", "source_changed": "源任务已变化，本轮跳过",
+    "failure_cache": "上次处理失败", "torrent_decode_error": "种子文件编码无效",
+}
+_RESPONSES = {
+    "html_login": "站点要求重新登录", "html_waf": "站点要求人机验证", "html_deleted": "站点资源已失效",
+    "html_other": "站点返回网页", "empty": "站点返回空内容", "invalid_torrent": "种子文件无效",
+}
+_HOLDS = {"configuration": "等待配置更新", "disabled": "自动重试已关闭", "stopped": "已停止重试"}
+
+
+def _retry_text(row):
+    state = row.get("retry_state")
+    if state in _HOLDS:
+        return _HOLDS[state]
+    if not row.get("retry_at") or not row.get("recorded_at"):
+        return ""
+    if row.get("reason_code") == "failure_cache":
+        return "等待重试"
+    if type(row["recorded_at"]) not in (float, int) or not 0 < row["recorded_at"] < row["retry_at"]:
+        return ""
+    seconds = row["retry_at"] - row["recorded_at"]
+    hours = round(seconds / 3600)
+    if hours < 1 or abs(seconds - hours * 3600) > 2:
+        return "到期后可重试"
+    interval = f"{hours // 24} 天" if hours > 24 and hours % 24 == 0 else f"{hours} 小时"
+    return f"{interval}后可重试"
+
+
+def result_summary(row):
+    """展示和精确筛选共用同一短句，历史记录只按当时的回执展示。"""
+    code = row.get("reason_code")
+    message = row.get("message", "")
+    state = row.get("state")
+    if state in {"checking", "seeding", "verified", "verification_failed"}:
+        return {"checking": "正在校验文件", "seeding": "校验完成，已开始做种",
+                "verified": "文件校验完成", "verification_failed": "文件校验失败"}[state]
+    if message == "目标任务已存在":
+        return _REASONS["already_exists"]
+    if "元数据与来源种子" in message:
+        reason = "种子信息与源任务不一致"
+    elif state == "added":
+        return _REASONS["postprocess_completed"]
+    elif code in {"already_exists", "duplicate", "site_wait", "limit", "failure_cache"}:
+        reason = _REASONS[code]
+    else:
+        reason = _RESPONSES.get(row.get("response_kind")) or _REASONS.get(code) or message or "未记录具体原因"
+    return "，".join(filter(None, (reason, _retry_text(row))))[:500]
 
 
 def result_group(row):
@@ -27,6 +83,7 @@ def project_row(row, task, receipts, verifications, position=0, *, duplicate=Fal
     identity = f"{row.get('downloader', '')}::{row.get('target_hash', '')}"
     receipt = receipts.get(identity)
     if receipt and row.get("state") in {"pending", "added", "checking", "verified", "seeding", "verification_failed"}:
+        row.update(retry_at=None, failure_count=0, retry_state="")
         row.update(receipt)
         row["cause_category"] = receipt.get("cause_category", "")
         row["action_hint"] = receipt.get("action_hint", "")
@@ -39,11 +96,18 @@ def project_row(row, task, receipts, verifications, position=0, *, duplicate=Fal
         row.update(state=verification["state"], message=verification["message"], stage="verification")
         row["cause_category"] = ""
         row["action_hint"] = ""
+    if type(row.get("retry_at")) not in (float, int) or not 0 < row["retry_at"] < 1e12:
+        row["retry_at"] = None
+    if row.get("retry_state") in _HOLDS:
+        row["retry_at"] = None
+        row["action_hint"] = {"stopped": "清除失败记录后可重试", "configuration": "更新站点配置后可重试",
+                              "disabled": "开启自动重试或清除失败记录"}[row["retry_state"]]
     row.update(fields(row))
     row["result_id"] = row.get("result_id") or hashlib.sha256(
         f"{task['task_id']}:{position}".encode()).hexdigest()[:32]
     for key in ("message", "source_name", "site", "downloader", "source_downloader", "action_hint"):
         row[key] = reseed_history.safe_text(row.get(key, ""))
+    row["summary"] = result_summary(row)
     return row
 
 
@@ -64,8 +128,8 @@ def history_counts(plugin, task, archived, verifications):
                      and not receipts and not verifications
                      and sum(counts.values()) == count and sum(causes.values()) == count)
     if not saved_summary:
-        _, _, counts, causes = page_results(plugin, task, archived, 0, 0, "all", verifications,
-                                             receipt_snapshot=receipts, history_snapshot=True)
+        _, _, counts, causes, _, _ = page_results(plugin, task, archived, 0, 0, "all", verifications,
+                                                   receipt_snapshot=receipts, history_snapshot=True)
     summaries = {key: value for key, value in summaries.items() if key != task["task_id"]}
     summaries[task["task_id"]] = (revision, dict(counts), dict(causes))
     plugin._reseed_history_summaries = dict(list(summaries.items())[-reseed_history.MAX_RUNS:])
@@ -94,8 +158,8 @@ def _result_index_revision(task, archived, receipts, verifications):
 
 
 def page_results(plugin, task, archived, offset, limit, state, verifications, cause="all", *,
-                 receipt_snapshot=None, history_snapshot=False):
-    """首次逐页建字节索引，后续只读本页详情；实例最多保留一个索引。"""
+                 receipt_snapshot=None, history_snapshot=False, site="", keyword="", reason="", order="asc"):
+    """按轮次建立一份脱敏检索索引，翻页时只回读选中记录的详情。"""
     receipts = reseed_history.receipts(plugin, task["task_id"]) if receipt_snapshot is None else receipt_snapshot
     revision = _result_index_revision(task, archived, receipts, verifications)
     cached = getattr(plugin, "_reseed_result_index", None)
@@ -105,6 +169,9 @@ def page_results(plugin, task, archived, offset, limit, state, verifications, ca
         counts = dict.fromkeys(GROUPS, 0)
         causes = bytearray()
         cause_counts = dict.fromkeys(CAUSES, 0)
+        search_rows = []
+        reasons = Counter()
+        sites = set()
         for page in range((int(task.get("result_count", 0)) + 99) // 100):
             rows = (_history_page(plugin, task, page, archived) if history_snapshot
                     else reseed_history.page_rows(plugin, task, page, archived))
@@ -121,26 +188,36 @@ def page_results(plugin, task, archived, offset, limit, state, verifications, ca
                 counts[group] += 1
                 causes.append(CAUSES.index(row["cause_category"]))
                 cause_counts[row["cause_category"]] += 1
-        cached = (revision, codes, counts, causes, cause_counts, duplicates)
+                if row["site"]:
+                    sites.add(row["site"])
+                reasons[group, row["summary"]] += 1
+                searchable = " ".join((row["source_name"], row["message"], row["summary"], row["site"],
+                                       str(row.get("http_status") or ""), str(row.get("provider") or "")))
+                search_rows.append((row["site"], row["summary"], searchable.casefold()))
+        cached = (revision, codes, counts, causes, cause_counts, duplicates, search_rows, reasons, sorted(sites))
         plugin._reseed_result_index = cached
-    _, codes, counts, causes, cause_counts, duplicates = cached
+    _, codes, counts, causes, cause_counts, duplicates, search_rows, reasons, sites = cached
     allowed = (set(range(4)) if state == "all" else {0, 1, 2} if state == "important"
                else {GROUPS.index(state)})
     positions = []
     selected_total = 0
-    skipped = 0
-    for position, code in enumerate(codes):
+    terms = keyword.casefold().split()
+    indices = range(len(codes))
+    for position in reversed(indices) if order == "desc" else indices:
+        code = codes[position]
         category = CAUSES[causes[position]]
         if code not in allowed and not (state == "important" and category == "configuration"):
             continue
         if cause != "all" and not (category in ACTIONABLE if cause == "actionable" else category == cause):
             continue
-        selected_total += 1
-        if skipped < offset:
-            skipped += 1
+        row_site, summary, search_text = search_rows[position]
+        if (site and site != row_site) or (reason and reason != summary):
             continue
-        if len(positions) < limit:
+        if terms and not all(word in search_text for word in terms):
+            continue
+        if selected_total >= offset and len(positions) < limit:
             positions.append(position)
+        selected_total += 1
     pages = {}
     selected = []
     for position in positions:
@@ -152,4 +229,5 @@ def page_results(plugin, task, archived, offset, limit, state, verifications, ca
             plugin._reseed_result_index = None
             raise ValueError("辅种记录已变化，请刷新后核对")
         selected.append(row)
-    return selected, selected_total, dict(counts), dict(cause_counts)
+    groups = [{"state": kind, "reason": text, "count": count} for (kind, text), count in reasons.most_common()]
+    return selected, selected_total, dict(counts), dict(cause_counts), list(sites), groups

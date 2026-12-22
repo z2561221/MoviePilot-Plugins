@@ -212,10 +212,19 @@ def test_repeated_missing_resource_survives_expiry_and_promotes(monkeypatch, htt
     now += 86400
     iyuu_cache.expire_failures(plugin)
     second = iyuu_cache.remember_failure(plugin, "a" * 40, site=site, diagnostics=diagnostics)
-    assert second["retry_at"] == now + 7 * 86400
+    assert second["retry_at"] == now + 3 * 86400
     assert plugin._iyuu_error_caches == [] and plugin._iyuu_permanent_error_caches == ["a" * 40]
     iyuu.update_iyuu_config(plugin)
     assert config["iyuu_failure_cache_times"]["details"]["a" * 40]["streak"] == 2
+    for count, days in [(3, 7), (4, 30), (5, None)]:
+        now = second["retry_at"] + 60
+        assert iyuu_cache.expire_failures(plugin) == 1
+        second = iyuu_cache.remember_failure(plugin, "a" * 40, site=site, diagnostics=diagnostics)
+        assert second["failure_count"] == count
+        assert second["retry_at"] == (now + days * 86400 if days else None)
+    now += 400 * 86400
+    assert iyuu_cache.expire_failures(plugin) == 0
+    assert iyuu_cache.failure_entry(plugin, "a" * 40, site)["retry_state"] == "stopped"
 
 
 @pytest.mark.parametrize("category", ["configuration", "unknown", "transient", "not_applicable"])
@@ -289,6 +298,25 @@ def test_duplicate_links_original_without_claiming_failed_attempt_succeeded(cate
         row = run.buffer[-1]
         assert row["related_result_id"] == original["result_id"]
         assert row["cause_category"] == ("already_present" if category == "success" else category)
+
+
+@pytest.mark.parametrize("retry_state, expected", [
+    ("configuration", "等待配置更新"), ("stopped", "已停止重试"), ("disabled", "自动重试已关闭"),
+])
+def test_failure_summary_distinguishes_holds_without_advertising_an_eta(retry_state, expected):
+    row = project_row({"state": "failed", "stage": "fetch", "message": "站点返回网页",
+                       "retry_state": retry_state, "failure_count": 5}, {"task_id": "a" * 32}, {}, {})
+    assert expected in row["summary"] and row["retry_at"] is None
+
+
+def test_result_projection_drops_stale_retry_after_receipt_and_handles_old_time():
+    task = {"task_id": "d" * 32}
+    item = {"state": "pending", "target_hash": "item", "downloader": "QB", "recorded_at": 100,
+            "retry_state": "scheduled", "failure_count": 2, "retry_at": 200}
+    added = project_row(dict(item), task, {"QB::item": {"state": "added"}}, {})
+    assert not added.get("failure_count") and not added.get("retry_state") and not added["retry_at"]
+    old = project_row({**item, "state": "failed", "retry_at": "bad"}, task, {}, {})
+    assert old["retry_at"] is None and "重试" not in old["summary"]
 
 
 def test_unknown_action_hint_distinguishes_fetch_from_submission():

@@ -33,7 +33,7 @@ from ..utils.operation_errors import OPERATION_ERRORS
 from ..utils.reseed_diagnostics import CAUSES, fields
 from ..utils.torrent_adapter import normalize_torrent
 from . import iyuu, pieces
-from .iyuu_cache import failure_entry, remember_failure
+from .iyuu_cache import failure_entry, forget_failure, remember_failure
 from .notification_format import field
 from .reseed_notification import notify_reseed_result
 from .reseed_results import history_counts, page_results, project_row
@@ -187,7 +187,7 @@ def status(plugin):
     with _lock(plugin):
         task = deepcopy(_load(plugin, TASK_KEY))
         if task.get("result_count"):
-            _, _, counts, causes = page_results(plugin, task, False, 0, 1, "all",
+            _, _, counts, causes, _, _ = page_results(plugin, task, False, 0, 0, "all",
                                                 _load(plugin, "reseed_verification"))
             task.update(counts, cause_counts=causes)
     return task or {"status": "idle", "phase": "尚未运行"}
@@ -225,12 +225,15 @@ def _result_rows(plugin, task, archived=False):
     return [project_row(row, task, receipts, verifications, position) for position, row in enumerate(rows)]
 
 
-def results(plugin, task_id, offset=0, limit=100, state="all", cause="all"):
+def results(plugin, task_id, offset=0, limit=100, state="all", cause="all", *,
+            site="", keyword="", reason="", order="asc"):
     """先按整个轮次筛选，再分页；不请求站点或下载器。"""
     if state not in {"all", "important", "added", "failed", "pending", "skipped"}:
         raise ValueError("辅种结果筛选无效")
     if cause not in {*CAUSES, "all", "actionable"}:
         raise ValueError("辅种归因筛选无效")
+    if order not in {"asc", "desc"} or max(len(site), len(reason), len(keyword)) > 500:
+        raise ValueError("辅种记录筛选条件无效")
     with _lock(plugin):
         current = deepcopy(_load(plugin, TASK_KEY))
         archived = current.get("task_id") != task_id
@@ -239,11 +242,15 @@ def results(plugin, task_id, offset=0, limit=100, state="all", cause="all"):
             raise ValueError("辅种轮次不存在或已超出保留范围，请刷新")
         offset, limit = max(0, int(offset)), min(PAGE_SIZE, max(1, int(limit)))
         verifications = {} if archived else _load(plugin, "reseed_verification")
-        selected, total, counts, causes = page_results(plugin, task, archived, offset, limit, state, verifications, cause)
+        selected, total, counts, causes, sites, reasons = page_results(
+            plugin, task, archived, offset, limit, state, verifications, cause,
+            site=site, keyword=keyword, reason=reason, order=order,
+        )
         for key in ("phase", "message"):
             task[key] = reseed_history.safe_text(task.get(key, ""))
         task.update(counts, cause_counts=causes)
         return {"task_id": task_id, "items": selected, "total": total,
+                "sites": sites, "reason_groups": reasons,
                 "task": task, "counts": counts, "cause_counts": causes,
                 "filter_summary": task.get("filter_summary", {})}
 
@@ -810,6 +817,7 @@ def _query_pieces(execution, service, sources, source_rows, sites, matched_sites
             continue
         try:
             metadata = _source_metadata(execution, service, source, source_rows[source["hash"]])
+            _pieces_recovered(execution, source_key)
             fingerprints.setdefault(metadata["pieces_hash"], []).append((source, metadata))
         except OPERATION_ERRORS as error:
             message = str(error) if isinstance(error, ValueError) else "来源元数据读取失败"
@@ -869,6 +877,9 @@ def _query_pieces(execution, service, sources, source_rows, sites, matched_sites
             continue
         if failed_fingerprints and cooldown:
             execution.cooldown(key, cooldown)
+        for fingerprint in (set(matches) | empty_fingerprints) - failed_fingerprints:
+            for source, _ in eligible.get(fingerprint, []):
+                _pieces_recovered(execution, _pieces_key(site, source))
         for fingerprint in empty_fingerprints - failed_fingerprints:
             if fingerprint in requested and fingerprint not in matches:
                 execution.empty_matches[cache_prefix + fingerprint] = time.time() + 900
@@ -1000,6 +1011,7 @@ def _pieces_candidate(execution, service, source, metadata, site, torrent_id, bu
         rows, error = target.instance.get_torrents(ids=[target_meta["hash"]])
         if error or rows is None:
             raise ValueError("无法核对目标下载器是否已有该种子")
+        _pieces_recovered(execution, cache_key)
         if rows:
             row = execution.record("skipped", "目标任务已存在", source, site, target_meta["hash"],
                                    provider="pieces", reason_code="already_exists")
@@ -1043,6 +1055,16 @@ def _pieces_key(site, source, torrent_id="query"):
     return f"pieces::{site['id']}::{source['hash']}::{target}"
 
 
+def _pieces_recovered(execution, key):
+    if key not in getattr(execution.plugin, "_iyuu_failure_cache_times", {}).get("details", {}):
+        return
+    if execution.task["preview"] or execution.stopped():
+        return
+    with _lock(execution.plugin):
+        if not execution.stopped():
+            forget_failure(execution.plugin, key)
+
+
 def _pieces_cached(execution, key, source, site):
     if execution.task["preview"]:
         return False
@@ -1063,6 +1085,6 @@ def _cache_pieces_failure(execution, key, site, row):
     with _lock(execution.plugin):
         cached = remember_failure(execution.plugin, key, site=site, diagnostics=row)
     if cached:
-        row["retry_at"] = cached["retry_at"]
+        row.update({name: cached[name] for name in ("retry_at", "retry_state", "failure_count")})
     if len(execution.buffer) >= PAGE_SIZE:
         execution.flush()
