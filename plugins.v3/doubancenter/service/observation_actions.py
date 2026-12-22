@@ -51,20 +51,21 @@ def prepare_buttons(plugin, item: dict, route: dict, actor: str) -> list[list[di
         "rank_key": item["rank_key"], "unique": item["unique"], "fingerprint": fingerprint(item),
         "expires_at": now + rank_notifications.NOTICE_TTL, "state": "open",
         "title": field(item.get("title"), 160), "rank_name": field(item.get("rank_name") or item["rank_key"]),
-        "season": item.get("season"),
+        "season": item.get("season"), "media_type": item["media_type"],
     }
     storage.write_dict(plugin, SESSIONS_KEY, sessions)
     return buttons
 
 
 def _reply(plugin, data: dict, text: str, *, token: str = "", edit: bool = True,
-           session: dict = None, status: str = "请核验") -> None:
+           session: dict = None, status: str = "请核验", completed: bool = False) -> None:
     """只将已核验操作的摘要交给卡片，忙碌与失效回执不携带观察内容。"""
     text = redact_credentials(text, (getattr(plugin, "_folio_cookie", ""),))
     summary = session if edit and session else {}
     card = build_observation_action_card(
         status=status if edit else "处理中", message=text, authorized=bool(summary), busy=not edit,
         title=summary.get("title", ""), rank_name=summary.get("rank_name", ""), season=summary.get("season"),
+        media_type=summary.get("media_type"), completed=completed,
     )
 
     def before_post():
@@ -75,7 +76,6 @@ def _reply(plugin, data: dict, text: str, *, token: str = "", edit: bool = True,
         lifecycle.checkpoint(plugin)
         notification_adapter.edit_or_reply_card(
             plugin, data=data, mtype=rank_notifications.resolve_notification_type(plugin), card=card,
-            legacy_title=card.title, legacy_text=text,
             buttons=_buttons(plugin, token) if token else None, edit=edit, before_post=before_post,
         )
     except lifecycle.RunStopped:
@@ -126,7 +126,8 @@ def _execute(plugin, session: dict, item: dict, action: str) -> dict:
     status = result.get("status")
     if status in ("success", "existing"):
         _settle_subscription(plugin, session, status)
-        return {"success": True, "message": "已确认订阅，已移出待定列表" if status == "success" else "订阅已存在，已移出待定列表"}
+        return {"success": True, "status": "已订阅" if status == "success" else "已存在",
+                "message": "已确认订阅，已移出待定列表" if status == "success" else "订阅已存在，已移出待定列表"}
     return {"success": False, "message": result.get("message") or "订阅未成功，仍保留在订阅待定区"}
 
 
@@ -150,7 +151,8 @@ def _handle_locked(plugin, data: dict, token: str, action: str) -> bool:
         _reply(plugin, data, "这条通知已过期，请打开插件订阅待定区处理。")
         return True
     if session.get("state") != "open":
-        _reply(plugin, data, session.get("result") or "该操作已受理或结果待核验，不会重复提交；请查看订阅待定区。")
+        if session.get("state") != "done":
+            _reply(plugin, data, session.get("result") or "该操作已受理或结果待核验，不会重复提交；请查看订阅待定区。")
         return True
     history, item = _current_item(plugin, session)
     del history
@@ -169,15 +171,17 @@ def _handle_locked(plugin, data: dict, token: str, action: str) -> bool:
         success = result.get("success") is True
         session["state"] = "done" if success else "open"
         session["result"] = str(result.get("message") or "操作未完成")
+        status = (result.get("status") or ("已移出" if action == "r" else "已订阅")) if success else "未完成"
     except lifecycle.RunStopped:
         raise
     except Exception as error:
         session.update(state="uncertain", result="处理结果未确认，请在 MoviePilot 检查后再操作，不会自动重复提交。")
+        status = "待核验"
         logger.warning(f"豆瓣中心：观察操作结果未确认（{type(error).__name__}）")
     storage.write_dict(plugin, SESSIONS_KEY, sessions)
-    status = {"done": "已完成", "open": "未完成", "uncertain": "待核验"}[session["state"]]
+    completed = session["state"] == "done"
     _reply(plugin, data, session["result"], token=token if session["state"] == "open" else "",
-           session=session, status=status)
+           session=session, status=status, completed=completed)
     return True
 
 

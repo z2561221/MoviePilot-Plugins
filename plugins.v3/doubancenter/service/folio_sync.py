@@ -194,7 +194,7 @@ def _save_synced_record(
     _api.storage.save_folio_data(self, processed)
     _api.storage.save_folio_wait(self, self._wait_process)
     _api.logger.info(f"{title} 同步到档案成功")
-    _api._send_folio_notification(self, True, f"《{title}》已成功同步到豆瓣档案。")
+    _api._send_folio_notification(self, True, title=title, media_type=record["type"], watch_status=status)
     return True
 
 
@@ -218,4 +218,4 @@ def _save_sync_failure(self, title, status, mediaType, origin, wait_key, verifie
             self._wait_process[wait_key]["origin"] = dict(origin)
         _api.storage.save_folio_wait(self, self._wait_process)
     _api.logger.error(f'{title} 添加到待同步列表')
-    _api._send_folio_notification(self, False, f"《{title}》同步到豆瓣档案失败")
+    _api._send_folio_notification(self, False, title=title, media_type=mediaType, watch_status=status)

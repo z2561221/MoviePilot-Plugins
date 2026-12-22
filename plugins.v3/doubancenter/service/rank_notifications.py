@@ -9,7 +9,7 @@ from app.sdk.logging import logger
 
 from ..adapter import notification as notification_adapter
 from ..model.identity import identity_payload
-from ..model.notification import build_observation_entry_card
+from ..model.notification import build_observation_entry_card, supports_rich_plugin_notice
 from ..storage import records as storage
 from . import lifecycle
 
@@ -76,19 +76,6 @@ def observation_deadline(item: dict, days: int) -> str:
     return deadline
 
 
-def message_text(item: dict, rank: dict, days: int) -> str:
-    """通知明确指出尚未订阅，并展示待定期限。"""
-    title = str(item.get("title") or "未命名条目")[:160]
-    season = item.get("season")
-    season_text = f" · 第 {season} 季" if season is not None else ""
-    deadline = observation_deadline(item, days)
-    return (
-        f"{title}{season_text}\n榜单：{str(rank.get('name') or rank['key'])[:100]}\n"
-        f"待定期：{days} 天，预计到期 {deadline}\n"
-        "当前尚未订阅。可立即订阅，或移除以忽略该榜单条目；也可打开插件订阅待定区处理。"
-    )
-
-
 @lifecycle.rank_locked
 def send_pending(plugin, rank: dict) -> None:
     """观察已落盘后才尝试发送；一次周期/渠道至多认领一次，不冒充送达回执。"""
@@ -127,7 +114,7 @@ def _send_pending(plugin, rank: dict) -> None:
         days = int(getattr(plugin, "_observe_days", 0))
         card = build_observation_entry_card(
             title=item.get("title"), season=item.get("season"), rank_name=rank.get("name") or rank["key"],
-            days=days, deadline=observation_deadline(item, days), link=link,
+            media_type=item.get("media_type"), days=days, deadline=observation_deadline(item, days), link=link,
         )
         failed = False
         for route in routes:
@@ -135,10 +122,12 @@ def _send_pending(plugin, rank: dict) -> None:
             if route_key in notice["attempted"]:
                 continue
             payload = {
-                "source": route["name"], "mtype": mtype, "legacy_title": card.title,
-                "legacy_text": message_text(item, rank, days),
-                "link": link, "card": card,
+                "source": route["name"], "mtype": mtype,
+                "card": card,
             }
+            # Telegram 富文本已含卡片入口，宿主会把额外的 link 再附成一个「查看详情」。
+            if route["type"] != "telegram" or not supports_rich_plugin_notice():
+                payload["link"] = link
             if route["type"] == "telegram" and actor and route["id"]:
                 buttons = observation_actions.prepare_buttons(plugin, item, route, actor)
                 if buttons:

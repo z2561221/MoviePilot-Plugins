@@ -24,7 +24,7 @@ def _create_douban_api(self):
         on_ck_failure=lambda: _send_failure_notification(
             self,
             "CK 请求失败",
-            "请求 ck 失败，未取得豆瓣校验令牌。请检查豆瓣登录 Cookie 和网络访问后重试。",
+            "请检查豆瓣登录状态和网络访问，必要时更新 Cookie。",
             throttle_key="cookie_invalid",
         ),
     )
@@ -62,20 +62,17 @@ def check_cookie_periodically(self) -> None:
 
 
 
-def _send_folio_notification(self, success: bool, message: str):
-    """遵循观影通知开关投递脱敏卡片，旧宿主保留原标题与时间正文。"""
+def _send_folio_notification(self, success: bool, *, title: str, media_type: str, watch_status: str):
+    """遵循观影通知开关，以已核验的媒体类型与同步状态构建卡片。"""
     if not self._folio_notify:
         return
-    message = redact_credentials(message, (getattr(self, "_folio_cookie", ""),)).strip()
     timestamp = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-    msg = message + f"\n时间：{timestamp}"
     try:
-        card = build_folio_sync_card(success=success, message=message, time=timestamp)
-        notification_adapter.post_card(
-            self, mtype=MessageType.Plugin,
-            card=card,
-            legacy_title=card.title, legacy_text=msg,
+        card = build_folio_sync_card(
+            success=success, title=redact_credentials(title, (getattr(self, "_folio_cookie", ""),)),
+            media_type=media_type, watch_status=watch_status, time=timestamp,
         )
+        notification_adapter.post_card(self, mtype=MessageType.Plugin, card=card)
     except Exception as e:
         logger.error(f'{self.plugin_name} 发送通知失败: {type(e).__name__}')
 
@@ -88,13 +85,13 @@ def _send_wish_notification(
     """通过同步想看通知开关发送普通失败消息，并按类型节流。"""
     if not getattr(self, "_wish_notify", False):
         return
-    _send_failure_notification(self, "想看同步失败", message, throttle_key, throttle_seconds)
+    _send_failure_notification(self, "", message, throttle_key, throttle_seconds, wish_sync=True)
 
 
 
 def _send_failure_notification(
     self, title: str, message: str, throttle_key: str,
-    throttle_seconds: int = WISH_NOTIFY_THROTTLE_SECONDS,
+    throttle_seconds: int = WISH_NOTIFY_THROTTLE_SECONDS, *, wish_sync: bool = False,
 ):
     """发送已经通过业务门禁的故障通知；发送失败不消耗节流窗口。"""
     now_ts = datetime.datetime.now().timestamp()
@@ -106,13 +103,11 @@ def _send_failure_notification(
         return
     message = redact_credentials(message, (getattr(self, "_folio_cookie", ""),)).strip()
     timestamp = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-    msg = message + f"\n时间：{timestamp}"
     try:
         title = redact_credentials(title, (getattr(self, "_folio_cookie", ""),))
-        card = (build_wish_sync_card(message=message, time=timestamp) if title == "想看同步失败"
+        card = (build_wish_sync_card(message=message, time=timestamp) if wish_sync
                 else build_account_alert_card(title=title, message=message, time=timestamp))
-        notification_adapter.post_card(self, mtype=MessageType.Plugin, card=card,
-                                       legacy_title=card.title, legacy_text=msg)
+        notification_adapter.post_card(self, mtype=MessageType.Plugin, card=card)
         last_map[throttle_key] = now_ts
         self._wish_notification_last_times = last_map
     except Exception as e:

@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from dataclasses import field as data_field
 from urllib.parse import urlsplit
 
+from .folio_record import media_kind
+
 try:
     from app.sdk.notification import (
         ContentType,
@@ -93,14 +95,13 @@ def redact_credentials(value, secrets=()):
     )
 
 
-def notification_title(name):
-    """统一通知名称前缀，并兼容传入旧版品牌前缀。"""
-    value = field(name)
-    for prefix in ('豆瓣中心·', '豆瓣中心 ·', '豆瓣 '):
-        if value.startswith(prefix):
-            value = value[len(prefix):].strip()
-            break
-    return f'豆瓣中心·{field(value)}'
+NOTICE_NAMES = {
+    'observation_entry': '订阅待定',
+    'observation_action': '待定回执',
+    'folio_sync': '观影同步',
+    'wish_sync': '想看同步',
+    'account_alert': '账号告警',
+}
 
 
 @dataclass(frozen=True)
@@ -132,33 +133,47 @@ class Card:
         return {'title': self.title, 'text': content.plain_text(), 'rich_content': content,
                 'notice_type': self.notice_type, 'template_vars': sanitize_template_vars(self.variables)}
 
-    def render(self, html_mode=False):
-        """在完整行边界控制编辑长度，HTML 模式转义所有动态文本和链接。"""
-        def show(value):
-            """限制单行原文后再转义，避免切断 HTML 实体。"""
-            text = field(value, 400)
-            return html.escape(text, quote=True) if html_mode else text
-
-        heading = show(self.title)
-        lines = [f'<b>{heading}</b>' if html_mode else heading]
-        rows = [f'{show(label)}：{show(value)}' for label, value, _wide in self.fields]
+    def plain_text(self):
+        """旧宿主沿用纯文本投递，但与富文本共享字段、原因和入口。"""
+        rows = [f'{label}：{value}' for label, value, _wide in self.fields]
+        rows.extend(f'{label}：{url}' for label, url in self.links)
         for title, text, _collapsed in self.blocks:
-            rows.append(f'<b>{show(title)}</b>' if html_mode else show(title))
-            rows.extend(show(row) for row in str(text).splitlines())
-        for label, url in self.links:
-            if urlsplit(url).scheme in ('http', 'https'):
-                rows.append(f'<a href="{html.escape(url, quote=True)}">{show(label)}</a>'
-                            if html_mode else f'{show(label)}：{url}')
-        footer = show(self.footer) if self.footer else ''
-        for row in rows:
-            candidate = [*lines, row, footer] if footer else [*lines, row]
-            if utf16_length('\n'.join(candidate)) > 3500:
-                lines.append('其余内容请查看插件详情')
-                break
-            lines.append(row)
-        if footer:
-            lines.append(footer)
-        return '\n'.join(lines)
+            rows.extend(part for part in (title, text) if part)
+        if self.footer:
+            rows.append(self.footer)
+        return '\n'.join(rows)
+
+    def telegram_edit_source(self):
+        """按宿主编辑入口接受的 Markdown 编码表格；不向普通 HTML 正文塞表格标签。"""
+        rows = []
+        for label, value, wide in self.fields:
+            cells = [_markdown_text(label), f'**{_markdown_text(value)}**']
+            if not wide and rows and len(rows[-1][1]) == 2 and not rows[-1][0]:
+                rows[-1] = (False, rows[-1][1] + cells)
+            else:
+                rows.append((wide, cells))
+        width = max((len(cells) for _, cells in rows), default=2)
+        table = ['| ' + ' | '.join(cells + [''] * (width - len(cells))) + ' |' for _, cells in rows]
+        if table:
+            table.insert(1, '| ' + ' | '.join(['---'] * width) + ' |')
+        parts = [f'### {_markdown_text(self.title)}', '\n'.join(table)]
+        parts.extend(_markdown_text(text) for _, text, _ in self.blocks if text)
+        return '\n\n'.join(part for part in parts if part)
+
+
+def _markdown_text(value):
+    """转义动态内容，避免插入标题、表格、链接和 HTML 标记。"""
+    return re.sub(r'([\\`*_{}\[\]()#+.!~|\-])', r'\\\1', html.escape(str(value), quote=False))
+
+
+def _card(kind, fields, *, detail='', links=(), variables=None):
+    """统一标题、表格与可选的无标题补充说明；缺失的值不展示空占位。"""
+    return Card(
+        title=f'豆瓣中心·{NOTICE_NAMES[kind]}', notice_type=kind,
+        fields=tuple((label, field(value, 180), False) for label, value in fields if value not in (None, '')),
+        blocks=((None, field(detail, 600), False),) if detail else (),
+        links=links, variables=variables or {},
+    )
 
 
 def _media_title(title, season):
@@ -167,60 +182,67 @@ def _media_title(title, season):
     return field(title or '未命名条目', 160) + suffix
 
 
-def build_observation_entry_card(*, title, rank_name, days, deadline, season=None, link=''):
-    """构造真实入观察通知，说明尚未订阅及可用操作。"""
+def _media_fields(media, media_type):
+    """展示已确认的电影或剧集类型；不从片名猜测未知类型。"""
+    kind = media_kind(media_type)
+    return (('剧名' if kind == 'tv' else '片名' if kind == 'movie' else '作品', media),
+            ('类型', {'movie': '电影', 'tv': '剧集'}.get(kind, '未知')))
+
+
+def build_observation_entry_card(*, title, rank_name, days, deadline, media_type=None, season=None, link=''):
+    """用片名、类型、当前状态和期限展示新待定条目。"""
     media = _media_title(title, season)
-    return Card(
-        notification_title('订阅待定入队'), 'observation_entry',
-        fields=(('作品', media, True), ('来源榜单', field(rank_name), False),
-                ('待定期', f'{days} 天', False), ('预计到期', field(deadline), False),
-                ('状态', '尚未订阅 · 待定中', True)),
-        blocks=(('操作说明', '可立即订阅，或移除以忽略该榜单条目；也可打开插件订阅待定区处理。', False),),
-        links=(('打开订阅待定区', link),) if link else (),
+    return _card(
+        'observation_entry', (*_media_fields(media, media_type), ('状态', '待定中'),
+                              ('待定榜单', rank_name), ('待定期', f'{days} 天'), ('预计到期', deadline)),
+        links=(('打开订阅待定区', link),) if urlsplit(link).scheme in ('http', 'https') else (),
         variables={'title': media, 'rank_name': field(rank_name), 'days': days,
                    'deadline': field(deadline), 'status': 'observing'},
     )
 
 
-def build_observation_action_card(*, status, message, title='', rank_name='', season=None, authorized=False, busy=False):
+def build_observation_action_card(*, status, message, title='', rank_name='', media_type=None,
+                                  season=None, authorized=False, busy=False, completed=False):
     """构造操作回执，仅在已授权且非忙碌时附带已核验的作品摘要。"""
-    fields = [('处理状态', field(status), True)]
+    fields = []
     variables = {'status': field(status), 'detail': field(message, 600)}
     if authorized and not busy:
         if title:
-            fields.append(('作品', _media_title(title, season), True))
             variables['title'] = _media_title(title, season)
-        if rank_name:
-            fields.append(('来源榜单', field(rank_name), False))
-            variables['rank_name'] = field(rank_name)
-    return Card(notification_title('订阅待定'), 'observation_action', fields=tuple(fields),
-                blocks=(('结果说明', field(message, 600), False),), variables=variables)
+            fields.extend(_media_fields(variables['title'], media_type))
+        variables['rank_name'] = field(rank_name)
+    fields.extend((('状态', status), ('待定榜单', variables.get('rank_name'))))
+    return _card('observation_action', fields, detail='' if completed else message, variables=variables)
 
 
-def build_folio_sync_card(*, success, message, time):
+def build_folio_sync_card(*, success, title, media_type, watch_status, time):
     """从已脱敏的同步结果构造观影档案成功或失败卡片。"""
     status = '成功' if success else '失败'
-    detail = field(redact_credentials(message), 600)
-    return Card(notification_title('观影档案同步'), 'folio_sync',
-                fields=(('同步结果', status, False), ('时间', field(time), False)),
-                blocks=(('同步明细', detail, False),),
-                variables={'status': 'success' if success else 'failed', 'time': field(time), 'detail': detail})
+    watch = {'do': '在看', 'collect': '看过'}.get(watch_status, '')
+    media = field(redact_credentials(title), 160) or '未命名条目'
+    detail = f'《{media}》已在豆瓣标记为「{watch}」。' if success and watch else (
+        f'《{media}》已同步到豆瓣档案。' if success else '豆瓣未确认写入，已保留待同步记录。'
+    )
+    return _card(
+        'folio_sync', (*_media_fields(media, media_type), ('同步结果', status),
+                       ('观影状态' if success else '目标状态', watch),
+                       ('同步至', '豆瓣档案'), ('同步时间', time)),
+        detail='' if success else detail,
+        variables={'status': 'success' if success else 'failed', 'time': field(time), 'detail': detail,
+                   'title': media, 'media_type': media_kind(media_type), 'watch_status': watch_status},
+    )
 
 
 def build_wish_sync_card(*, message, time):
     """从已脱敏的故障说明构造想看同步失败卡片。"""
     detail = field(redact_credentials(message), 600)
-    return Card(notification_title('想看同步失败'), 'wish_sync',
-                fields=(('同步状态', '失败', False), ('时间', field(time), False)),
-                blocks=(('故障说明', detail, False),),
-                variables={'status': 'failed', 'time': field(time), 'detail': detail})
+    return _card('wish_sync', (('同步结果', '失败'), ('同步时间', time)), detail=detail,
+                 variables={'status': 'failed', 'time': field(time), 'detail': detail})
 
 
 def build_account_alert_card(*, title, message, time):
     """构造账号异常卡片，移除凭据赋值并附带登录与网络检查建议。"""
-    title = notification_title(redact_credentials(title))
+    reason = field(redact_credentials(title)).removeprefix('豆瓣中心·').removeprefix('豆瓣中心 ·').removeprefix('豆瓣 ').strip()
     detail = field(redact_credentials(message), 600)
-    return Card(title, 'account_alert',
-                fields=(('告警类型', title, True), ('时间', field(time), False)),
-                blocks=(('异常说明', detail, False), ('处理建议', '请检查豆瓣登录状态和网络访问，必要时更新 Cookie。', False)),
-                variables={'status': 'warning', 'alert_type': title, 'time': field(time), 'detail': detail})
+    return _card('account_alert', (('状态', '异常'), ('时间', time), ('告警原因', reason)), detail=detail,
+                 variables={'status': 'warning', 'alert_type': f'豆瓣中心·{reason}', 'time': field(time), 'detail': detail})

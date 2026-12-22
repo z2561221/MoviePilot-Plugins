@@ -64,8 +64,8 @@ class NotificationContent:
     def plain_text(self):
         parts = [
             *[f'{item.label}：{item.value}' for item in self.fields],
-            *[f'{item.title}\n{item.text}' for item in self.blocks],
             *[f'{item.label}：{item.url}' for item in self.links],
+            *['\n'.join(part for part in (item.title, item.text) if part) for item in self.blocks],
         ]
         if self.footer:
             parts.append(self.footer)
@@ -89,9 +89,10 @@ class PluginNotificationType:
 
 
 def load_probe(monkeypatch, name):
-    spec = importlib.util.spec_from_file_location(name, fmt.__file__)
+    qualified = f'{fmt.__package__}.{name}'
+    spec = importlib.util.spec_from_file_location(qualified, fmt.__file__)
     probe = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, name, probe)
+    monkeypatch.setitem(sys.modules, qualified, probe)
     spec.loader.exec_module(probe)
     return probe
 
@@ -157,10 +158,9 @@ def test_five_static_samples_have_no_io_and_no_shared_state(rich, monkeypatch):
     assert {item.type for item in kinds} == {
         'observation_entry', 'observation_action', 'folio_sync', 'wish_sync', 'account_alert',
     }
-    assert [item.sample.title for item in kinds] == [
-        '豆瓣中心·订阅待定入队', '豆瓣中心·订阅待定', '豆瓣中心·观影档案同步',
-        '豆瓣中心·想看同步失败', '豆瓣中心·CK 请求失败',
-    ]
+    names = ['订阅待定', '待定回执', '观影同步', '想看同步', '账号告警']
+    assert [item.name for item in kinds] == names
+    assert [item.sample.title for item in kinds] == [f'豆瓣中心·{name}' for name in names]
     assert len({id(item.sample) for item in kinds}) == 5
     for item in kinds:
         assert isinstance(item, PluginNotificationType)
@@ -169,6 +169,13 @@ def test_five_static_samples_have_no_io_and_no_shared_state(rich, monkeypatch):
         assert item.sample.content.footer is None
         assert '来源：豆瓣中心' not in item.sample.text
         assert item.sample.variables == fmt.sanitize_template_vars(item.sample.variables)
+        assert not any(row.full_width for row in item.sample.content.fields)
+        assert all(block.title is None for block in item.sample.content.blocks)
+    assert all(not item.sample.content.blocks for item in kinds[:3])
+    assert [(row.label, row.value) for row in kinds[0].sample.content.fields] == [
+        ('片名', '流浪地球3'), ('类型', '电影'), ('状态', '待定中'),
+        ('待定榜单', '即将上映'), ('待定期', '2 天'), ('预计到期', '2026-12-21 12:00'),
+    ]
     kinds[0].sample.variables['status'] = '污染'
     kinds[0].sample.content.fields[0].value = '污染'
     fresh = build_notification_types()
@@ -207,32 +214,18 @@ def test_utf16_truncation_preserves_emoji_and_limit(limit):
     assert fmt.utf16_length('😀') == 2
 
 
-def test_cards_escape_only_html_boundary_and_remain_frozen(rich):
-    card = fmt.build_observation_entry_card(
-        title='<作品>&😀', season=0, rank_name='<榜单>&', days=3, deadline='2026-12-22',
-        link='https://mp.test/?a=1&b="two"',
+def test_cards_escape_only_at_edit_boundary_and_remain_frozen(rich):
+    card = fmt.build_observation_action_card(
+        title='<作品>&😀 | [文字](https://example.test)', season=0, rank_name='<榜单>&',
+        media_type='tv', status='已订阅', message='', authorized=True, completed=True,
     )
-    assert '<作品>&😀 · 第 0 季' in card.content().plain_text()
-    rendered = card.render(html_mode=True)
+    assert '<作品>&😀' in card.content().plain_text() and '第 0 季' in card.plain_text()
+    rendered = card.telegram_edit_source()
     assert '&lt;作品&gt;&amp;😀' in rendered and '&lt;榜单&gt;&amp;' in rendered
-    assert 'a=1&amp;b=&quot;two&quot;' in rendered
     assert '<作品>' not in rendered and '&amp;lt;' not in rendered
-    assert '<作品>&😀' in card.render()
+    assert r'\|' in rendered and r'\[文字\]' in rendered
     with pytest.raises(FrozenInstanceError):
         card.title = '修改'
-    huge = fmt.Card('测试', 'observation_action', blocks=(('<说明>', '<&>😀\n' * 1000, False),))
-    assert fmt.utf16_length(huge.render(html_mode=True)) < 4096
-    assert '来源：豆瓣中心' not in huge.render(html_mode=True)
-    assert huge.render(html_mode=True).endswith('其余内容请查看插件详情')
-
-
-@pytest.mark.parametrize('name', [
-    '豆瓣 CK 请求失败', '豆瓣中心 · 观察操作', '豆瓣中心·想看同步失败',
-])
-def test_notification_title_has_one_canonical_prefix(name):
-    title = fmt.notification_title(name)
-    assert title.startswith('豆瓣中心·')
-    assert title.count('豆瓣中心') == 1
 
 
 @pytest.mark.parametrize('authorized,busy', [(False, False), (False, True), (True, True)])
@@ -241,27 +234,26 @@ def test_action_builder_omits_private_summary_without_permission(rich, authorize
         status='处理中', message='请稍后', title='私有作品', rank_name='私有榜单', season=2,
         authorized=authorized, busy=busy,
     )
-    assert '私有' not in repr(card.rich_payload()) + card.render(html_mode=True)
+    assert '私有' not in repr(card.rich_payload()) + card.telegram_edit_source()
     assert 'title' not in card.variables and 'rank_name' not in card.variables
 
 
 @pytest.mark.parametrize('rich_host', [False, True])
-def test_post_card_preserves_routes_and_exact_legacy_text(rich, monkeypatch, rich_host):
+def test_post_card_preserves_routes_and_plain_text_fallback(rich, monkeypatch, rich_host):
     if not rich_host:
         monkeypatch.setattr(fmt, 'ContentType', None)
     target = SimpleNamespace(post_message=Mock())
     card = fmt.build_wish_sync_card(message='<故障>&', time='固定时间')
     route = {'source': 'source-1', 'channel': NotificationChannel.Telegram, 'userid': '123456',
              'targets': {'telegram_userid': '123456'}, 'buttons': [[{'text': '操作'}]], 'link': 'https://mp.test/'}
-    adapter.post_card(target, mtype=MessageType.Subscribe, card=card,
-                      legacy_title='旧标题', legacy_text='旧正文\n<保持原样>&', **route)
+    adapter.post_card(target, mtype=MessageType.Subscribe, card=card, **route)
     payload = target.post_message.call_args.kwargs
     assert all(payload[key] == value for key, value in route.items())
     if rich_host:
         assert_rich(payload, 'wish_sync')
     else:
-        assert payload == {'mtype': MessageType.Subscribe, **route, 'title': '旧标题',
-                           'text': '旧正文\n<保持原样>&', 'parse_mode': 'plain'}
+        assert payload == {'mtype': MessageType.Subscribe, **route, 'title': '豆瓣中心·想看同步',
+                           'text': '同步结果：失败\n同步时间：固定时间\n<故障>&', 'parse_mode': 'plain'}
 
 
 def test_all_five_business_notifications_reach_rich_host(rich, plugin, monkeypatch):
@@ -269,18 +261,35 @@ def test_all_five_business_notifications_reach_rich_host(rich, plugin, monkeypat
     send_notice(plugin)
     entry = plugin.messages[0]
     assert_rich(entry, 'observation_entry')
-    assert '尚未订阅 · 待定中' in entry['text'] and '待定期' in entry['text'] and '第 2 季' in entry['text']
+    assert '状态：待定中' in entry['text'] and '待定期' in entry['text'] and '第 2 季' in entry['text']
+    assert entry['rich_content'].blocks == []
     assert entry['source'] == ROUTE['name'] and entry['userid'] == '123456'
     assert entry['rich_content'].links[0].label == '打开订阅待定区'
+    assert 'link' not in entry
     monkeypatch.setattr(plugin.chain, 'run_module', lambda *_args, **_kwargs: False)
     assert actions.handle_callback(plugin, callback(plugin, 'r'))
     assert_rich(plugin.messages[-1], 'observation_action')
+    assert '状态：已移出' in plugin.messages[-1]['text']
+    assert not plugin.messages[-1]['rich_content'].blocks
     plugin._folio_notify = plugin._wish_notify = True
     plugin._folio_cookie = 'dbcl2=private-value; ck=private-ck'
-    for success in (True, False):
-        folio_account._send_folio_notification(plugin, success, '示例档案同步结果')
+    for success, media_type, watch_status, type_label in (
+        (True, 'MOV', 'collect', '电影'), (True, 'TV', 'do', '剧集'), (False, 'TV', 'collect', '剧集'),
+    ):
+        folio_account._send_folio_notification(plugin, success, title='示例作品', media_type=media_type,
+                                              watch_status=watch_status)
         assert_rich(plugin.messages[-1], 'folio_sync')
-        assert plugin.messages[-1]['template_vars']['status'] == ('success' if success else 'failed')
+        payload = plugin.messages[-1]
+        assert payload['template_vars']['status'] == ('success' if success else 'failed')
+        assert payload['title'] == '豆瓣中心·观影同步'
+        fields = {item.label: item.value for item in payload['rich_content'].fields}
+        assert fields['类型'] == type_label
+        if success:
+            assert fields['观影状态'] == ('看过' if watch_status == 'collect' else '在看')
+            assert not payload['rich_content'].blocks
+        else:
+            assert '观影状态' not in fields and fields['目标状态'] == '看过'
+            assert '待同步记录' in payload['rich_content'].blocks[0].text
     folio_account._send_wish_notification(plugin, '想看同步故障')
     assert_rich(plugin.messages[-1], 'wish_sync')
     plugin._folio_notify = plugin._wish_notify = plugin._notify = False
@@ -290,7 +299,8 @@ def test_all_five_business_notifications_reach_rich_host(rich, plugin, monkeypat
         lambda **_kwargs: SimpleNamespace(get_res=lambda _url: None)))
     assert not folio_account._create_douban_api(plugin).ck
     assert_rich(plugin.messages[-1], 'account_alert')
-    assert plugin.messages[-1]['title'] == '豆瓣中心·CK 请求失败'
+    assert plugin.messages[-1]['title'] == '豆瓣中心·账号告警'
+    assert '告警原因：CK 请求失败' in plugin.messages[-1]['text']
     assert 'private-value' not in repr(plugin.messages) and 'private-ck' not in repr(plugin.messages)
 
 
@@ -316,7 +326,7 @@ def test_new_host_routing_claim_order_ttl_and_no_duplicate_telegram(rich, plugin
     assert len(plugin.messages) == 2
 
 
-def test_terminal_action_edits_html_and_removes_buttons(rich, plugin, monkeypatch):
+def test_terminal_action_edits_table_and_removes_buttons(rich, plugin, monkeypatch):
     item = create_observation(plugin)
     row = plugin.data['coming_history'][0]
     row.update(title='<作品>&😀', rank_name='<榜单>&')
@@ -328,11 +338,14 @@ def test_terminal_action_edits_html_and_removes_buttons(rich, plugin, monkeypatc
     monkeypatch.setattr(actions, '_execute', lambda *_args: {'success': True, 'message': '完成 <OK>&'})
     assert actions.handle_callback(plugin, event)
     edit = plugin.edits[-1]
-    assert edit['parse_mode'] == 'HTML' and edit['buttons'] is None
-    assert edit['metadata'] == {'telegram_wait_for_edit_interval': True}
+    assert edit['parse_mode'] == 'plain' and edit['buttons'] is None
+    assert edit['metadata']['telegram_wait_for_edit_interval'] is True
     assert edit['source'] == ROUTE['name'] and edit['message_id'] == 99 and edit['chat_id'] == '-1005678'
-    assert '&lt;作品&gt;&amp;😀' in edit['text'] and '&lt;榜单&gt;&amp;' in edit['text']
-    assert '&lt;OK&gt;&amp;' in edit['text'] and '<作品>' not in edit['text']
+    rich_source = edit['metadata']['telegram_rich_message']
+    assert rich_source.startswith('### 豆瓣中心·待定回执\n')
+    assert '| 状态 | **已订阅** | 待定榜单 | **&lt;榜单&gt;&amp;** |' in rich_source
+    assert '&lt;作品&gt;&amp;😀' in rich_source and '<作品>' not in rich_source
+    assert '完成' not in rich_source and '结果说明' not in edit['text']
     assert len(plugin.messages) == 1
 
 
@@ -360,7 +373,8 @@ def test_edit_failure_posts_only_noninteractive_rich_receipt(rich, plugin, monke
     if calls:
         assert calls[0][0] == 'edit_message'
         assert bool(calls[0][1]['buttons']) is retry_buttons
-        assert calls[0][1]['parse_mode'] == ('plain' if retry_buttons else 'HTML')
+        assert calls[0][1]['parse_mode'] == 'plain'
+        assert 'telegram_rich_message' in calls[0][1]['metadata']
     assert 'private-value' not in repr(reply)
     assert len(plugin.data[actions.SESSIONS_KEY]) == 1
 
@@ -446,7 +460,7 @@ def test_action_result_hides_cookie_values_in_html_and_fallback(rich, plugin, mo
     send_notice(plugin)
     event = callback(plugin)
     monkeypatch.setattr(actions, '_execute', lambda *_args: {
-        'success': True, 'message': 'private-value private-custom <完成>&; ck=another-secret',
+        'success': False, 'message': 'private-value private-custom <完成>&; ck=another-secret',
     })
 
     def failed_edit(name, **payload):
@@ -460,7 +474,7 @@ def test_action_result_hides_cookie_values_in_html_and_fallback(rich, plugin, mo
     output = repr(plugin.edits) + repr(plugin.messages[1:])
     for secret in ('private-value', 'private-custom', 'another-secret'):
         assert secret not in output
-    assert '&lt;完成&gt;&amp;' in plugin.edits[-1]['text']
+    assert '&lt;完成&gt;&amp;' in plugin.edits[-1]['metadata']['telegram_rich_message']
 
 
 def test_lifecycle_stop_during_edit_prevents_fallback_after_restart(rich, plugin, monkeypatch):
@@ -495,14 +509,14 @@ def test_account_privacy_throttle_and_failure_retry(rich, monkeypatch, rich_host
     for _ in range(3):
         folio_account._send_failure_notification(target, '豆瓣 CK 请求失败', message, 'cookie_invalid')
     assert len(attempts) == 2
-    assert attempts[0]['title'] == '豆瓣中心·CK 请求失败'
+    assert attempts[0]['title'] == '豆瓣中心·账号告警'
     assert target._wish_notification_last_times['cookie_invalid'] > 0
     for secret in ('raw-secret', 'other-secret', 'unknown-secret', 'unknown-ck', 'whole-secret', 'log-secret'):
         assert secret not in repr(attempts) + repr(logs)
     target._wish_notification_last_times['cookie_invalid'] -= 6 * 60 * 60 + 1
     folio_account._send_failure_notification(target, '豆瓣 CK 请求失败', message, 'cookie_invalid')
     assert len(attempts) == 3
-    folio_account._send_folio_notification(target, True, '关闭通知')
+    folio_account._send_folio_notification(target, True, title='关闭通知', media_type='movie', watch_status='collect')
     folio_account._send_wish_notification(target, '关闭通知')
     assert len(attempts) == 3
 

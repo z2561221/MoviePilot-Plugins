@@ -116,7 +116,9 @@ def test_first_entry_sends_once_after_storage_and_reentry_has_new_cycle(plugin):
         assert "parse_mode" not in message
     else:
         assert message["parse_mode"] == "plain"
-    assert "尚未订阅" in message["text"] and "第 2 季" in message["text"] and "预计到期" in message["text"]
+    assert message["title"] == "豆瓣中心·订阅待定"
+    assert all(text in message["text"] for text in ("待定中", "剧集", "第 2 季", "预计到期"))
+    assert "结果说明" not in message["text"]
     assert message["userid"] == "123456" and message["source"] == ROUTE["name"]
     assert all(len(button["callback_data"].encode()) <= 64 for button in message["buttons"][0])
     create_observation(plugin)
