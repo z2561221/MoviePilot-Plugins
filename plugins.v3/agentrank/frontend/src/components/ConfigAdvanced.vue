@@ -72,7 +72,7 @@ function promptSummary(key) {
         </div>
         <div class="ar-config__data-row ar-config__data-row--danger">
           <div class="ar-config__row-badge ar-config__row-badge--danger"><VIcon icon="mdi-delete-alert-outline" size="18" /></div>
-          <div><strong>清空全部数据</strong><small>删除当前画像下全部 AgentRank 自有数据并重新初始化</small></div>
+          <div><strong>清空全部数据</strong><small>删除当前画像下榜单中心的全部自有数据并重新初始化</small></div>
           <VBtn variant="tonal" size="small" color="error" prepend-icon="mdi-delete-alert-outline" :disabled="!selectedProfileId || Boolean(dataActionLoading)" class="ar-config__row-action" @click="emit('reset-full')">清空</VBtn>
         </div>
       </div>

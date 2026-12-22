@@ -455,7 +455,7 @@ defineExpose({ handleBack })
     <VToolbar density="comfortable" height="64" class="ar-page__toolbar">
       <VIcon icon="mdi-brain" size="20" class="ms-3 me-2 ar-page__icon" />
       <div class="ar-page__heading">
-        <div class="ar-page__title">Agent榜单中心</div>
+        <div class="ar-page__title">榜单中心</div>
       </div>
       <VChip v-if="state.selectedProfileId.value" size="small" variant="tonal" class="ar-page__profile-pill">{{ state.selectedIdentity.value?.username || state.selectedProfileId.value }}</VChip>
       <VSpacer />

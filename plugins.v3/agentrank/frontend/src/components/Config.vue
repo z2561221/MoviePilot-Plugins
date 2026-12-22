@@ -483,7 +483,7 @@ defineExpose({ handleBack })
     <VCard flat class="ar-config__card">
       <VToolbar density="comfortable" height="64" class="ar-config__toolbar">
         <VIcon icon="mdi-brain" size="20" class="ms-3 me-2 ar-config__icon" />
-        <div class="ar-config__toolbar-title">Agent榜单中心</div>
+        <div class="ar-config__toolbar-title">榜单中心</div>
         <VSpacer />
         <div class="ar-config__toolbar-actions">
           <div class="ar-toolbar-switch-group">
@@ -497,7 +497,7 @@ defineExpose({ handleBack })
       <VDivider />
 
       <div class="ar-config__body">
-        <nav class="ar-config__nav" aria-label="Agent榜单配置导航">
+        <nav class="ar-config__nav" aria-label="榜单中心配置导航">
           <VList density="compact" nav class="ar-config__nav-list">
             <template v-for="(item, index) in mainTabs" :key="item.key">
               <div v-if="index <= 1" class="ar-nav-heading">{{ index === 0 ? '概览' : '插件配置' }}</div>
@@ -638,7 +638,7 @@ defineExpose({ handleBack })
 
     <VDialog v-model="fullResetDialog" max-width="540" persistent>
       <VCard class="ar-config__dialog">
-        <VCardItem><VCardTitle>清空 AgentRank 全部数据</VCardTitle><template #append><VBtn icon="mdi-close" variant="text" size="small" aria-label="关闭确认框" :disabled="Boolean(dataActionLoading)" @click="closeFullReset" /></template></VCardItem><VDivider />
+        <VCardItem><VCardTitle>清空榜单中心全部数据</VCardTitle><template #append><VBtn icon="mdi-close" variant="text" size="small" aria-label="关闭确认框" :disabled="Boolean(dataActionLoading)" @click="closeFullReset" /></template></VCardItem><VDivider />
         <VCardText v-if="fullResetStage === 'prepare'">
           第一步将为当前 MoviePilot 用户签发一次性短时确认令牌。继续后仍需输入确认词，期间不会删除任何数据。
         </VCardText>

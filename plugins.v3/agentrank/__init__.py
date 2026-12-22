@@ -1,4 +1,4 @@
-"""Agent榜单中心插件入口。"""
+"""榜单中心插件入口。"""
 
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Type
@@ -16,7 +16,7 @@ from .service.lifecycle import build_services, initialize_plugin, stop_plugin
 class AgentRank(_PluginBase):
     """根据用户订阅与发现候选生成 Agent 个性化榜单。"""
 
-    plugin_name = "Agent榜单中心"
+    plugin_name = "榜单中心"
     plugin_desc = "「未来道具研究所」出品 · EL PSY CONGROO！"
     plugin_icon = "https://raw.githubusercontent.com/z2561221/MoviePilot-Plugins/main/icons/agentrank.png?v=3"
     plugin_color = "#7C3AED"
@@ -104,7 +104,7 @@ class AgentRank(_PluginBase):
         return [
             {
                 "nav_key": "main",
-                "title": "Agent榜单中心",
+                "title": "榜单中心",
                 "icon": "mdi-brain",
                 "section": "discovery",
                 "permission": "discovery",
@@ -143,7 +143,7 @@ class AgentRank(_PluginBase):
         return (
             {"cols": 12, "md": 6},
             {
-                "title": "Agent榜单中心",
+                "title": "榜单中心",
                 "subtitle": "个性化推荐 Top 5",
                 "refresh": 0,
                 "border": False,

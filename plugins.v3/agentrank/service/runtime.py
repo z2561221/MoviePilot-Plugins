@@ -401,7 +401,7 @@ class AgentRankRuntime(RuntimeTasks, RuntimeActions):
                 services.append(
                     {
                         "id": "AgentRank.Recommendation.Once",
-                        "name": "Agent榜单中心立即生成",
+                        "name": "榜单中心立即生成",
                         "trigger": self._date_trigger_factory(),
                         "func": self.run_scheduled,
                         "kwargs": {},
@@ -425,7 +425,7 @@ class AgentRankRuntime(RuntimeTasks, RuntimeActions):
                 services.append(
                     {
                         "id": "AgentRank.Recommendation",
-                        "name": "Agent榜单中心周期生成",
+                        "name": "榜单中心周期生成",
                         "trigger": trigger,
                         "func": self.run_scheduled,
                         "kwargs": {},
@@ -443,7 +443,7 @@ class AgentRankRuntime(RuntimeTasks, RuntimeActions):
                 services.append(
                     {
                         "id": "AgentRank.OutcomeAttribution",
-                        "name": "Agent榜单中心结果归因复查",
+                        "name": "榜单中心结果归因复查",
                         "trigger": attribution_trigger,
                         "func": self.verify_outcomes,
                         "kwargs": {},

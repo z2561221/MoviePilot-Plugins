@@ -146,11 +146,14 @@ def test_api_controller_is_split_by_business_responsibility():
 
 
 def test_v3_metadata_version_and_history_are_consistent():
-    """V3 入口、插件清单与仓库索引必须共用当前版本历史。"""
+    """V3 入口、插件清单与仓库索引必须共用中文名称和当前版本历史。"""
+    from app.plugins.agentrank import AgentRank
+
     manifest = json.loads((PLUGIN_DIR / "plugin.json").read_text(encoding="utf-8"))
     package = json.loads((REPO_ROOT / "package.v3.json").read_text(encoding="utf-8"))[
         "AgentRank"
     ]
+    assert package["name"] == manifest["name"] == AgentRank.plugin_name == "榜单中心"
     match = re.search(r'plugin_version\s*=\s*"([^"]+)"', _source("__init__.py"))
     assert match is not None
     version = match.group(1)

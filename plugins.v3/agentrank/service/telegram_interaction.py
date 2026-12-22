@@ -562,7 +562,7 @@ class TelegramSelectionService:
         self._post_terminal(
             session,
             event_data,
-            "Agent榜单中心 · 订阅结果",
+            "榜单中心 · 订阅结果",
             text,
         )
 
@@ -592,7 +592,7 @@ class TelegramSelectionService:
                 self._post_terminal(
                     session,
                     event_data,
-                    "Agent榜单中心 · 会话已失效",
+                    "榜单中心 · 会话已失效",
                     "旧版选择会话缺少稳定画像身份，无法继续创建订阅。",
                 )
                 return True
@@ -602,7 +602,7 @@ class TelegramSelectionService:
                 self._post_terminal(
                     session,
                     event_data,
-                    "Agent榜单中心 · 会话已过期",
+                    "榜单中心 · 会话已过期",
                     "本轮选择已超过 24 小时，请等待或生成新榜单。",
                 )
                 return True
@@ -610,21 +610,21 @@ class TelegramSelectionService:
                 self._post_terminal(
                     session,
                     event_data,
-                    "Agent榜单中心 · 已处理",
+                    "榜单中心 · 已处理",
                     "本轮订阅已经处理完成，不会重复提交。",
                 )
                 return True
             terminal_messages = {
                 "cancelled": (
-                    "Agent榜单中心 · 已关闭",
+                    "榜单中心 · 已关闭",
                     "本轮选择已经关闭，没有创建任何新订阅。",
                 ),
                 "stale": (
-                    "Agent榜单中心 · 榜单已更新",
+                    "榜单中心 · 榜单已更新",
                     "这条通知对应的榜单已经失效，请使用最新榜单通知。",
                 ),
                 "disabled": (
-                    "Agent榜单中心 · 插件已停用",
+                    "榜单中心 · 插件已停用",
                     "插件当前已停用，旧榜单不会继续创建订阅。",
                 ),
             }
@@ -636,7 +636,7 @@ class TelegramSelectionService:
                 self._post_terminal(
                     session,
                     event_data,
-                    "Agent榜单中心 · 正在处理",
+                    "榜单中心 · 正在处理",
                     "本轮订阅正在处理，请勿重复提交。",
                 )
                 return True
@@ -647,7 +647,7 @@ class TelegramSelectionService:
                 self._post_terminal(
                     session,
                     event_data,
-                    "Agent榜单中心 · 插件已停用",
+                    "榜单中心 · 插件已停用",
                     "插件当前已停用，旧榜单不会继续创建订阅。",
                 )
                 return True
@@ -658,7 +658,7 @@ class TelegramSelectionService:
                 self._post_terminal(
                     session,
                     event_data,
-                    "Agent榜单中心 · 榜单已更新",
+                    "榜单中心 · 榜单已更新",
                     "这条通知对应的榜单已失效，请使用最新榜单通知。",
                 )
                 return True
@@ -669,7 +669,7 @@ class TelegramSelectionService:
                 self._post_terminal(
                     session,
                     event_data,
-                    "Agent榜单中心 · 榜单已变化",
+                    "榜单中心 · 榜单已变化",
                     "候选内容已经变化，请使用最新榜单通知。",
                 )
                 return True
@@ -718,7 +718,7 @@ class TelegramSelectionService:
                 self._post_terminal(
                     session,
                     event_data,
-                    "Agent榜单中心 · 已关闭",
+                    "榜单中心 · 已关闭",
                     "本轮选择已关闭，没有创建任何新订阅。",
                 )
                 return True

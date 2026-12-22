@@ -142,7 +142,7 @@ const selectedLibraries = computed(() => selectedLibraryNames.value
           <span>页面入口</span>
         </div>
         <div class="ar-switch-group"><div class="ar-switch-row"><span :id="`${controlId}-discovery`">开启发现页</span><VSwitch class="ar-config__switch" v-model="form.discovery_page_enabled" :aria-labelledby="`${controlId}-discovery`" color="success" density="compact" hide-details inset /></div></div>
-        <div class="ar-config__hint mt-2">在侧边栏发现区显示 Agent 榜单中心入口。</div>
+        <div class="ar-config__hint mt-2">在侧边栏发现区显示「榜单中心」入口。</div>
       </section>
 
       <section class="ar-config__basic-group">

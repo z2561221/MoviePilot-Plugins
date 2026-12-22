@@ -511,7 +511,7 @@ def test_manual_subscription_passes_username_and_identifiers_after_all_gates():
     assert result.success is True
     assert result.changed is True
     assert len(chain.exists_calls) == 1
-    assert chain.add_calls[0]["username"] == "Agent榜单中心"
+    assert chain.add_calls[0]["username"] == "榜单中心"
     assert chain.add_calls[0]["media_source"] == MediaSource.TMDB
     assert chain.add_calls[0]["media_id"] == "1"
     assert "tmdbid" not in chain.add_calls[0]

@@ -150,7 +150,7 @@ onBeforeUnmount(() => {
   <VCard variant="flat" class="ar-dashboard">
     <header class="ar-dashboard__header">
       <VIcon icon="mdi-brain" size="22" color="primary" />
-      <strong class="ar-dashboard__heading">Agent榜单中心 · 今日策展</strong>
+      <strong class="ar-dashboard__heading">榜单中心 · 今日策展</strong>
       <time class="ar-dashboard__time" :title="formatTime(generatedAt, '尚未生成')">{{ formatTime(generatedAt, '尚未生成') }}</time>
       <VBtn icon="mdi-refresh" variant="text" size="40" class="ar-dashboard__icon-btn" :disabled="!allowRefresh || state.isRunning.value" :loading="state.loading.action === 'refresh' || state.loading.data" aria-label="刷新仪表板" @click="refreshBoard" />
     </header>

@@ -1,4 +1,4 @@
-"""Agent榜单中心 bearer API 控制器与稳定响应契约。"""
+"""榜单中心 bearer API 控制器与稳定响应契约。"""
 
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping

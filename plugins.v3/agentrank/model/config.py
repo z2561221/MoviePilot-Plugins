@@ -1,4 +1,4 @@
-"""Agent榜单中心配置模型与校验。"""
+"""榜单中心配置模型与校验。"""
 
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Tuple
@@ -66,7 +66,7 @@ class ConfigValidationError(ValueError):
 
 @dataclass
 class AgentRankConfig:
-    """Agent榜单中心规范化配置。"""
+    """榜单中心规范化配置。"""
 
     enabled: bool = False
     discovery_page_enabled: bool = True
