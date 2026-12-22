@@ -15,6 +15,7 @@ from app.plugins.downloadmanagerlocal import DownloadManagerLocal
 from app.plugins.downloadmanagerlocal.service import (
     auto_delete,
     notification_types,
+    reseed,
     reseed_notification,
     speed_actions,
     sync_delete,
@@ -231,6 +232,70 @@ def test_one_way_notices_use_one_host_call_without_enumerating_routes(rich, monk
     assert_rich(calls[0], notice_type)
 
 
+def test_notice_titles_and_status_are_shared_by_samples_and_delivery(rich):
+    names = {'transfer': '转移做种', 'reseed': '辅种记录', 'auto_delete': '自动删除',
+             'sync_delete': '同步删除', 'speed_monitor': '速度监控', 'upload_limit': '上传限速'}
+    for definition in notification_types.build_notification_types():
+        sample = definition.sample
+        assert sample.title == sample.content.title == '下载中心·' + names[definition.type]
+        assert definition.name == names[definition.type]
+        assert sample.content.fields[0].label == '处理状态'
+        assert all(item.value.strip() for item in sample.content.fields)
+    original = {'counts': {'failed': 2}}
+    card = fmt.Card('旧版标题', (), notice_type='upload_limit', variables={**original, 'status': 'recovered'},
+                    fields=(('下载器', '  ', False), ('连续失败', 0, False)))
+    payload = card.rich_payload()
+    original['counts']['failed'] = 3
+    assert payload['template_vars']['counts']['failed'] == 2
+    assert payload['title'] == payload['rich_content'].title == '下载中心·上传限速'
+    assert [(f.label, f.value) for f in payload['rich_content'].fields] == [('处理状态', '已恢复'), ('连续失败', '0')]
+
+
+def test_run_notification_counts_saved_rows_once_and_distinguishes_resume_from_retry(rich):
+    task = {'task_id': 'round', 'mode': 'auto', 'status': 'partial', 'preview': False, 'scanned': 300,
+            'matched': 799, 'added': 50, 'failed': 0, 'skipped': 0, 'pending': 0, 'scan_pending': True,
+            'submission_count': 50, 'addition_limit': 50}
+    calls = []
+    plugin = SimpleNamespace(get_data=lambda key: task if key == 'reseed_task' else {}, save_data=Mock(),
+                             _reseed_cancel=Event(), post_message=lambda **kw: calls.append(kw))
+    run = reseed.ReseedRun(plugin, task)
+    for _ in range(99):
+        run.record('skipped', '本轮上限', reason_code='limit')
+    run.record('failed', '暂不可用', retry_state='scheduled')
+    run.record('failed', '需更新凭据', retry_state='configuration')
+    run.flush()
+    run.record('skipped', '资源已失效', retry_state='stopped')
+    run.flush()
+    reseed._notify_task(plugin, task, run)
+    assert len(calls) == 1
+    payload = calls[0]
+    assert_rich(payload, 'reseed')
+    assert payload['title'] == '下载中心·辅种记录'
+    values = {item.label: item.value for item in payload['rich_content'].fields}
+    assert values['扫描任务'] == '300 个源任务' and values['站点候选'] == '799 条'
+    assert values['添加成功'] == '50 条' and values['添加失败'] == '2 条'
+    assert values['下轮扫描'] == '本轮名额已满，下轮继续扫描'
+    assert values['后续处理'] == '等待重试 1 条 · 等待配置更新 1 条 · 已停止重试 1 条'
+    assert payload['template_vars']['retry_counts'] == {'scheduled': 1, 'configuration': 1, 'stopped': 1}
+    assert payload['rich_content'].blocks[-1].collapsed
+
+
+def test_rich_pending_status_and_sync_delete_confirmed_counts(rich):
+    calls = []
+    reseed_notification.notify_reseed_result(SimpleNamespace(post_message=lambda **kw: calls.append(kw)),
+        status='completed', added=0, failed=0, skipped=0, pending=2, source='Pieces')
+    assert calls[0]['template_vars']['status'] == 'partial'
+    assert calls[0]['rich_content'].fields[0].value == '部分完成'
+    card = sync_delete._result_card({'state': 'failed', 'event': {'name': '影片'}, 'error': '文件被引用',
+                                    'download_records_done': ['one'],
+                                    'plan': {'cloud_files': [{'status': 'absent', 'path': '/example'}]}})
+    payload = card.rich_payload()
+    assert payload['template_vars']['records_marked'] == 1 and payload['template_vars']['cloud_deleted'] == 0
+    assert '下载记录标记：1' in payload['text'] and '网盘原已不存在 1' in payload['text']
+    assert any(not b.collapsed and '文件被引用' in b.text for b in payload['rich_content'].blocks)
+    assert any(b.collapsed and '/example' in b.text for b in payload['rich_content'].blocks)
+
+
 def test_actual_result_modules_use_structured_fields_and_keep_silence(rich):
     calls = []
     plugin = SimpleNamespace(post_message=lambda **kw: calls.append(kw))
@@ -280,6 +345,7 @@ def test_speed_rich_buttons_confirmation_and_terminal_retraction(rig, rich, term
     assert rig.alert()['telegram_messages'] == [REF]
     message = rig.chain.send_direct_message.call_args.args[0]
     assert message.rich_content and not message.buttons and message.text == message.rich_content.plain_text()
+    assert {'任务体积', '允许时限', '有效时长'} <= {item.label for item in message.rich_content.fields}
     edit = rig.chain.post_message.call_args
     assert edit.kwargs == {'_strict_delivery': True}
     message = edit.args[0]
@@ -290,6 +356,9 @@ def test_speed_rich_buttons_confirmation_and_terminal_retraction(rig, rich, term
     speed_actions.process_speed_message_action(rig.plugin, confirm_event(rig), now=22)
     message = rig.chain.post_message.call_args.args[0]
     assert message.rich_content and message.buttons[0][0]['text'] == '确认删除全部数据'
+    assert message.title == message.rich_content.title == '下载中心·速度监控'
+    assert message.rich_content.fields[0].value == '待确认删除'
+    assert any(not block.collapsed and '不可恢复' in block.text for block in message.rich_content.blocks)
     assert str(message.original_message_id) == '34'
     rig.posts.clear()
     rig.chain.post_message.reset_mock()

@@ -477,15 +477,18 @@ def send_notification(plugin, summary, jobs):
         rules = dict.fromkeys(field(name, 48) for job in jobs for name in (
             job.get("rule_name"), *(match.get("rule_name") for match in job.get("matches", [])
                                     if match.get("status") == "match")) if name)
-        details = ["命中规则：" + "、".join(rules)] if rules else []
+        details = []
         labels = {"review": "待复核", "paused": "已暂停", "deleted": "已删除", "removed": "已移除",
                   "absent": "已不存在", "released": "已释放"}
         for job in sorted(jobs, key=lambda item: item["state"] != "review")[:5]:
             name = field(job.get("name") or job.get("torrent_hash"), 80)
             reason = field(job.get("error") or labels.get(job["state"], "已记录"), 144)
             details.append(f"{name}：{reason}")
+        if len(jobs) > 5:
+            details.append(f"另有 {len(jobs) - 5} 条任务未展开")
         review_blocks = (('待复核提示', f'{summary.reviewed} 个任务需复核，未继续删除其数据。', False),) if summary.reviewed else ()
-        send_card(plugin, Card(title, (f"待复核 {summary.reviewed} · 暂停 {summary.paused} · 移除 {summary.removed}",),
+        send_card(plugin, Card(title, (f"待复核 {summary.reviewed} · 暂停 {summary.paused} · 移除 {summary.removed}",
+                                       "命中规则：" + "、".join(rules) if rules else ""),
                                tuple(details), notice_type='auto_delete', details_title='任务明细',
                                fields=(('待复核', summary.reviewed, False), ('暂停', summary.paused, False),
                                        ('移除', summary.removed, False), ('命中规则', '、'.join(rules) or '无', True)),

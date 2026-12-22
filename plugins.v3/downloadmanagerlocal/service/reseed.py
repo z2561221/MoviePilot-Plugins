@@ -7,6 +7,7 @@ import json
 import re
 import threading
 import time
+from collections import Counter
 from copy import deepcopy
 from pathlib import Path
 from uuid import uuid4
@@ -333,6 +334,7 @@ class ReseedRun:
         self.page = 0
         self.counts = {}
         self.failure_reasons = {}
+        self.retry_counts = Counter()
         self.added_sites = {}
         self.providers = set()
         self.seen = {}
@@ -415,6 +417,7 @@ class ReseedRun:
                 self.plugin.save_data(f"reseed_result_{self.page}", {"task_id": self.task["task_id"], "items": self.buffer})
                 self.task["result_count"] = self.page * PAGE_SIZE + len(self.buffer)
                 if len(self.buffer) == PAGE_SIZE:
+                    self.retry_counts.update(row["retry_state"] for row in self.buffer if row.get("retry_state"))
                     self.page += 1
                     self.buffer = []
             self.save()
@@ -449,17 +452,26 @@ class ReseedRun:
 def _notify_task(plugin, task, execution=None):
     """从本轮跨页计数构造摘要，不为通知回读全部历史结果。"""
     details = ()
+    retry_counts = Counter()
     source = "IYUU / Pieces" if task.get("mode") == "auto" else "IYUU"
     if execution is not None:
+        retry_counts.update(execution.retry_counts)
+        retry_counts.update(row["retry_state"] for row in execution.buffer if row.get("retry_state"))
         source = " / ".join(name for key, name in (("iyuu", "IYUU"), ("pieces", "Pieces"))
                             if key in execution.providers) or source
         groups = execution.failure_reasons or execution.added_sites
         details = tuple(f"{field(reason, 160)} × {count}" for reason, count in list(groups.items())[:5])
+        hidden = task["failed"] - sum(execution.failure_reasons.values())
+        if hidden > 0:
+            details += (f"另有 {hidden} 条失败记录未展开",)
     if not details and task["status"] == "failed":
         details = (reseed_history.safe_text(task.get("message", "")),)
     notify_reseed_result(plugin, status=task["status"], added=task["added"], failed=task["failed"],
                          skipped=task["skipped"], source=source, details=details, scanned=task.get('scanned'),
-                         pending=task.get("pending", 0), cause_counts=task.get("cause_counts", {}))
+                         pending=task.get("pending", 0), cause_counts=task.get("cause_counts", {}),
+                         matched=task.get("matched"), retry_counts=retry_counts,
+                         scan_pending=bool(task.get("scan_pending")), addition_limit=task.get("addition_limit"),
+                         submission_count=task.get("submission_count", 0))
 
 
 def run(plugin, task_id):

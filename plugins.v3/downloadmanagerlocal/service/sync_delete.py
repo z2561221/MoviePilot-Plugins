@@ -90,12 +90,15 @@ def _result_card(job, *, needs_review=False):
     lines = [field(event.get("name") or "媒体", 96)]
     file_counts = []
     deleted_counts = []
+    missing = []
     paths = dict.fromkeys(event.get("paths") or ())
     for key, label in (("cloud_files", "网盘"), ("source_files", "源文件")):
         targets = plan.get(key, ())
         deleted = sum(item.get("status") == "deleted" for item in targets)
         deleted_counts.append(deleted)
         absent = sum(item.get("status") == "absent" for item in targets)
+        if absent:
+            missing.append(f"{label}原已不存在 {absent} 个")
         file_counts.append(f"{label}删除 {deleted}" + (f"（原已不存在 {absent}）" if absent else ""))
         paths.update(dict.fromkeys(item["path"] for item in targets if item.get("path")))
     lines.append(" · ".join(file_counts))
@@ -105,16 +108,21 @@ def _result_card(job, *, needs_review=False):
     records = len(job.get("records_done", ()))
     marked = len(job.get("download_records_done", ()))
     lines.extend((f"种子移除 {removed} · 保留并暂停 {paused}", f"整理记录清理 {records} · 下载记录标记 {marked}"))
-    details = [reason for reason in (job.get("error"), job.get("skip_reason") or plan.get("skip_reason")) if reason]
-    details.extend(f"路径：{field(path, 200)}" for path in list(paths)[:5])
+    reasons = [field(reason, 200) for reason in (job.get("error"), job.get("skip_reason") or plan.get("skip_reason")) if reason]
+    details = [f"路径：{field(path, 200)}" for path in list(paths)[:5]]
+    if len(paths) > 5:
+        details.append(f"另有 {len(paths) - 5} 条路径未展开")
     media_name = field(event.get('name') or '媒体', 96)
-    return Card(title, tuple(lines), tuple(details), notice_type='sync_delete', details_title='原因与路径',
-                fields=(('媒体', media_name, True), ('网盘删除', deleted_counts[0], False),
+    return Card(title, tuple(lines), (*reasons, *details), notice_type='sync_delete', details_title='涉及路径',
+                rich_details=tuple(details),
+                blocks=(("处理原因", " · ".join(reasons), False), ("缺失文件", " · ".join(missing), False)),
+                fields=(('媒体名称', media_name, True), ('网盘文件删除', deleted_counts[0], False),
                         ('源文件删除', deleted_counts[1], False), ('种子移除', removed, False),
-                        ('保留暂停', paused, False), ('记录清理', records, False)),
+                        ('保留暂停', paused, False), ('整理记录清理', records, False), ('下载记录标记', marked, False)),
                 variables={"status": 'review' if needs_review else job.get('state'), "media_name": media_name,
                                "cloud_deleted": deleted_counts[0], "source_deleted": deleted_counts[1],
-                               "torrents_removed": removed, "torrents_paused": paused, "records_cleaned": records})
+                               "torrents_removed": removed, "torrents_paused": paused, "records_cleaned": records,
+                               "records_marked": marked})
 
 
 class DeleteRuntime:

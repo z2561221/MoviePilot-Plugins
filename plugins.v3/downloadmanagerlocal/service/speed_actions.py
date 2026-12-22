@@ -110,6 +110,7 @@ def _post_action_card(
     identity: str = "",
     risk: str = "",
     detail: str = "",
+    action_status: str = "alert",
     notification_type: Any = None,
 ) -> None:
     """通过原消息字段编辑 Telegram 卡片并保持目标用户不变。"""
@@ -121,8 +122,9 @@ def _post_action_card(
         channel = NotificationChannel.Telegram
     except ImportError:
         pass
-    card = Card(title, (identity, text), (detail,), risk,
-                fields=(('任务', field(identity, 120), True), ('状态', field(text, 240), True)))
+    card = Card(title, (identity, text), (detail,), risk, notice_type='speed_monitor',
+                variables={'status': action_status, 'task_name': field(identity, 120)},
+                fields=(('任务', field(identity, 120), True), ('操作说明', field(text, 240), True)))
     rich = supports_rich_plugin_notice()
     kwargs = {
         "mtype": plugin_notification_type(notification_type),
@@ -139,8 +141,7 @@ def _post_action_card(
         kwargs["channel"] = channel
     if rich and buttons:
         ref = telegram_ref(original.get('source'), original.get('original_chat_id'), original.get('original_message_id'))
-        content = card.content()
-        payload = dict(kwargs, text=content.plain_text(), rich_content=content, parse_mode='plain')
+        payload = {**kwargs, **card.rich_payload(), 'parse_mode': 'plain'}
         if ref and edit_rich_telegram(plugin, ref, payload, buttons):
             return
     edit_kwargs = {
@@ -480,6 +481,7 @@ def process_speed_message_action(
         if current():
             persist_speed_monitor_runtime(plugin, runtime, observed_at)
         _post_action_card(plugin, event_data, title=title, text=text, identity=identity, risk=risk,
+                          action_status="confirming" if action == "delete" else "cancel_delete",
                           detail=detail, buttons=buttons, telegram_userid=str(alert.get("telegram_userid") or ""),
                           notification_type=notification_type)
     except DeliveryError as error:

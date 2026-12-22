@@ -901,6 +901,7 @@ def _send_upload_failure_notification(plugin: Any, state: dict, downloader_id: s
     try:
         _cycle_checkpoint()
         item["tg_refs"] = []
+        limit = (getattr(plugin, "_upload_limit_downloader_limits_kib", None) or {}).get(downloader_id)
         card = Card(
             "🚨 下载中心 · 上传限速异常",
             (f"{field(downloader_id)} · 连续失败 {item['count']} 次",),
@@ -910,13 +911,7 @@ def _send_upload_failure_notification(plugin: Any, state: dict, downloader_id: s
             fields=(
                 ("下载器", field(downloader_id), False),
                 ("连续失败", f"{item['count']} 次", False),
-                (
-                    "限速概览",
-                    "全局上限 "
-                    + str((getattr(plugin, "_upload_limit_downloader_limits_kib", None) or {}).get(downloader_id, 0))
-                    + " KiB/s",
-                    True,
-                ),
+                ("全局上限", f"{limit} KiB/s" if limit else "未设置", False),
             ),
             variables={
                 "status": "alert",
@@ -997,7 +992,7 @@ def _send_upload_recovery_notification(plugin: Any, state: dict, downloader_id: 
                     notice_type="upload_limit",
                     fields=(
                         ("下载器", field(downloader_id), False),
-                        ("状态", "已恢复", False),
+                        ("连续失败", f"{int(item.get('count') or 0)} 次", False),
                         ("原告警处置", retract_status, True),
                     ),
                     variables={

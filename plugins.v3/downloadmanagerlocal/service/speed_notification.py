@@ -170,11 +170,14 @@ def _speed_card(session, decision):
         fields=(('下载器', field(session.downloader_id, 48), False), ('任务', field(name, 96), True),
                 ('当前速度', _human_bytes(details.get('current_speed_bps')) + '/s', False),
                 ('参考速度', _human_bytes(details.get('reference_speed_bps')) + '/s', False),
-                ('进度', f'{progress:.1%}', False), ('持续时长', _human_duration(details.get('effective_seconds')), False)),
+                ('任务进度', f'{progress:.1%}', False), ('任务体积', _human_bytes(session.total_bytes), False),
+                ('有效时长', _human_duration(details.get('effective_seconds')), False),
+                ('允许时限', _human_duration(details.get('allowed_seconds')), False)),
         variables={"status": 'alert', "downloader": field(session.downloader_id, 48), "task_name": field(name, 96),
                        "current_speed": _human_bytes(details.get('current_speed_bps')) + '/s',
                        "reference_speed": _human_bytes(details.get('reference_speed_bps')) + '/s', "progress": f'{progress:.1%}',
-                       "duration": _human_duration(details.get('effective_seconds')), "retract_status": ''})
+                       "duration": _human_duration(details.get('effective_seconds')), "retract_status": '',
+                       "size": _human_bytes(session.total_bytes), "allowed_duration": _human_duration(details.get('allowed_seconds'))})
 
 
 def format_speed_alert_text(session: Any, decision: dict, *, html_mode: bool = False) -> str:
@@ -369,6 +372,7 @@ def settle_speed_alert(plugin, runtime, alert, generation):
                                    fields=(('下载器', field(alert['downloader_id'], 48), False),
                                            ('任务', field(alert.get('name') or alert['torrent_hash'], 96), True),
                                            ('当前速度', _human_bytes(sample.get('current_speed_bps')) + '/s', False),
+                                           ('参考速度', _human_bytes(sample.get('reference_speed_bps')) + '/s', False),
                                            ('原告警处置', retract_status, True)),
                                    variables={"status": 'recovered', "downloader": field(alert['downloader_id'], 48),
                                        "task_name": field(alert.get('name') or alert['torrent_hash'], 96),

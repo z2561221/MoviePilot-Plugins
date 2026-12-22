@@ -525,6 +525,8 @@ def _transfer_snapshot(plugin, torrents, from_service, to_service, trigger_sourc
         )
 
         if plugin._notify:
+            if fail > len(failures):
+                failures.append(f"另有 {fail - len(failures)} 条失败记录未展开")
             title = ("⏹ 下载中心 · 转移做种已停止" if _transfer_stopped(plugin, generation) else
                      "⚠️ 下载中心 · 转移做种完成（有失败）" if fail else "✅ 下载中心 · 转移做种完成")
             try:
@@ -536,9 +538,9 @@ def _transfer_snapshot(plugin, torrents, from_service, to_service, trigger_sourc
                                    'partial' if fail else 'completed', "trigger": trigger_source,
                                    "source_downloader": field(from_service.name, 60), "target_downloader": field(to_service.name, 60),
                                    "success": success, "failed": fail, "skipped": skip, "deduplicated": del_dup, "total": total},
-                    fields=(('链路', f'{field(from_service.name, 60)} → {field(to_service.name, 60)}', True),
-                            ('触发', trigger_source, False), ('成功', success, False), ('失败', fail, False),
-                            ('跳过', skip, False), ('去重', del_dup, False), ('共计', total, False))))
+                    fields=(('触发方式', trigger_source, False), ('转移成功', success, False), ('转移失败', fail, False),
+                            ('本轮跳过', skip, False), ('本轮去重', del_dup, False), ('任务总数', total, True),
+                            ('转移方向', f'{field(from_service.name, 60)} → {field(to_service.name, 60)}', True))))
             except DeliveryError as error:
                 logger.warning(f"转移做种结果通知失败：{error}")
     else:

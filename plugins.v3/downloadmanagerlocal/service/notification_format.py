@@ -7,6 +7,7 @@ import keyword
 import logging
 import math
 import time
+from copy import deepcopy
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 
@@ -25,6 +26,15 @@ except ImportError:
     NotificationField = NotificationLink = PluginNotificationSample = PluginNotificationType = None
 
 logger = logging.getLogger(__name__)
+NOTICE_NAMES = {
+    'transfer': '转移做种', 'reseed': '辅种记录', 'auto_delete': '自动删除',
+    'sync_delete': '同步删除', 'upload_limit': '上传限速', 'speed_monitor': '速度监控',
+}
+_STATUS = {
+    'completed': '已完成', 'partial': '部分完成', 'failed': '执行失败', 'cancelled': '已停止',
+    'review': '待复核', 'skipped': '无需处理', 'alert': '发现异常', 'recovered': '已恢复',
+    'confirming': '待确认删除', 'cancel_delete': '已取消删除', 'pending': '待核实',
+}
 RESERVED_TEMPLATE_NAMES = frozenset({
     'self', 'range', 'dict', 'lipsum', 'cycler', 'joiner', 'namespace', 'true', 'false', 'none',
     'notice', 'message', 'meta', 'mediainfo', 'torrentinfo', 'transferinfo',
@@ -54,7 +64,7 @@ def sanitize_template_vars(variables):
 
     if type(variables) is not dict:
         return {}
-    return {key: value for key, value in variables.items()
+    return {key: deepcopy(value) for key, value in variables.items()
             if type(key) is str and key.isidentifier() and not keyword.iskeyword(key)
             and not key.startswith('_') and key not in RESERVED_TEMPLATE_NAMES and valid(value)}
 
@@ -98,31 +108,42 @@ class Card:
     fields: tuple = ()
     blocks: tuple = ()
     details_title: str = "执行明细"
+    rich_details: tuple | None = None
 
     def content(self):
         """新版只交原文与结构，转义和渠道排版交给宿主。"""
-        blocks = [NotificationBlock(title=title, text=text, collapsed=collapsed)
-                  for title, text, collapsed in self.blocks]
+        name = NOTICE_NAMES.get(self.notice_type)
+        title = f'下载中心·{name}' if name else self.title
+        fields = []
+        if name:
+            status = _STATUS.get(self.variables.get('status'), '待处理')
+            fields.append(NotificationField('处理状态', status))
+        for label, value, wide in self.fields:
+            if name and label in {'处理状态', '状态'}:
+                continue
+            text = field(value, 240 if wide else 120)
+            if text:
+                fields.append(NotificationField(label, text, full_width=wide))
+        blocks = [NotificationBlock(title=heading, text=text, collapsed=collapsed)
+                  for heading, text, collapsed in self.blocks if text and text.strip()]
         if self.risk:
             blocks.append(NotificationBlock(title='操作提示', text=field(self.risk, 192), collapsed=False))
-        details = [field(line, 768 if len(self.details) == 1 else 240)
-                   for line in self.details[:8] if line]
+        rows = self.details if self.rich_details is None else self.rich_details
+        details = [text for line in rows[:8] if (text := field(line, 768 if len(rows) == 1 else 240))]
+        if len(rows) > 8:
+            details.append(f'另有 {len(rows) - 8} 条未展开')
         if self.torrent_hash:
             details.append('Hash：' + field(self.torrent_hash, 128))
         if details:
             blocks.append(NotificationBlock(title=self.details_title, text='\n'.join(details), collapsed=True))
         if not self.fields and not blocks:
             blocks.append(NotificationBlock(text='\n'.join(field(line, 240) for line in self.lines if line)))
-        return NotificationContent(
-            title=self.title, fields=[NotificationField(label, str(value), full_width=wide)
-                                      for label, value, wide in self.fields],
-            blocks=blocks,
-        )
+        return NotificationContent(title=title, fields=fields, blocks=blocks)
 
     def rich_payload(self):
         """生成宿主模板入口需要的共同参数。"""
         content = self.content()
-        return {'mtype': plugin_notification_type(), 'title': self.title, 'text': content.plain_text(),
+        return {'mtype': plugin_notification_type(), 'title': content.title, 'text': content.plain_text(),
                 'rich_content': content, 'notice_type': self.notice_type,
                 'template_vars': sanitize_template_vars(self.variables)}
 
