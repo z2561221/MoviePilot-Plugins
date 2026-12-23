@@ -3,18 +3,13 @@
 import importlib
 import asyncio
 import sys
-from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
 from app.schemas.types import MediaSource, MessageType
 
 
-PLUGIN_DIR = Path(__file__).resolve().parents[3] / "plugins.v3" / "agentrank"
-PACKAGE_NAME = "agentrank_subscription_test"
-
-package = sys.modules.setdefault(PACKAGE_NAME, ModuleType(PACKAGE_NAME))
-package.__path__ = [str(PLUGIN_DIR)]
+PACKAGE_NAME = "app.plugins.agentrank"
 
 candidate_module = importlib.import_module(f"{PACKAGE_NAME}.model.candidate")
 snapshot_module = importlib.import_module(f"{PACKAGE_NAME}.model.candidate_snapshot")
@@ -270,7 +265,7 @@ def _append_notification_run(repository, board):
     )
 
 
-def test_notification_confirmation_sends_summary_without_subscription_dependency():
+def test_notification_confirmation_sends_summary_without_subscription_dependency(rich_notifications):
     """Notify mode posts a UI-directed summary and cannot create subscriptions."""
     plugin = FakePlugin()
     board = RecommendationBoard(
@@ -293,8 +288,14 @@ def test_notification_confirmation_sends_summary_without_subscription_dependency
     assert len(plugin.messages) == 1
     assert plugin.messages[0]["username"] == "Alice"
     assert plugin.messages[0]["mtype"] is MessageType.Plugin
-    assert plugin.messages[0]["parse_mode"] == "plain"
     assert plugin.messages[0]["disable_web_page_preview"] is True
+    if rich_notifications:
+        message = plugin.messages[0]
+        assert message["title"] == "榜单中心·榜单摘要"
+        assert message["text"].count("悬疑迷局层层牵出尘封往事与真相") == 1
+        assert "01　One" in message["text"] and "手动订阅" in message["text"]
+        return
+    assert plugin.messages[0]["parse_mode"] == "plain"
     assert plugin.messages[0]["text"].startswith("本轮 克里斯蒂娜 推荐已生成，共 1 条：\n\n01. One")
     assert "01. One\n推荐：悬疑迷局层层牵出尘封往事与真相" in plugin.messages[0]["text"]
     assert "简介：悬疑迷局层层牵出尘封往事与真相" in plugin.messages[0]["text"]
@@ -302,7 +303,7 @@ def test_notification_confirmation_sends_summary_without_subscription_dependency
     assert "One" in plugin.messages[0]["text"]
 
 
-def test_notification_confirmation_compacts_long_or_multiline_fields():
+def test_notification_confirmation_compacts_long_or_multiline_fields(rich_notifications):
     """纯文本摘要压缩多行字段并保留两位排名及清晰分项。"""
     plugin = FakePlugin()
     board = RecommendationBoard(
@@ -324,9 +325,13 @@ def test_notification_confirmation_compacts_long_or_multiline_fields():
 
     text = plugin.messages[0]["text"]
     assert "```" not in text
-    assert "10. A_B [Test] (2025)!" in text
-    assert "推荐：第一行 第二行 间隔" in text
-    assert "简介：第一行 第二行 间隔" in text
+    if rich_notifications:
+        assert "01　A_B [Test] (2025)!" in text
+        assert text.count("第一行 第二行 间隔") == 1
+    else:
+        assert "10. A_B [Test] (2025)!" in text
+        assert "推荐：第一行 第二行 间隔" in text
+        assert "简介：第一行 第二行 间隔" in text
     assert "…" in text
 
 
@@ -404,7 +409,7 @@ def test_explicit_feedback_allows_same_board_to_be_notified_again():
     ] == "sent"
 
 
-def test_failure_notification_hides_addresses_credentials_and_emby_identity():
+def test_failure_notification_hides_addresses_credentials_and_emby_identity(rich_notifications):
     """运行失败通知只展示安全原因，不泄露 Emby 连接或身份细节。"""
     plugin = FakePlugin()
 
@@ -422,7 +427,11 @@ def test_failure_notification_hides_addresses_credentials_and_emby_identity():
 
     text = plugin.messages[-1]["text"]
     assert plugin.messages[-1]["mtype"] is MessageType.Plugin
-    assert plugin.messages[-1]["parse_mode"] == "plain"
+    if rich_notifications:
+        assert plugin.messages[-1]["notice_type"] == "run_failure"
+        assert "异常阶段：播放采集" in text
+    else:
+        assert plugin.messages[-1]["parse_mode"] == "plain"
     assert "Alice" not in text
     assert "emby:home:user-1" not in text
     assert "192.0.2.12" not in text
@@ -681,7 +690,7 @@ def test_runtime_notify_mode_sends_board_for_manual_and_background_runs():
     assert len(plugin.messages) == 2
 
 
-def test_runtime_failure_only_notifies_for_background_run_with_old_board_state():
+def test_runtime_failure_only_notifies_for_background_run_with_old_board_state(rich_notifications):
     """页面手动失败留在界面，后台失败才发送一次配置通知。"""
     plugin = FakePlugin()
     board = RecommendationBoard(profile_id=PROFILE_ID, username="Alice", run_id="old", status="success")
@@ -709,11 +718,18 @@ def test_runtime_failure_only_notifies_for_background_run_with_old_board_state()
 
     assert len(plugin.messages) == 1
     assert plugin.messages[0]["mtype"] == MessageType.Plugin
-    assert plugin.messages[0]["title"] == "克里斯蒂娜运行异常"
-    assert "run-failed" in plugin.messages[0]["text"]
-    assert "状态：Agent 调用失败" in plugin.messages[0]["text"]
+    if rich_notifications:
+        assert plugin.messages[0]["title"] == "榜单中心·运行异常"
+        assert "run-failed" not in plugin.messages[0]["text"]
+        assert plugin.messages[0]["template_vars"]["run_id"] == "run-failed"
+        assert "异常阶段：Agent 调用失败" in plugin.messages[0]["text"]
+        assert "原有榜单：已保留" in plugin.messages[0]["text"]
+    else:
+        assert plugin.messages[0]["title"] == "克里斯蒂娜运行异常"
+        assert "run-failed" in plugin.messages[0]["text"]
+        assert "状态：Agent 调用失败" in plugin.messages[0]["text"]
+        assert "旧榜单：已保留" in plugin.messages[0]["text"]
     assert "agent_failed" not in plugin.messages[0]["text"]
-    assert "旧榜单：已保留" in plugin.messages[0]["text"]
 
 
 def test_subscribe_api_returns_service_result_after_runtime_integration():
@@ -742,7 +758,7 @@ def test_subscribe_api_returns_service_result_after_runtime_integration():
     assert response["data"]["code"] == "subscription_created"
 
 
-def test_pending_fallback_notification_is_safe_and_keeps_detail_entry():
+def test_pending_fallback_notification_is_safe_and_keeps_detail_entry(rich_notifications):
     """非交互渠道只收到安全摘要，宿主仍可附加插件详情链接。"""
     plugin = FakePlugin()
     notice = PendingNotice(
@@ -767,9 +783,13 @@ def test_pending_fallback_notification_is_safe_and_keeps_detail_entry():
     assert interactive is False
     assert len(plugin.messages) == 1
     rendered = str(plugin.messages[0])
-    assert plugin.messages[0]["title"] == "克里斯蒂娜待处理"
-    assert plugin.messages[0]["parse_mode"] == "plain"
-    assert "尚未生效" in rendered and "待处理区域" in rendered
+    if rich_notifications:
+        assert plugin.messages[0]["title"] == "榜单中心·待办事项"
+        assert "补充问询" in rendered and "待回答" in rendered
+    else:
+        assert plugin.messages[0]["title"] == "克里斯蒂娜待处理"
+        assert plugin.messages[0]["parse_mode"] == "plain"
+        assert "尚未生效" in rendered and "待处理区域" in rendered
     assert "192.0.2.13" not in rendered
     assert "secret-value" not in rendered
     assert PROFILE_ID not in rendered

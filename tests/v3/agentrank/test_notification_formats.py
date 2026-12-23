@@ -90,8 +90,8 @@ def test_five_item_caption_and_edit_fit_host_and_telegram_limits(monkeypatch, fi
     assert messages[1]["original_message_id"] == 11
 
 
-def test_summary_routes_html_only_to_telegram_and_saves_plain_history(monkeypatch):
-    """混合渠道分别获得 HTML 和纯文本，消息中心只记录一次。"""
+def test_summary_routes_html_only_to_telegram_and_saves_plain_history(monkeypatch, rich_notifications):
+    """新宿主统一分发一份结构化消息，旧宿主分流后只保留一份历史。"""
     from app.sdk.services import ServiceConfigHelper
 
     monkeypatch.setattr(ServiceConfigHelper, "get_notification_configs", lambda: [
@@ -108,6 +108,14 @@ def test_summary_routes_html_only_to_telegram_and_saves_plain_history(monkeypatc
         )],
     )
     NotificationService(plugin).send_confirmation("alice", board)
+    if rich_notifications:
+        assert len(messages) == 1
+        message = messages[0]
+        assert message["notice_type"] == "board_summary" and "source" not in message
+        assert message["text"] == message["rich_content"].plain_text()
+        assert "A < B & C" in message["text"] and "<b>" not in message["text"]
+        assert message["rich_content"].blocks[-1].collapsed
+        return
     assert len(messages) == 3
     telegram, wechat, history = messages
     assert telegram["source"] == "tg" and telegram["parse_mode"] == "HTML"

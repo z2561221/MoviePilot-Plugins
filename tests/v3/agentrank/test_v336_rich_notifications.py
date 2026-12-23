@@ -732,12 +732,19 @@ def test_selected_subscription_receipt_survives_repeat_and_expired_clicks(rich, 
         assert updated["buttons"][1][1]["text"] == f"确认订阅（{index + 1}）"
     confirm = {**event, "text": "ar:sampletoken:c"}
     assert selection.handle_callback(confirm)
+    edit_count = len(plugin.chain.edits)
+    assert edit_count == (1 if edit_result else 2)
+    if not edit_result:
+        fallback = plugin.chain.edits[-1]
+        assert fallback["message_id"] == 42 and fallback["buttons"] is None
+        assert fallback["metadata"] == {"telegram_wait_for_edit_interval": True}
+        assert fallback["parse_mode"] == "HTML" and "失败原因" in fallback["text"]
     assert selection.handle_callback(confirm)
     selection._now_factory = lambda: NOW.replace(day=22)
     assert selection.handle_callback(confirm)
     assert calls == ["tmdb:1", "tmdb:2", "tmdb:3"]
     assert len(plugin.messages) == 4 and not plugin.chain.posts and not plugin.chain.deletes
-    assert len(plugin.chain.edits) == 1
+    assert len(plugin.chain.edits) == edit_count
     receipt = plugin.chain.edits[0]
     assert receipt["message_id"] == 42 and receipt["buttons"] is None
     assert receipt["title"] == "榜单中心·订阅回执" and receipt["title"] not in receipt["text"]
@@ -748,6 +755,20 @@ def test_selected_subscription_receipt_survives_repeat_and_expired_clicks(rich, 
     assert "订阅失败 | **1 部**" in source and "失败原因" in source
     assert "private-sample" not in repr(receipt) and "&lt;媒体&gt;" in source
     assert repository.load_telegram_session("sampletoken").status == "completed"
+
+
+def test_receipt_caption_fallback_preserves_complete_html_lines(rich, setup_services):
+    """旧图片卡的说明不能超 1024 个 UTF-16 单元或截断 HTML 标签。"""
+    plugin, _, selection, _ = setup_services
+    plugin.chain.edit_result = False
+    card = fmt.build_subscription_receipt_card([("长片名😀" * 20, "failed", "<失败>" * 40)] * 5)
+    event = {"source": "Telegram", "original_message_id": 42, "original_chat_id": "1001"}
+    selection._edit_receipt(event, card)
+    rich_edit, caption = plugin.chain.edits
+    assert rich_edit["message_id"] == caption["message_id"] == 42
+    assert caption["text"].endswith("其余内容请查看插件详情。")
+    assert caption["text"].count("<b>") == caption["text"].count("</b>")
+    assert fmt.utf16_length(f"<b>{caption['title']}</b>\n{caption['text']}") < 1024
 
 
 def test_receipt_compact_success_and_all_failed(rich):

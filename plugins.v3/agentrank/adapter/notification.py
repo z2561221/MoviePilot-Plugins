@@ -79,7 +79,19 @@ def edit_telegram_card(plugin, payload, *, allow_chain_edit=False, prefer_module
     chain = getattr(plugin, "chain", None)
     dispatcher = getattr(chain, "run_module", None)
     if prefer_module and callable(dispatcher):
-        return dispatcher("edit_message", **payload)
+        result = dispatcher("edit_message", **payload)
+        if result is not False or not (payload.get("metadata") or {}).get("telegram_rich_message"):
+            return result
+        # 富文本接口只能编辑文本。旧图片卡需要普通 HTML 编辑才能回退到图片说明。
+        fallback = {**payload, "metadata": {"telegram_wait_for_edit_interval": True}}
+        lines = []
+        for line in payload["text"].splitlines():
+            if fmt.utf16_length("\n".join([payload["title"], *lines, line])) > 980:
+                lines.append("其余内容请查看插件详情。")
+                break
+            lines.append(line)
+        fallback["text"] = "\n".join(lines)
+        return dispatcher("edit_message", **fallback)
     edit = getattr(chain, "edit_message", None)
     if allow_chain_edit and callable(edit):
         # 旧链入口不透传 parse_mode 或 metadata；正文仍为安全有界文本。
