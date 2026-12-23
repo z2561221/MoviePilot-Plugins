@@ -1,1 +1,1 @@
-export { get, init, dynamicLoadingCss } from './rcc6e197636e3a14cfb3f6c34e0ace34e993569a8a903a88b114e3c4d36cb4e66/remoteEntry.js';
+export { get, init, dynamicLoadingCss } from './r5aedc63ac6ddc91bc1deca907d70ab5480b85a8a7f8c1c63d74048ef337f7aca/remoteEntry.js';

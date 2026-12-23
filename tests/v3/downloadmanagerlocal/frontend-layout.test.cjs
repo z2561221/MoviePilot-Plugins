@@ -42,6 +42,68 @@ function compiledComponent(name, api, components) {
   return new Function('vue', 'api', 'components', 'paginationHelpers', 'statusHelpers', 'timeHelpers', 'transferSettings', 'paneHelpers', script)(vue, api, components, paginationHelpers, statusHelpers, timeHelpers, transferSettings, paneHelpers)
 }
 
+test('reseed uses date-only rounds and drills into one retry tier without mixing skipped entries', async () => {
+  const requests = []
+  const rounds = ['morning', 'evening'].map((task_id, i) => ({ task_id, created_at: 1700000000 + 3600 * i, status: 'completed',
+    scanned: 500, matched: 1416, addition_limit: 50, submission_count: 50, scan_pending: true }))
+  const why = '站点返回网页'
+  const breakdown = [
+    { state: 'failed', reason: why, tier: '3 天后', count: 3 }, { state: 'failed', reason: why, tier: '24 小时后', count: 22 },
+    { state: 'skipped', reason: '文件路径异常', tier: '24 小时后', count: 1 },
+  ]
+  const view = fixture('ReseedTask', {}, { get: {
+    'reseed/history': () => ({ items: rounds }),
+    'reseed/results': ({ params }) => {
+      requests.push(params)
+      return { task_id: params.task_id, task: rounds.find(r => r.task_id === params.task_id), breakdown,
+        counts: { failed: 25, added: 50, skipped: 1 }, site_counts: { 站点甲: 22, 站点乙: 3 }, state_counts: { failed: 25 },
+        reason_counts: params.state === 'failed' ? { [why]: 25 } : { 文件路径异常: 1 }, total: 1,
+        items: [{ state: 'failed', source_name: '样本', reason_label: why, retry_tier: '3 天后', summary: '详细回执' }] }
+    },
+  } })
+  try {
+    await settle()
+    const field = name => view.all(n => n.props['aria-label'] === name)[0]
+    const dates = field('选择日期').props.items
+    assert.deepEqual(dates.map(d => d.title), ['2023-11-15', '2023-11-15'])
+    assert.deepEqual(dates.map(d => d.value), ['morning', 'evening'])
+    assert.equal(view.all(n => n.type === 'VMenu' || n.props.label === '归因分类').length, 0)
+    assert.deepEqual(field('处理原因').props.items.map(x => x.value), ['', why])
+    const stats = () => view.all(n => n.type === 'VBtn' && view.text(n) === '本轮统计')[0].props.onClick()
+    stats()
+    await settle()
+    assert(view.text().includes('本轮新增已达上限，下轮将从断点继续扫描'))
+    assert.equal(view.all(n => n.props['aria-label'] === why + '，共 25 条').length, 1)
+    const expand = view.all(n => n.props.class === 'dm-reseed-expand')[0]
+    expand.props.onClick()
+    await settle()
+    assert.equal(expand.props['aria-expanded'], true)
+    assert.deepEqual(view.all(n => n.type === 'VBtn' && view.text(n).includes('后 · ')).map(view.text), ['24 小时后 · 22 条', '3 天后 · 3 条'])
+    field(why + '，3 天后，3 条').props.onClick()
+    await settle()
+    assert.equal(requests.at(-1).reason_label, why)
+    assert.equal(requests.at(-1).retry_tier, '3 天后')
+    assert.equal(requests.at(-1).state, 'failed')
+    assert.equal(requests.at(-1).offset, 0)
+    field('取消重试时间筛选').props['onClick:close']()
+    await settle()
+    assert.equal(requests.at(-1).retry_tier, '')
+    assert.equal(requests.at(-1).reason_label, why)
+    stats()
+    await settle()
+    field('文件路径异常，共 1 条').props.onClick()
+    await settle()
+    assert.equal(requests.at(-1).state, 'skipped')
+    assert.equal(requests.at(-1).reason_label, '文件路径异常')
+    field('选择日期').props['onUpdate:modelValue']('evening')
+    await settle()
+    assert.equal(requests.at(-1).task_id, 'evening')
+    assert.equal(requests.at(-1).reason_label, '')
+    assert.equal(requests.at(-1).retry_tier, '')
+    assert.deepEqual(view.errors, [])
+  } finally { view.close() }
+})
+
 test('approved reseed filters combine exact site, multiword search and reason with newest first', async () => {
   const requests = []
   const task = { task_id: 'approved', status: 'completed' }
@@ -55,7 +117,7 @@ test('approved reseed filters combine exact site, multiword search and reason wi
     await settle()
     assert.equal(requests[0].state, 'failed')
     assert.equal(requests[0].order, 'desc')
-    const field = label => view.all(n => n.props.label === label)[0]
+    const field = label => view.all(n => n.props['aria-label'] === label)[0]
     field('目标站点').props['onUpdate:modelValue']('测试甲')
     field('搜索名称或原因').props['onUpdate:modelValue']('名称 网页')
     await settle()
@@ -63,14 +125,16 @@ test('approved reseed filters combine exact site, multiword search and reason wi
     assert.equal(requests.at(-1).keyword, '名称 网页')
     view.all(n => n.type === 'VBtn' && view.text(n) === '本轮统计')[0].props.onClick()
     await settle()
-    const reason = view.all(n => n.type === 'VBtn' && view.text(n).includes('站点返回网页，3 天后可重试'))[0]
+    const reason = view.all(n => n.type === 'button' && view.text(n).includes('站点返回网页，3 天后可重试'))[0]
     reason.props.onClick()
     await settle()
     assert.equal(requests.at(-1).reason, '站点返回网页，3 天后可重试')
     assert.equal(requests.at(-1).site, '')
     assert.equal(requests.at(-1).keyword, '')
     assert.equal(requests.at(-1).offset, 0)
-    view.all(n => n.type === 'VBtn' && view.text(n) === '清除全部筛选')[0].props.onClick()
+    view.all(n => n.type === 'VBtn' && view.text(n) === '本轮统计')[0].props.onClick()
+    await settle()
+    view.all(n => n.type === 'VBtn' && view.text(n) === '查看全部记录')[0].props.onClick()
     await settle()
     assert.equal(requests.at(-1).state, 'all')
     assert.equal(requests.at(-1).reason, '')
@@ -231,12 +295,12 @@ test('approved reseed rounds reset filters, preserve refreshed selection and ret
   } })
   try {
     await settle()
-    const field = label => view.all(n => n.props.label === label)[0]
+    const field = label => view.all(n => n.props['aria-label'] === label)[0]
     field('目标站点').props['onUpdate:modelValue']('测试甲')
     field('搜索名称或原因').props['onUpdate:modelValue']('样本 任务')
     await settle()
     assert.deepEqual(field('目标站点').props.items.map(item => item.value), ['', '测试甲', '测试乙'])
-    field('执行轮次').props['onUpdate:modelValue']('old')
+    field('选择日期').props['onUpdate:modelValue']('old')
     await settle()
     assert.equal(requests.at(-1).keyword, '')
     assert.equal(requests.at(-1).site, '')
@@ -245,13 +309,13 @@ test('approved reseed rounds reset filters, preserve refreshed selection and ret
     await view.refresh()
     await settle()
     assert.equal(requests.at(-1).task_id, 'old')
-    view.all(n => n.type === 'VBtn' && n.props['aria-label'] === '更多筛选')[0].props.onClick()
+    view.all(n => n.type === 'VChip' && view.text(n).startsWith('待核实'))[0].props.onClick()
     await settle()
-    field('处理结果').props['onUpdate:modelValue']('pending')
-    field('归因分类').props['onUpdate:modelValue']('configuration')
+    assert.deepEqual(field('处理原因').props.items.map(item => item.value), ['', '待核实'])
+    field('处理原因').props['onUpdate:modelValue']('待核实')
     await settle()
     assert.equal(requests.at(-1).state, 'pending')
-    assert.equal(requests.at(-1).cause, 'configuration')
+    assert.equal(requests.at(-1).reason, '待核实')
     view.props.canManage = false
     await settle()
     assert.equal(view.all(n => n.type === 'VSelect').length, 0)
@@ -1194,10 +1258,8 @@ test('reseed records use shared history rows, server filters and details', async
     view.all(n => n.type === 'VBtn' && view.text(n) === '明细')[0].props.onClick({ stopPropagation() {} })
     await settle()
     assert(view.text().includes('获取种子'))
-    view.all(n => n.type === 'VBtn' && n.props['aria-label'] === '更多筛选')[0].props.onClick()
-    await settle()
-    const filter = view.all(n => n.type === 'VSelect' && n.props.label === '处理结果')[0]
-    filter.props['onUpdate:modelValue']('skipped')
+    assert.equal(view.all(n => n.props['aria-label'] === '更多筛选').length, 0)
+    view.all(n => n.type === 'VChip' && view.text(n).startsWith('本轮跳过'))[0].props.onClick()
     await settle()
     assert.equal(requests.at(-1).state, 'skipped')
     assert.equal(requests.at(-1).offset, 0)
@@ -1235,9 +1297,7 @@ test('history footer stays outside the scroll region and shows the filtered page
     await settle()
     assert.equal(byClass('dm-history-scroll')[0].scrollTop, 0)
     assert(view.text(byClass('dm-history-pagination')[0]).includes('第 2 / 2 页'))
-    view.all(node => node.type === 'VBtn' && node.props['aria-label'] === '更多筛选')[0].props.onClick()
-    await settle()
-    view.all(node => node.type === 'VSelect' && node.props.label === '处理结果')[0].props['onUpdate:modelValue']('failed')
+    view.all(node => node.type === 'VChip' && view.text(node).startsWith('添加失败'))[0].props.onClick()
     await settle()
     assert.equal(view.text(byClass('dm-history-range')[0]), '共 1 条')
     assert.equal(view.text(byClass('dm-history-page-size')[0]), '15 条 / 页')
@@ -1256,7 +1316,7 @@ test('reseed history retains the selected previous round on refresh', async () =
   } })
   try {
     await settle()
-    view.all(n => n.type === 'VSelect' && n.props.label === '执行轮次')[0].props['onUpdate:modelValue']('old')
+    view.all(n => n.type === 'VSelect' && n.props['aria-label'] === '选择日期')[0].props['onUpdate:modelValue']('old')
     await settle()
     assert.equal(requests.at(-1).task_id, 'old')
     assert(view.text().includes('本轮均为跳过记录'))
@@ -3587,11 +3647,12 @@ test('reseed metric chips toggle their backend filter and accessible active feed
     chip().props.onClick()
     await settle()
     assert.equal(chip().props['aria-pressed'], true)
-    assert.equal(chip().props.variant, 'flat')
+    assert.equal(chip().props.variant, 'tonal')
+    assert.equal(chip().props.color, 'primary')
     chip().props.onClick()
     await settle()
     assert.equal(chip().props['aria-pressed'], false)
-    assert.equal(chip().props.variant, 'tonal')
+    assert.equal(chip().props.variant, 'text')
     assert.deepEqual(view.errors, [])
   } finally { view.close() }
 })

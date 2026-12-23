@@ -67,7 +67,10 @@ watch(() => props.pagination.data, () => { void nextTick(recalculatePageSize) },
   <section ref="panel" class="dm-history-panel dm-history-surface" :class="{ 'dm-history-panel--desktop': desktop }">
     <header v-if="title" class="dm-page-heading dm-history-heading">
       <div v-if="eyebrow" class="dm-eyebrow">{{ eyebrow }}</div>
-      <h2>{{ title }}</h2>
+      <div v-if="$slots['heading-actions']" class="d-flex align-center justify-space-between ga-2">
+        <h2>{{ title }}</h2><slot name="heading-actions" />
+      </div>
+      <h2 v-else>{{ title }}</h2>
       <p v-if="subtitle">{{ subtitle }}</p>
     </header>
     <div v-if="$slots.tools" class="dm-history-tools"><slot name="tools" /></div>
@@ -79,7 +82,7 @@ watch(() => props.pagination.data, () => { void nextTick(recalculatePageSize) },
         <VBtn size="small" variant="text" @click="emit('retry')">重试</VBtn>
       </div>
     </VAlert>
-    <div v-if="canView && (pagination.loading || pagination.total > 0)" class="dm-history-headrow" aria-hidden="true">
+    <div v-if="canView && (pagination.loading || pagination.total > 0)" class="dm-history-headrow">
       <slot name="columns"><span>记录时间</span><span>任务 / 摘要</span><span class="dm-history-status-heading">状态</span><span></span></slot>
     </div>
     <div ref="body" class="dm-history-scroll" role="region" :aria-label="label" tabindex="0" :aria-busy="pagination.loading">
