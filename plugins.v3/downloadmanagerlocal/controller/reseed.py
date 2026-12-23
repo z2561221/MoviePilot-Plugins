@@ -26,12 +26,14 @@ def history(plugin, offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, l
 def results(plugin, task_id: str, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=100),
             state: str = Query("all", pattern="^(all|important|added|failed|pending|skipped)$"),
             cause: str = Query("all", pattern="^(all|actionable|configuration|transient|compatibility|not_applicable|already_present|deferred|unknown|success)$"),
-            site: str = "", keyword: str = "", reason: str = "", order: str = "asc"):
+            site: str = "", keyword: str = "", reason: str = "", order: str = "asc",
+            reason_label: str = "", retry_tier: str = ""):
     """读取脱敏候选回执。"""
     try:
         return ResultPage(**reseed.results(plugin, task_id, offset, limit, state,
                                            cause if isinstance(cause, str) else "all",
-                                           site=site, keyword=keyword, reason=reason, order=order))
+                                           site=site, keyword=keyword, reason=reason, order=order,
+                                           reason_label=reason_label, retry_tier=retry_tier))
     except (ValueError, TypeError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
 

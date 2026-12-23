@@ -227,13 +227,13 @@ def _result_rows(plugin, task, archived=False):
 
 
 def results(plugin, task_id, offset=0, limit=100, state="all", cause="all", *,
-            site="", keyword="", reason="", order="asc"):
+            site="", keyword="", reason="", order="asc", reason_label="", retry_tier=""):
     """先按整个轮次筛选，再分页；不请求站点或下载器。"""
     if state not in {"all", "important", "added", "failed", "pending", "skipped"}:
         raise ValueError("辅种结果筛选无效")
     if cause not in {*CAUSES, "all", "actionable"}:
         raise ValueError("辅种归因筛选无效")
-    if order not in {"asc", "desc"} or max(len(site), len(reason), len(keyword)) > 500:
+    if order not in {"asc", "desc"} or max(len(site), len(reason), len(keyword), len(reason_label), len(retry_tier)) > 500:
         raise ValueError("辅种记录筛选条件无效")
     with _lock(plugin):
         current = deepcopy(_load(plugin, TASK_KEY))
@@ -243,15 +243,17 @@ def results(plugin, task_id, offset=0, limit=100, state="all", cause="all", *,
             raise ValueError("辅种轮次不存在或已超出保留范围，请刷新")
         offset, limit = max(0, int(offset)), min(PAGE_SIZE, max(1, int(limit)))
         verifications = {} if archived else _load(plugin, "reseed_verification")
+        facets = {}
         selected, total, counts, causes, sites, reasons = page_results(
             plugin, task, archived, offset, limit, state, verifications, cause,
             site=site, keyword=keyword, reason=reason, order=order,
+            reason_label=reason_label, retry_tier=retry_tier, facets=facets,
         )
         for key in ("phase", "message"):
             task[key] = reseed_history.safe_text(task.get(key, ""))
         task.update(counts, cause_counts=causes)
         return {"task_id": task_id, "items": selected, "total": total,
-                "sites": sites, "reason_groups": reasons,
+                "sites": sites, "reason_groups": reasons, **facets,
                 "task": task, "counts": counts, "cause_counts": causes,
                 "filter_summary": task.get("filter_summary", {})}
 

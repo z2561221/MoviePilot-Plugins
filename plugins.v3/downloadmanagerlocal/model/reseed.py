@@ -43,6 +43,8 @@ class ResultItem(BaseModel):
     state: str
     message: str
     summary: str = ""
+    reason_label: str = ""
+    retry_tier: str = ""
     source_hash: str = ""
     site: str = ""
     target_hash: str = ""
@@ -91,6 +93,15 @@ class ReasonGroup(BaseModel):
     count: int
 
 
+class ResultBreakdown(BaseModel):
+    """整轮处理结果按短原因和原始重试档位独立归组。"""
+
+    state: str
+    reason: str
+    tier: str
+    count: int
+
+
 class ResultPage(BaseModel):
     """当前任务结果的分页视图。"""
 
@@ -100,6 +111,10 @@ class ResultPage(BaseModel):
     items: list[ResultItem] = Field(default_factory=list)
     sites: list[str] = Field(default_factory=list)
     reason_groups: list[ReasonGroup] = Field(default_factory=list)
+    breakdown: list[ResultBreakdown] = Field(default_factory=list)
+    reason_counts: dict[str, int] = Field(default_factory=dict)
+    site_counts: dict[str, int] = Field(default_factory=dict)
+    state_counts: dict[str, int] = Field(default_factory=dict)
     total: int = 0
     task: TaskResult = Field(default_factory=TaskResult)
     counts: ResultCounts = Field(default_factory=ResultCounts)
