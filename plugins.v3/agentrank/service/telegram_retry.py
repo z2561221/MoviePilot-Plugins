@@ -15,12 +15,25 @@ from ..adapter import notification as notice_adapter
 from ..adapter.telegram import TelegramTargetAdapter
 from ..model import notification as notice_format
 from ..model.telegram_retry import TelegramRetrySession
-from .notification import _compact_text, _safe_notice_text, failure_notice_text
+from .notification import (
+    STATUS_LABELS,
+    _compact_text,
+    _safe_notice_text,
+    failure_notice_text,
+)
 from .notification_type import resolve_notification_type
 from .prompt import configured_agent_display_name
 from .telegram_interaction import TelegramSelectionService
 
 logger = logging.getLogger(__name__)
+
+
+_STAGES = {
+    "queued": "准备任务", "probe": "播放检查", "playback_snapshot": "播放采集",
+    "policy": "偏好策略", "profile": "用户画像", "candidate": "候选筛选",
+    "ranking": "智能排序", "save": "榜单保存",
+}
+_FAILURE_CODES = {label: code for code, label in STATUS_LABELS.items()}
 
 
 class TelegramRunRetryService:
@@ -122,8 +135,54 @@ class TelegramRunRetryService:
             return []
         return [[{"text": "查看榜单", "url": link}]] if link else []
 
+    def _retry_card(self, session: TelegramRetrySession, body: str, can_retry: bool) -> notice_format.Card:
+        """读取持久化进度的独立字段，兼容升级前缺少阶段名的重试消息。"""
+        lines = body.splitlines()
+        header = lines[0].removeprefix("状态：") if lines and lines[0].startswith("状态：") else ""
+        stage = ""
+        count = None
+        preserved = None
+        details = []
+        for line in lines:
+            if line.startswith(("状态：", "运行 ID：")):
+                continue
+            if line.startswith("当前阶段："):
+                stage = line.removeprefix("当前阶段：")
+            elif line.startswith("旧榜单："):
+                preserved = line == "旧榜单：已保留"
+            elif match := re.fullmatch(r"推荐：(\d+) 条", line):
+                count = int(match[1])
+            else:
+                details.append(line.removeprefix("阶段：").removeprefix("原因："))
+
+        if session.status == "submitted":
+            state, label = "retrying", "进行中"
+            stage = stage or ("准备任务" if header == "重试中" else "榜单生成")
+        elif session.status == "completed":
+            incomplete = header == "已完成（推荐不足）"
+            state = "recommendation_incomplete" if incomplete else "completed"
+            label = "已完成（推荐不足）" if incomplete else "已完成"
+        elif session.status in {"expired", "stale"}:
+            state, label = session.status, "已失效"
+        elif header == "已停止":
+            state, label = "stopped", "已停止"
+        elif header == "已有任务运行中" or body.endswith("重试：该画像正在运行，请结束后再重试。"):
+            state, label = "running", "已有任务运行中"
+            details = details[-1:]
+        elif header == "上次重试已结束或中断":
+            state, label = "stopped", "已中断"
+        else:
+            state, label = "failed", "重试失败"
+            stage = notice_format.failure_stage(_FAILURE_CODES.get(header, ""), header)
+        return notice_format.build_run_retry_card(
+            agent_name=configured_agent_display_name(self._config.get("agent_display_name")),
+            stage_status=state, status_label=label, run_id=session.run_id,
+            stage_message=details[0] if details else "", summary_lines=details[1:],
+            old_board_preserved=preserved, stage=stage, count=count, can_retry=can_retry,
+        )
+
     def _edit_card(self, session: TelegramRetrySession, text: str = "") -> bool:
-        """只调用宿主编辑操作；编辑失败保留原卡片，绝不降级为新消息。"""
+        """绑定原消息身份更新，失败时仅重试原卡编辑。"""
         if not all((session.source, session.message_id, session.chat_id)):
             return False
         buttons = self._buttons(session) if session.status == "open" else []
@@ -145,35 +204,23 @@ class TelegramRunRetryService:
             "title": f"{configured_agent_display_name(self._config.get('agent_display_name'))} · 榜单运行",
             "text": html.escape(body), "buttons": buttons, "parse_mode": "HTML",
         }
+        card = None
         if notice_format.supports_rich_plugin_notice():
-            state = "retrying" if session.status == "submitted" else "failed"
-            label = "重试中" if state == "retrying" else "重试失败"
-            if session.status == "completed":
-                state = "recommendation_incomplete" if "推荐不足" in body else "completed"
-                label = "已完成（推荐不足）" if state == "recommendation_incomplete" else "已完成"
-            elif "已停止" in body:
-                state, label = "stopped", "已停止"
-            elif "正在运行" in body or "已有任务运行中" in body:
-                state, label = "running", "已有任务运行中"
-            preserved = True if "旧榜单：已保留" in body else (False if "旧榜单：无可用数据" in body else None)
-            details = [line for line in body.splitlines()
-                       if not line.startswith(("状态：", "运行 ID：", "旧榜单："))]
-            stage_message = details[0] if details else ""
-            for prefix in ("阶段：", "原因："):
-                if stage_message.startswith(prefix):
-                    stage_message = stage_message[len(prefix):]
-                    break
-            card = notice_format.build_run_retry_card(
-                agent_name=configured_agent_display_name(self._config.get("agent_display_name")),
-                stage_status=state, status_label=label, run_id=session.run_id,
-                stage_message=stage_message, summary_lines=details[1:], old_board_preserved=preserved,
-            )
-            payload.update(title=card.title, text=card.render(html_mode=True))
-            if not buttons:
-                payload["metadata"] = {"telegram_wait_for_edit_interval": True}
+            card = self._retry_card(session, body, can_retry=session.status == "open" and bool(buttons))
         try:
-            # Chain.edit_message 不透传 parse_mode，使用同一公开模块分发入口明确选择 HTML。
-            edited = notice_adapter.edit_telegram_card(self._plugin, payload)
+            if card and session.status == "completed" and card.blocks and buttons:
+                # 带按钮和原消息身份时，宿主用结构化 HTML 编辑，保留榜单折叠。
+                result = notice_adapter.attach_card_buttons(self._plugin, session=session, card=card, payload={
+                    "channel": NotificationChannel.Telegram, "buttons": buttons,
+                    "mtype": resolve_notification_type(self._config, MessageType),
+                    "userid": session.telegram_userid, "username": session.username,
+                    "targets": {"telegram_userid": session.telegram_userid}, **card.rich_payload(),
+                })
+                edited = result is not False
+            else:
+                if card:
+                    payload.update(card.edit_payload(wait=not buttons))
+                edited = notice_adapter.edit_telegram_card(self._plugin, payload)
         except Exception:
             logger.warning(
                 "AgentRank 原通知编辑异常 profile_id=%s",
@@ -225,6 +272,9 @@ class TelegramRunRetryService:
             stage = _compact_text(_safe_notice_text(progress.get("message")), 120)
             run_id = str(progress.get("run_id") or "")
             lines = ["状态：重试中", f"阶段：{stage or '正在准备生成榜单'}"]
+            stage_label = _STAGES.get(progress.get("stage"))
+            if stage_label:
+                lines.append(f"当前阶段：{stage_label}")
             if run_id:
                 lines.append(f"运行 ID：{_compact_text(run_id, 64)}")
             text = "\n".join(lines)
@@ -267,7 +317,7 @@ class TelegramRunRetryService:
                     lines.append(f"运行 ID：{_compact_text(run_id, 64)}")
                 lines.append(f"推荐：{max(0, count)} 条")
                 lines.extend(
-                    f"{index}. {_compact_text(_safe_notice_text(getattr(item, 'title', '')), 80)}"
+                    f"{index:02d}　{_compact_text(_safe_notice_text(getattr(item, 'title', '')), 80)}"
                     for index, item in enumerate(items, 1)
                 )
                 session.message = "\n".join(lines)

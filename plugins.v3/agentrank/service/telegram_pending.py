@@ -49,7 +49,7 @@ def _pending_type_label(item_type: str) -> str:
     """返回 Telegram 待处理卡片的类型标签。"""
     return {
         "proposal": "偏好理解",
-        "question": "需要补充",
+        "question": "补充问询",
         "command": "操作确认",
     }.get(str(item_type or ""), "待处理")
 
@@ -69,7 +69,7 @@ def _pending_buttons(
             buttons.append(
                 [
                     {
-                        "text": _compact_text(option.get("label"), 24),
+                        "text": _compact_text(notice_format.safe_notice_text(option.get("label")), 24),
                         "callback_data": self._pending_callback(
                             session.token, "o", str(index)
                         ),
@@ -91,18 +91,11 @@ def _pending_buttons(
                 },
             ]
         )
-    if item.item_type == "question":
-        buttons.append(
-            [
-                {
-                    "text": "关闭问询",
-                    "callback_data": self._pending_callback(session.token, "x"),
-                }
-            ]
-        )
     final_row: List[Dict[str, str]] = []
+    if item.item_type == "question" and direct_allowed:
+        final_row.append({"text": "关闭问询", "callback_data": self._pending_callback(session.token, "x")})
     if session.detail_link:
-        final_row.append({"text": "打开详情", "url": session.detail_link})
+        final_row.append({"text": "查看详情", "url": session.detail_link})
     if final_row:
         buttons.append(final_row)
     return buttons
@@ -458,6 +451,7 @@ def _edit_session_terminal(
             type_label=self._pending_type_label(session.item_type), summary=session.summary,
             requires_superuser=session.requires_superuser, link=session.detail_link,
             terminal_message=text or "该事项已处理。",
+            terminal_status={"expired": "已过期", "disabled": "已停用"}.get(session.status, "已处理"),
         )
     sources = self._pending_message_sources(session)
     for attempt in range(self.pending_message_retry_attempts):
@@ -470,10 +464,7 @@ def _edit_session_terminal(
                         title=f"{self._agent_label()} · 已处理", text=_compact_text(text, 300), buttons=None,
                     )
                     if card is not None:
-                        payload.update(
-                            title=card.title, text=card.render(html_mode=True), parse_mode="HTML",
-                            metadata={"telegram_wait_for_edit_interval": True},
-                        )
+                        payload.update(card.edit_payload())
                     result = notice_adapter.edit_telegram_card(
                         self._plugin, payload, allow_chain_edit=True, prefer_module=rich,
                     )
@@ -534,6 +525,9 @@ def _handle_pending_callback(
                 session, event_data, "待处理服务暂不可用，请前往详情页处理。"
             )
             return True
+        if session.requires_superuser:
+            self._post_rejection(event_data, "该操作需要管理员在插件详情页确认。")
+            return True
         if not session.actor_id:
             self._post_pending_terminal(
                 session, event_data, "缺少可审计用户身份，请前往详情页处理。"
@@ -562,14 +556,9 @@ def _handle_pending_callback(
                 ),
             )
             message = f"回答已提交，{configured_agent_display_name(self._config.get('agent_display_name'))} 会异步重新理解。"
-        elif action == "y" and not session.requires_superuser:
+        elif action == "y" and session.item_type in {"proposal", "command"}:
             kwargs["action"] = "confirm"
             message = "已确认并完成受控处理。"
-        elif action == "y" and session.requires_superuser:
-            self._post_pending_terminal(
-                session, event_data, "该操作需要管理员在插件详情页确认。"
-            )
-            return True
         elif action == "x":
             kwargs["action"] = (
                 "close" if session.item_type == "question" else "reject"

@@ -71,7 +71,7 @@ def test_five_item_caption_and_edit_fit_host_and_telegram_limits(monkeypatch, fi
     session.selected_ids = session.candidate_ids[:2]
     service._post(session, board, {"original_message_id": 11, "original_chat_id": "1001"}, field * 120)
     for message in messages:
-        assert message["title"] == "今日策展"
+        assert message["title"] == "榜单中心·今日策展"
         caption = _caption(message)
         assert len(caption) < 1024
         parser = CaptionParser()
@@ -80,7 +80,9 @@ def test_five_item_caption_and_edit_fit_host_and_telegram_limits(monkeypatch, fi
         assert not parser.tags
         assert len("".join(parser.text).encode("utf-16-le")) // 2 <= 1024
         assert message["text"].count("<code>") == 5
-        assert message["text"].count("<b>推荐：</b>") == 5
+        assert "推荐：" not in message["text"]
+        lines = message["text"].splitlines()
+        assert all(lines[i + 1].strip() for i, line in enumerate(lines) if line.startswith("<code>"))
         assert "完整简介完整简介" not in message["text"]
         assert [len(row) for row in message["buttons"]] == [5, 3]
         assert message["image"].endswith("backdrop.jpg")

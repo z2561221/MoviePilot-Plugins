@@ -50,7 +50,7 @@ STATUS_LABELS = {
 
 PENDING_TYPE_LABELS = {
     "proposal": "偏好理解",
-    "question": "需要补充",
+    "question": "补充问询",
     "command": "操作确认",
 }
 
@@ -253,9 +253,14 @@ class NotificationService:
             f"请前往 <b>{html.escape(agent_name)}</b> 手动订阅；此通知不会自动创建订阅。"
         )
         if notice_format.supports_rich_plugin_notice():
+            try:
+                board_link = notice_adapter.plugin_app_link(self._plugin)
+            except Exception:
+                logger.debug("AgentRank 榜单详情入口不可用", exc_info=True)
+                board_link = ""
             card = notice_format.build_board_summary_card(
                 agent_name=agent_name, count=count,
-                items=board.recommendations[:RECOMMENDATION_LIMIT], run_id=board.run_id,
+                items=board.recommendations[:RECOMMENDATION_LIMIT], run_id=board.run_id, link=board_link,
             )
             notice_adapter.post_card(
                 self._plugin,
@@ -314,7 +319,7 @@ class NotificationService:
         """向目标用户发送一次简洁的 Agent 运行异常通知。"""
         text = failure_notice_text(status, run_id, message, old_board_preserved)
         kwargs = {}
-        if profile_id and self._retry_service is not None:
+        if profile_id and self._retry_service is not None and status not in notice_format.CONFIG_ERRORS:
             try:
                 buttons = self._retry_service.create_buttons(
                     profile_id, username, run_id, text
@@ -327,6 +332,7 @@ class NotificationService:
             agent_name=self._agent_name(), status=status,
             status_label=STATUS_LABELS.get(str(status or ""), "运行异常"),
             run_id=run_id, message=message, old_board_preserved=old_board_preserved,
+            can_retry=bool(kwargs.get("buttons")),
         )
         notice_adapter.post_card(
             self._plugin,
@@ -388,7 +394,7 @@ class NotificationService:
             ),
             "username": username,
         }
-        if detail_link:
+        if detail_link and not notice_format.supports_rich_plugin_notice():
             kwargs["link"] = detail_link
         notice_adapter.post_card(
             self._plugin, card=card, legacy_title=f"{self._agent_name()}待处理",

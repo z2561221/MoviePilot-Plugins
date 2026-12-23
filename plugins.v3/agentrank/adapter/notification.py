@@ -56,9 +56,9 @@ def plugin_installed_link(plugin):
 
 def build_notification(payload):
     """在调用时取得宿主消息模型，避免提前绑定导致替身失效。"""
-    from app.schemas.message import Notification
+    from app.schemas.message import Message
 
-    return Notification(**payload)
+    return Message(**payload)
 
 
 def post_card(plugin, *, mtype, card, legacy_title, legacy_text, **route):
@@ -92,6 +92,8 @@ def attach_card_buttons(plugin, *, payload, session, card=None):
     """身份持久化后补挂按钮，新宿主优先保留结构化表格，失败回退原地编辑。"""
     if not payload.get("buttons"):
         return None
+    if not all((session.source, session.message_id, session.chat_id)):
+        return False
     rich = card is not None and fmt.supports_rich_plugin_notice()
     chain = getattr(plugin, "chain", None)
     post = getattr(chain, "post_message", None)
@@ -102,18 +104,19 @@ def attach_card_buttons(plugin, *, payload, session, card=None):
                 "original_chat_id": str(session.chat_id), "save_history": False,
             }), _strict_delivery=True)
             if result is not False:
-                return result
+                return True
         except Exception:
             logger.warning("AgentRank Telegram 富文本按钮补挂失败，回退原地编辑", exc_info=True)
     edit_payload = {
         "channel": payload["channel"], "source": session.source,
         "message_id": session.message_id, "chat_id": session.chat_id,
-        "title": card.title if rich else payload.get("title"),
-        "text": card.render(html_mode=True) if rich else payload.get("text"),
         "buttons": payload.get("buttons"),
-        "parse_mode": "HTML" if rich else payload.get("parse_mode"),
     }
-    return edit_telegram_card(plugin, edit_payload, allow_chain_edit=True)
+    if rich:
+        edit_payload.update(card.edit_payload(wait=False))
+    else:
+        edit_payload.update(title=payload.get("title"), text=payload.get("text"), parse_mode=payload.get("parse_mode"))
+    return edit_telegram_card(plugin, edit_payload, allow_chain_edit=True) is True
 
 
 def delete_telegram_message(plugin, payload):

@@ -25,7 +25,22 @@ except ImportError:
     NotificationField = NotificationLink = PluginNotificationSample = PluginNotificationType = None
 
 
-BOARD_SELECTION_TITLE = "今日策展"
+NOTICE_NAMES = {
+    "board_selection": "今日策展",
+    "board_summary": "榜单摘要",
+    "run_failure": "运行异常",
+    "run_retry": "运行重试",
+    "pending_notice": "待办事项",
+    "subscription_receipt": "订阅回执",
+}
+
+
+def notice_title(kind):
+    """模板和发送入口共用四字分类。"""
+    return f"榜单中心·{NOTICE_NAMES[kind]}"
+
+
+BOARD_SELECTION_TITLE = notice_title("board_selection")
 
 RESERVED_TEMPLATE_NAMES = frozenset({
     "notice", "message", "meta", "mediainfo", "torrentinfo", "transferinfo",
@@ -98,7 +113,7 @@ def _text(value, limit=120):
     return field(safe_notice_text(str(value) if value is not None else ""), limit)
 
 
-def _links(link):
+def _links(link, label="查看详情"):
     """仅接受完整且有界的 HTTP 链接，拒绝凭据和控制字符。"""
     url = str(link or "").strip()
     if not url or utf16_length(url) > 1200 or any(ord(char) < 32 or char.isspace() for char in url):
@@ -109,7 +124,7 @@ def _links(link):
             return ()
     except ValueError:
         return ()
-    return (("打开详情", url),)
+    return ((label, url),)
 
 
 @dataclass(frozen=True)
@@ -143,7 +158,46 @@ class Card:
             "notice_type": self.notice_type, "template_vars": sanitize_template_vars(self.variables),
         }
 
-    def render(self, html_mode=False):
+    def telegram_edit_source(self):
+        """宿主编辑接口使用 Markdown，以相同字段和段落重建原消息。"""
+        def escaped(value):
+            """转义单个单元格或文本行，隔离动态链接、表格和标题语法。"""
+            return re.sub(r"([\\`*_{}\[\]()#+.!~|\-])", r"\\\1", html.escape(str(value), quote=False))
+
+        parts = [f"### {escaped(self.title)}"]
+        rows = []
+        previous = None
+        for label, value, wide in self.fields:
+            cells = [escaped(label), f"**{escaped(value)}**"]
+            if previous is not None and not wide:
+                previous.extend(cells)
+                previous = None
+            else:
+                rows.append(cells)
+                previous = None if wide else cells
+        if rows:
+            width = max(map(len, rows))
+            rows.insert(1, ["---"] * width)
+            parts.append("\n".join("| " + " | ".join(row + [""] * (width - len(row))) + " |" for row in rows))
+        for title, body, collapsed in self.blocks:
+            prefix = "> " if collapsed else ""
+            lines = [prefix + escaped(line) for line in body.splitlines()]
+            block = f"**{escaped(title)}**\n\n" + "  \n".join(lines)
+            if utf16_length("\n\n".join([*parts, block])) > 3700:
+                parts.append("其余内容请查看插件详情。")
+                break
+            parts.append(block)
+        return "\n\n".join(parts)
+
+    def edit_payload(self, *, wait=True):
+        """为原地编辑准备富文本和有界 HTML 回退，单独传递标题。"""
+        metadata = {"telegram_rich_message": self.telegram_edit_source()}
+        if wait:
+            metadata["telegram_wait_for_edit_interval"] = True
+        return {"title": self.title, "text": self.render(html_mode=True, include_title=False),
+                "parse_mode": "HTML", "metadata": metadata}
+
+    def render(self, html_mode=False, *, include_title=True):
         """按完整行保守控长，预留页脚和省略提示，绝不截断 HTML 实体。"""
         def show(value, limit=240):
             """先限制原文再转义，标题与页脚共同预算不会溢出。"""
@@ -151,7 +205,7 @@ class Card:
             return html.escape(text, quote=True) if html_mode else text
 
         heading = show(self.title, 120)
-        lines = [f"<b>{heading}</b>" if html_mode else heading]
+        lines = [f"<b>{heading}</b>" if html_mode else heading] if include_title else []
         footer = show(self.footer) if self.footer else ""
         marker = "其余内容请查看插件详情"
 
@@ -178,83 +232,133 @@ class Card:
         return "\n".join(lines)
 
 
-def build_board_summary_card(*, agent_name, count, items, run_id="", link=""):
-    """构造最多五条推荐摘要，保留排名、推荐理由、简介与手动订阅声明。"""
-    name = _text(agent_name, 64)
+def _board_blocks(items, selected=()):
+    """按榜单顺序展开理由，合并折叠不重复的剧情简介。"""
     blocks = []
-    for index, item in enumerate(islice(items or (), 5), 1):
-        def value(key, default="", item=item):
-            """兼容字典样本和榜单领域对象，不读取任何外部数据。"""
-            return item.get(key, default) if isinstance(item, dict) else getattr(item, key, default)
+    summaries = []
+    selected_count = 0
+    for index, item in enumerate(items, 1):
+        def value(key, item=item):
+            """兼容静态样本与榜单对象。"""
+            return item.get(key) if isinstance(item, dict) else getattr(item, key, None)
 
-        rank = _text(value("rank", index), 8)
-        title = _text(value("title"), 72) or "未命名条目"
-        summary = _text(value("summary"), 200) or "暂无推荐摘要"
-        reason = _text(value("reason"), 160) or summary
-        blocks.append((f"{rank}. {title}", f"推荐：{reason}\n简介：{summary}", True))
+        title = _text(value("title"), 64) or "未命名条目"
+        year = _text(value("year"), 8)
+        heading = f"{index:02d}　{title}" + (f" · {year}" if year else "")
+        if str(value("candidate_id") or "").strip() in selected:
+            heading += "　✓"
+            selected_count += 1
+        summary = _text(value("summary"), 160)
+        reason = _text(value("reason"), 160) or summary or "暂无推荐理由"
+        blocks.append((heading, reason, False))
+        if summary and summary != reason:
+            summaries.append(f"{index:02d}　{summary}")
+    if summaries:
+        blocks.append(("剧情简介", "\n".join(summaries), True))
+    return tuple(blocks), selected_count
+
+
+def build_board_summary_card(*, agent_name, count, items, run_id="", link=""):
+    """非交互榜单提供手动订阅入口，保留原模板变量。"""
     total = _text(count, 12)
-    run = _text(run_id, 64)
+    blocks, _ = _board_blocks(islice(items or (), 5))
     return Card(
-        f"{name}推荐确认", "board_summary",
-        fields=(("推荐总数", total, False), ("运行 ID", run or "未生成", False)),
-        blocks=tuple(blocks), links=_links(link),
-        variables={"agent_name": name, "count": total, "run_id": run},
-        footer=f"请前往 {name} 手动订阅；此通知不会自动创建订阅。",
+        notice_title("board_summary"), "board_summary",
+        fields=(("生成状态", "已完成", False), ("推荐数量", f"{total} 部", False)),
+        blocks=blocks, links=_links(link, "查看榜单"),
+        variables={"agent_name": _text(agent_name, 64), "count": total, "run_id": _text(run_id, 64)},
+        footer="请前往榜单中心手动订阅。",
     )
 
 
 def build_board_selection_card(*, title, selected_ids, items, link="", notice=""):
-    """构造可交互 Top 榜单的结构化内容，同时保留 Telegram 选择状态。"""
+    """按选片按钮的编号显示勾选状态，只有必要提示才占用额外一行。"""
     selected = {str(value or "").strip() for value in (selected_ids or ())}
     selected.discard("")
-    ranked_items = list(islice(items or (), 5))
-    blocks = []
-    selected_count = 0
-    for index, item in enumerate(ranked_items, 1):
-        def value(key, default="", item=item):
-            """兼容字典样本与榜单领域对象。"""
-            return item.get(key, default) if isinstance(item, dict) else getattr(item, key, default)
-
-        candidate_id = str(value("candidate_id") or "").strip()
-        is_selected = bool(candidate_id and candidate_id in selected)
-        selected_count += int(is_selected)
-        rank = _text(value("rank", index), 8) or str(index)
-        item_title = _text(value("title"), 72) or "未命名条目"
-        year = _text(value("year"), 8)
-        heading = f"{rank}. {item_title}" + (f" · {year}" if year else "")
-        if is_selected:
-            heading = f"✓ {heading}"
-        reason = _text(value("reason"), 160) or "暂无推荐理由"
-        summary = _text(value("summary"), 180)
-        body = f"推荐：{reason}"
-        if summary and summary != reason:
-            body += f"\n简介：{summary}"
-        blocks.append((heading, body, True))
-
-    safe_notice = _text(notice, 100)
-    if safe_notice:
-        blocks.append(("提示", safe_notice, False))
-    total = len(ranked_items)
-    safe_title = _text(title, 120) or "榜单选择"
-    selected_value = f"{selected_count} / {total}"
+    ranked = list(islice(items or (), 5))
+    blocks, count = _board_blocks(ranked, selected)
+    if detail := _text(notice, 100):
+        blocks += (("操作提示", detail, False),)
     return Card(
-        safe_title, "board_selection",
-        fields=(("已选", selected_value, False),),
-        blocks=tuple(blocks), links=_links(link),
-        variables={"selected_count": str(selected_count), "total": str(total)},
-        footer="点击编号选择，确认后创建订阅；完整简介见插件详情。",
+        _text(title, 120) or BOARD_SELECTION_TITLE, "board_selection",
+        fields=(("推荐数量", f"{len(ranked)} 部", False), ("已选数量", f"{count} 部", False)),
+        blocks=blocks, links=_links(link),
+        variables={"selected_count": str(count), "total": str(len(ranked))},
     )
 
 
-def build_run_failure_card(*, agent_name, status, status_label, run_id, message, old_board_preserved):
-    """构造脱敏运行异常，明确旧榜单是否仍然可用。"""
+def build_subscription_receipt_card(results):
+    """按原选择顺序汇总创建、已存在和失败，失败原因始终可见。"""
+    details = []
+    failures = []
+    created = existing = 0
+    for title, outcome, reason in islice(results, 5):
+        name = _text(title, 56) or "未命名条目"
+        if outcome == "created":
+            created += 1
+            details.append(f"✅ {name} · 已创建")
+        elif outcome == "existing":
+            existing += 1
+            details.append(f"☑️ {name} · 已存在")
+        else:
+            details.append(f"❌ {name} · 创建失败")
+            failures.append(f"{name} · {_text(reason, 96) or '订阅失败'}")
+    total = len(details)
+    failed = len(failures)
+    status = "全部完成"
+    if failed:
+        status = "部分完成" if failed < total else "全部失败"
+    fields = [("处理状态", status, False)]
+    if existing or failed:
+        fields.append(("选择数量", f"{total} 部", False))
+    fields.append(("新增订阅", f"{created} 部", False))
+    if existing or failed:
+        fields.append(("已有订阅", f"{existing} 部", False))
+    if created == total:
+        details = [line.removesuffix(" · 已创建") for line in details]
+    blocks = [("订阅明细", "\n".join(details), False)]
+    if failures:
+        fields.append(("订阅失败", f"{failed} 部", False))
+        blocks.append(("失败原因", "\n".join(failures), False))
+    return Card(
+        notice_title("subscription_receipt"), "subscription_receipt", fields=tuple(fields), blocks=tuple(blocks),
+        variables={"status": status, "total": total, "created": created, "existing": existing, "failed": failed},
+    )
+
+
+CONFIG_ERRORS = frozenset({"configuration_error", "permission_error", "playback_reporting"})
+
+
+def failure_stage(status, label):
+    """只依据已知失败代码显示对应阶段，未知情况保留业务名称。"""
+    if status in {"playback_unavailable", "emby_unavailable", "permission_error", "playback_reporting"}:
+        return "播放采集"
+    if status == "sample_insufficient":
+        return "播放采集"
+    if status == "candidate_insufficient":
+        return "候选筛选"
+    if status.startswith("profile_"):
+        return "用户画像"
+    if status.startswith("candidate_"):
+        return "候选筛选" if status == "candidate_filter_failed" else "候选采集"
+    if status.startswith("ranking_"):
+        return "榜单保存" if status == "ranking_save_failed" else "智能排序"
+    return label or "运行异常"
+
+
+def build_run_failure_card(*, agent_name, status, status_label, run_id, message, old_board_preserved,
+                           can_retry=False):
+    """展示可核验的异常阶段、原榜单状态与实际处理方式。"""
     name, state, label = _text(agent_name, 64), _text(status, 64), _text(status_label, 80)
     run, detail = _text(run_id, 64), _text(message, 600) or "未知异常"
     preserved = bool(old_board_preserved)
+    action = "可重试" if can_retry else "查看详情"
+    if state in CONFIG_ERRORS:
+        action = "检查配置"
     return Card(
-        f"{name}运行异常", "run_failure",
-        fields=(("状态", label, True), ("运行 ID", run or "未生成", False),
-                ("旧榜单", "已保留" if preserved else "无可用数据", False)),
+        notice_title("run_failure"), "run_failure",
+        fields=(("运行状态", "执行失败", False), ("异常阶段", failure_stage(state, label), False),
+                ("原有榜单", "已保留" if preserved else "暂无榜单", False), ("后续处理", action, False)),
         blocks=(("异常原因", detail, False),),
         variables={"agent_name": name, "status": state, "status_label": label,
                    "run_id": run, "detail": detail, "old_board_preserved": preserved},
@@ -262,19 +366,32 @@ def build_run_failure_card(*, agent_name, status, status_label, run_id, message,
 
 
 def build_run_retry_card(*, agent_name, stage_status, status_label, run_id="", stage_message="",
-                         summary_lines=(), old_board_preserved=None):
-    """构造重试进行中、完成、失败、停止或忙碌的原消息编辑卡片。"""
+                         summary_lines=(), old_board_preserved=None, stage="", count=None, can_retry=False):
+    """重试状态与实际阶段成对展示，成功名单折叠，异常直接展开。"""
     name, state, label = _text(agent_name, 64), _text(stage_status, 64), _text(status_label, 80)
     run, detail = _text(run_id, 64), _text(stage_message, 400)
-    fields = [("状态", label, True), ("运行 ID", run or "未生成", False)]
-    if old_board_preserved is not None:
-        fields.append(("旧榜单", "已保留" if old_board_preserved else "无可用数据", False))
-    blocks = [("当前阶段" if state == "retrying" else "处理结果", detail, False)] if detail else []
+    fields = [("运行状态", label, False)]
+    blocks = []
     summaries = [_text(line, 200) for line in islice(summary_lines or (), 8)]
-    if summaries:
-        blocks.append(("运行摘要", "\n".join(summaries), False))
+    if state in {"completed", "recommendation_incomplete"}:
+        if count is not None:
+            fields.append(("推荐数量", f"{_text(count, 8)} 部", False))
+        if detail:
+            summaries = [detail, *summaries[:7]]
+        if summaries:
+            blocks.append(("本轮榜单", "\n".join(summaries), True))
+    else:
+        if stage:
+            fields.append(("当前阶段" if state == "retrying" else "异常阶段", _text(stage, 48), False))
+        if old_board_preserved is not None:
+            fields.append(("原有榜单", "已保留" if old_board_preserved else "暂无榜单", False))
+        if can_retry:
+            fields.append(("后续处理", "等待结束" if state == "running" else "可重试", False))
+        if detail or summaries:
+            heading = "异常原因" if state == "failed" else "处理进度" if state == "retrying" else "操作提示"
+            blocks.append((heading, "\n".join(filter(None, [detail, *summaries])), False))
     return Card(
-        f"{name} · 榜单运行", "run_retry", fields=tuple(fields), blocks=tuple(blocks),
+        notice_title("run_retry"), "run_retry", fields=tuple(fields), blocks=tuple(blocks),
         variables={"agent_name": name, "status": state, "status_label": label,
                    "run_id": run, "detail": detail, "summary_lines": summaries,
                    "old_board_preserved": old_board_preserved is True if old_board_preserved is not None else None},
@@ -282,23 +399,29 @@ def build_run_retry_card(*, agent_name, stage_status, status_label, run_id="", s
 
 
 def build_pending_notice_card(*, agent_name, item_type, type_label, summary, requires_superuser=False,
-                              allow_custom_answer=False, link="", terminal_message=""):
-    """构造待处理或已处理卡片，明确管理员、自定义回答及未生效边界。"""
+                              allow_custom_answer=False, link="", terminal_message="", terminal_status=""):
+    """按待办种类展示问题、处理权限和实际结果。"""
     name, kind, label = _text(agent_name, 64), _text(item_type, 24), _text(type_label, 64)
     detail, terminal = _text(summary, 600), _text(terminal_message, 400)
-    status = "已处理" if terminal else "尚未生效"
-    blocks = [("内容摘要", detail, False)]
+    heading = {"proposal": "偏好建议", "question": "偏好问询", "command": "操作内容"}.get(kind, "事项内容")
+    status = "待回答" if kind == "question" else "待确认"
+    blocks = [(heading, detail, False)]
     if terminal:
+        status = _text(terminal_status, 32) or "已处理"
         blocks.append(("处理结果", terminal, False))
     else:
-        blocks.append(("操作说明", "尚未写入长期画像，也不会自动执行操作。", False))
+        hints = []
+        if kind == "proposal":
+            hints.append("确认采纳后才会写入长期画像。")
         if requires_superuser:
-            blocks.append(("管理员确认", "此操作需要管理员在插件详情页确认。", False))
+            hints.append("此操作需要管理员在插件详情页确认。")
         if allow_custom_answer:
-            blocks.append(("自定义回答", "自定义回答请在插件详情页填写。", False))
+            hints.append("自定义回答请在插件详情页填写。")
+        if hints:
+            blocks.append(("操作提示", "\n".join(hints), False))
     return Card(
-        f"{name} · 已处理" if terminal else f"{name}待处理", "pending_notice",
-        fields=(("类型", label, False), ("状态", status, False)),
+        notice_title("pending_notice"), "pending_notice",
+        fields=(("事项类型", label, False), ("处理状态", status, False)),
         blocks=tuple(blocks), links=_links(link),
         variables={"agent_name": name, "item_type": kind, "type_label": label, "status": status,
                    "summary": detail, "requires_superuser": bool(requires_superuser),

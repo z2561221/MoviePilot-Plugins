@@ -38,8 +38,8 @@ class ServiceConfigHelper:
         return list(NOTIFICATION_CONFIGS)
 
 
-class Notification:
-    """接收宿主 Notification 载荷的测试替身。"""
+class Message:
+    """接收宿主 Message 载荷的测试替身。"""
 
     def __init__(self, **kwargs):
         self.__dict__.update(kwargs)
@@ -49,7 +49,7 @@ class Notification:
 def isolated_notification_stubs(monkeypatch):
     """仅在本用例中替换通知发送及渠道配置，保留宿主类型。"""
     monkeypatch.setattr(
-        importlib.import_module("app.schemas.message"), "Notification", Notification
+        importlib.import_module("app.schemas.message"), "Message", Message
     )
     monkeypatch.setattr(
         importlib.import_module("app.sdk.services"), "ServiceConfigHelper", ServiceConfigHelper
@@ -1124,20 +1124,20 @@ def test_start_sends_linked_compact_top_list_with_horizontal_cover():
     assert (
         '<code>01</code> <a href="https://www.themoviedb.org/movie/1">'
         '第一部电影</a> · 2025\n'
-        '<b>推荐：</b>第一部推荐理由'
+        '第一部推荐理由'
     ) in message["text"]
     assert (
         '<code>02</code> <a href="https://www.themoviedb.org/tv/2">'
         '第二部剧集</a> · 2026\n'
-        '<b>推荐：</b>第二部推荐理由'
+        '第二部推荐理由'
     ) in message["text"]
     assert (
-        '<b>推荐：</b>第一部推荐理由\n\n'
+        '第一部推荐理由\n\n'
         '<code>02</code> <a href="https://www.themoviedb.org/tv/2">'
     ) in message["text"]
     assert "\n\n\n" not in message["text"]
     assert "<b>简介：</b>" not in message["text"]
-    assert "完整简介见插件详情" in message["text"]
+    assert "点击编号选择" not in message["text"]
     assert message["parse_mode"] == "HTML"
     assert "92%" not in message["text"]
     assert "88%" not in message["text"]
@@ -1149,7 +1149,7 @@ def test_start_sends_linked_compact_top_list_with_horizontal_cover():
     assert " · 影 · " not in message["text"]
     assert " · 剧 · " not in message["text"]
     assert "科幻/群像" not in message["text"]
-    assert "确认 0" in str(message["buttons"])
+    assert "确认订阅（0）" in str(message["buttons"])
     assert ":t:0" in str(message["buttons"])
     assert ":t:1" in str(message["buttons"])
     assert ":p" not in str(message["buttons"])
@@ -1186,7 +1186,7 @@ def test_oversized_board_is_limited_to_five_items():
     assert message["text"].count("<code>") == 5
     assert "\n　　" not in message["text"]
     assert "日本动画" not in message["text"]
-    assert message["text"].count("<b>推荐：</b>") == 5
+    assert "推荐：" not in message["text"]
     assert "<b>简介：</b>" not in message["text"]
     assert "较长推荐理由会在标签后按客户端宽度自然换行" in message["text"]
     assert "较长剧情简介会在标签后按客户端宽度自然换行" not in message["text"]
@@ -1228,7 +1228,7 @@ def test_number_toggle_and_clear_update_single_original_message():
     session = repository.load_telegram_session("token123")
     assert session.selected_ids == ["tmdb:2"]
     assert "✓02" in str(plugin.messages[-1]["buttons"])
-    assert "确认 1" in str(plugin.messages[-1]["buttons"])
+    assert "确认订阅（1）" in str(plugin.messages[-1]["buttons"])
 
     service.handle_callback(_event("t:0"))
     session = repository.load_telegram_session("token123")
@@ -1239,8 +1239,9 @@ def test_number_toggle_and_clear_update_single_original_message():
     service.handle_callback(_event("e"))
     session = repository.load_telegram_session("token123")
     assert session.selected_ids == []
-    assert "已清空本轮选择" in plugin.messages[-1]["text"]
-    assert "确认 0" in str(plugin.messages[-1]["buttons"])
+    assert "已选 <b>0</b>" in plugin.messages[-1]["text"]
+    assert "✓" not in plugin.messages[-1]["text"]
+    assert "确认订阅（0）" in str(plugin.messages[-1]["buttons"])
     assert all(
         message["mtype"] is MessageType.Plugin for message in plugin.messages
     )
@@ -1264,32 +1265,33 @@ def test_confirm_subscribes_only_selected_items_and_is_idempotent():
         ("alice", "tmdb:1", 0.6),
         ("alice", "tmdb:2", 0.6),
     ]
-    assert "本轮订阅处理完成" in plugin.messages[-1]["text"]
-    assert "已创建" in plugin.messages[-1]["text"]
-    assert "已存在" in plugin.messages[-1]["text"]
-    assert plugin.messages[-1]["buttons"] is None
     assert repository.load_telegram_session("token123").status == "completed"
-    assert plugin.chain.delete_calls[-1]["message_id"] == 77
-    assert plugin.chain.delete_calls[-1]["chat_id"] == "1001"
-    assert plugin.messages[-1].get("original_message_id") is None
+    assert not plugin.chain.delete_calls
+    receipt = plugin.chain.edit_calls[-1]
+    assert receipt["message_id"] == 77 and receipt["chat_id"] == "1001"
+    assert receipt["title"] == "榜单中心·订阅回执"
+    assert "已创建" in receipt["text"] and "已存在" in receipt["text"]
+    assert receipt["buttons"] is None and "metadata" not in receipt
+    assert "<b>" not in receipt["text"]
 
     service.handle_callback(_event("c"))
     assert len(subscription.calls) == 2
-    assert "不会重复提交" in plugin.messages[-1]["text"]
+    assert len(plugin.chain.edit_calls) == 1 and not plugin.chain.delete_calls
 
 
-def test_terminal_interaction_falls_back_to_edit_without_buttons_when_delete_fails():
-    """删除原 Telegram 卡片失败时原地编辑为无按钮终态。"""
-    plugin, repository, _, service, _ = _service(delete_result=False)
+def test_receipt_edit_failure_never_deletes_or_reposts():
+    """旧宿主的原卡回执编辑失败也不能重发、删卡或重复订阅。"""
+    plugin, repository, subscription, service, _ = _service()
+    plugin.chain.edit_result = False
     service.start("alice", "alice", _board())
     service.handle_callback(_event("t:0"))
-
+    posted = len(plugin.messages)
     service.handle_callback(_event("c"))
-
+    service.handle_callback(_event("c"))
     assert repository.load_telegram_session("token123").status == "completed"
-    assert plugin.chain.delete_calls[-1]["message_id"] == 77
-    assert plugin.messages[-1]["original_message_id"] == 77
-    assert plugin.messages[-1]["buttons"] is None
+    assert len(subscription.calls) == len(plugin.chain.edit_calls) == 1
+    assert not plugin.chain.delete_calls and len(plugin.messages) == posted
+    assert plugin.chain.edit_calls[0]["buttons"] is None
 
 
 def test_profile_id_scopes_telegram_confirmation_while_username_is_display_only():
@@ -1462,7 +1464,7 @@ def test_pending_question_buttons_answer_directly_and_reject_wrong_user():
     rendered = str(first)
     assert "人物" in rendered and "关闭问询" in rendered
     assert "1 天后" not in rendered and "不提醒" not in rendered
-    assert "打开详情" in rendered
+    assert "查看详情" in rendered
     assert "mp-user-1" not in rendered
     assert "profile_id" not in rendered
 

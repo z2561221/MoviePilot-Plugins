@@ -18,6 +18,7 @@ from ..model.constants import RECOMMENDATION_LIMIT
 from ..model.pending_center import PendingNotice
 from ..model.telegram_pending import TelegramPendingSession
 from ..model.telegram_selection import TelegramSelectionSession
+from . import telegram_pending
 from .notification_format import caption_units, compact_html
 from .notification_type import resolve_notification_type
 from .prompt import AGENT_DISPLAY_NAME_DEFAULT, configured_agent_display_name
@@ -30,9 +31,6 @@ def _compact_text(value: Any, limit: int) -> str:
     if len(text) <= limit:
         return text
     return f"{text[: limit - 1]}…"
-
-
-from . import telegram_pending
 
 
 class TelegramSelectionService:
@@ -114,7 +112,7 @@ class TelegramSelectionService:
     @staticmethod
     def _linked_title(item: RecommendationItem) -> str:
         """返回带 TMDB 详情链接的安全标题，缺少有效 ID 时使用纯文本。"""
-        title = compact_html(_compact_text(item.title, 14) or "未命名条目", 36)
+        title = compact_html(_compact_text(notice_format.safe_notice_text(item.title), 14) or "未命名条目", 36)
         tmdb_id = str((item.source_ids or {}).get("tmdb") or "").strip()
         if not tmdb_id.isdigit() or len(tmdb_id) > 20:
             return title
@@ -287,8 +285,10 @@ class TelegramSelectionService:
             title_line = f"<code>{index + 1:02d}</code> {linked_title}"
             if year:
                 title_line = f"{title_line} · {year}"
-            lines.extend([title_line, "<b>推荐：</b>"])
-            reason_slots.append((len(lines) - 1, item.reason or "暂无推荐理由"))
+            if selected:
+                title_line += "　✓"
+            lines.extend([title_line, ""])
+            reason_slots.append((len(lines) - 1, notice_format.safe_notice_text(item.reason) or "暂无推荐理由"))
             choice_buttons.append(
                 {
                     "text": f"✓{index + 1:02d}" if selected else f"{index + 1:02d}",
@@ -296,8 +296,7 @@ class TelegramSelectionService:
                 }
             )
         if notice:
-            lines.extend(["", f"<i>{compact_html(notice, 80)}</i>"])
-        lines.extend(["", "点击编号选择，确认后创建订阅；完整简介见插件详情。"])
+            lines.extend(["", f"<i>{compact_html(notice_format.safe_notice_text(notice), 80)}</i>"])
         buttons.extend(
             choice_buttons[index : index + 5]
             for index in range(0, len(choice_buttons), 5)
@@ -305,15 +304,15 @@ class TelegramSelectionService:
         buttons.append(
             [
                 {
-                    "text": "清空",
+                    "text": "清空选择",
                     "callback_data": self._callback(session.token, "e"),
                 },
                 {
-                    "text": f"确认 {len(session.selected_ids)}",
+                    "text": f"确认订阅（{len(session.selected_ids)}）",
                     "callback_data": self._callback(session.token, "c"),
                 },
                 {
-                    "text": "关闭",
+                    "text": "关闭榜单",
                     "callback_data": self._callback(session.token, "x"),
                 },
             ]
@@ -373,7 +372,7 @@ class TelegramSelectionService:
             ]
             card = notice_format.build_board_selection_card(
                 title=title, selected_ids=session.selected_ids, items=items,
-                link=detail_link, notice=notice,
+                notice=notice,
             )
             rich_payload = card.rich_payload()
             # Web/AppPush consume the structured content; Telegram still needs its
@@ -389,7 +388,7 @@ class TelegramSelectionService:
         title: str,
         text: str,
     ) -> None:
-        """删除原榜单；富文本宿主失败时只编辑，旧宿主保留原回执行为。"""
+        """关闭或失效时清理选片卡，删除失败则尝试在原卡收尾。"""
         if notice_format.supports_rich_plugin_notice():
             if not self._delete_original_message(event_data):
                 if not event_data.get("original_message_id") or not event_data.get("original_chat_id"):
@@ -539,32 +538,43 @@ class TelegramSelectionService:
                 result = self._subscription_service.subscribe(
                     session.profile_id, candidate_id, threshold
                 )
-                if result.success and result.changed:
-                    label = "✅ 已创建"
-                elif result.success:
-                    label = "☑️ 已存在"
+                if result.success:
+                    outcome = "created" if result.changed else "existing"
+                    reason = ""
                 else:
-                    label = f"❌ {_compact_text(result.message, 36) or '订阅失败'}"
+                    outcome, reason = "failed", result.message
             except Exception as error:
-                logger.exception(
-                    "AgentRank Telegram 订阅异常 user=%s candidate=%s",
-                    session.profile_id,
-                    candidate_id,
-                )
-                label = f"❌ {_compact_text(error, 36) or '订阅异常'}"
-            results.append(
-                f"{compact_html(getattr(item, 'title', '') or candidate_id, 48)}　"
-                f"{compact_html(label, 72)}"
-            )
+                outcome, reason = "failed", notice_format.safe_notice_text(error) or "订阅异常"
+                # 只记录脱敏后的异常和原始调用位置。
+                safe_error = RuntimeError(reason)
+                logger.warning("AgentRank Telegram 订阅异常：%s", type(error).__name__,
+                               exc_info=(type(safe_error), safe_error, error.__traceback__))
+            results.append((getattr(item, "title", ""), outcome, reason))
         session.status = "completed"
         self._repository.save_telegram_session(session)
-        text = "<b>本轮订阅处理完成</b>\n\n" + "\n".join(results)
-        self._post_terminal(
-            session,
-            event_data,
-            "榜单中心 · 订阅结果",
-            text,
-        )
+        card = notice_format.build_subscription_receipt_card(results)
+        self._edit_receipt(event_data, card)
+
+    def _edit_receipt(self, event_data: dict[str, Any], card: notice_format.Card) -> None:
+        """仅更新已确认的选片卡，编辑失败也不触发新的投递或订阅。"""
+        message_id = event_data.get("original_message_id")
+        chat_id = event_data.get("original_chat_id")
+        if not message_id or not chat_id:
+            logger.warning("AgentRank 订阅回执缺少原消息身份")
+            return
+        payload = {
+            "channel": NotificationChannel.Telegram, "source": event_data.get("source"),
+            "message_id": message_id, "chat_id": chat_id, "buttons": None,
+        }
+        if notice_format.supports_rich_plugin_notice():
+            payload.update(card.edit_payload())
+        else:
+            payload.update(title=card.title, text=card.render(include_title=False), parse_mode="plain")
+        try:
+            if notice_adapter.edit_telegram_card(self._plugin, payload, allow_chain_edit=True) is not True:
+                logger.warning("AgentRank Telegram 订阅回执未能更新原消息")
+        except Exception:
+            logger.warning("AgentRank Telegram 订阅回执编辑失败", exc_info=True)
 
     def handle_callback(self, event_data: Dict[str, Any]) -> bool:
         """处理 MoviePilot MessageAction 传入的 Telegram 轮播回调。"""
@@ -586,6 +596,8 @@ class TelegramSelectionService:
             if str(event_data.get("userid") or "") != session.telegram_userid:
                 self._post_rejection(event_data, "这不是发送给你的榜单，无法操作。")
                 return True
+            if session.status in {"processing", "completed"}:
+                return True
             if not session.profile_id:
                 session.status = "stale"
                 self._repository.save_telegram_session(session)
@@ -604,14 +616,6 @@ class TelegramSelectionService:
                     event_data,
                     "榜单中心 · 会话已过期",
                     "本轮选择已超过 24 小时，请等待或生成新榜单。",
-                )
-                return True
-            if session.status == "completed":
-                self._post_terminal(
-                    session,
-                    event_data,
-                    "榜单中心 · 已处理",
-                    "本轮订阅已经处理完成，不会重复提交。",
                 )
                 return True
             terminal_messages = {
@@ -685,7 +689,6 @@ class TelegramSelectionService:
                 candidate_id = session.candidate_ids[index]
                 if candidate_id in session.selected_ids:
                     session.selected_ids.remove(candidate_id)
-                    notice = f"已取消 {index + 1:02d}。"
                 else:
                     session.selected_ids.append(candidate_id)
                     session.selected_ids = [
@@ -693,10 +696,8 @@ class TelegramSelectionService:
                         for value in session.candidate_ids
                         if value in session.selected_ids
                     ]
-                    notice = f"已选择 {index + 1:02d}。"
             elif action == "e":
                 session.selected_ids = []
-                notice = "已清空本轮选择。"
             elif action == "d":
                 try:
                     index = int(argument)
@@ -706,7 +707,6 @@ class TelegramSelectionService:
                     candidate_id = session.candidate_ids[index]
                     if candidate_id in session.selected_ids:
                         session.selected_ids.remove(candidate_id)
-                        notice = f"已取消 {index + 1:02d}。"
             elif action in {"p", "n", "s", "b"}:
                 notice = "通知已升级为单页，请直接点击编号选择。"
             elif action == "c":

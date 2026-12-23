@@ -214,7 +214,7 @@ class FakePlugin:
 @pytest.fixture
 def setup_services(monkeypatch):
     """替换三个延迟宿主入口，保留生产适配器和真实领域模型。"""
-    monkeypatch.setattr(importlib.import_module("app.schemas.message"), "Notification", SimpleNamespace)
+    monkeypatch.setattr(importlib.import_module("app.schemas.message"), "Message", SimpleNamespace)
     monkeypatch.setattr(importlib.import_module("app.sdk.config"), "settings", SimpleNamespace(
         MP_DOMAIN=lambda path: "https://mp.example/" + path,
     ))
@@ -320,7 +320,7 @@ def test_missing_sdk_exports_disable_static_types(rich, monkeypatch, missing):
 
 
 def test_static_types_have_no_io_sensitive_data_or_shared_mutability(rich, monkeypatch):
-    """四类声明无需实例，禁止配置、数据、磁盘和网络，并核对独立对象。"""
+    """六类声明无需实例，禁止配置、数据、磁盘和网络，并核对独立对象。"""
     def no_io(*_args, **_kwargs):
         """静态声明触碰外部边界就让实验失败。"""
         pytest.fail("静态通知声明不得读取外部状态")
@@ -332,30 +332,36 @@ def test_static_types_have_no_io_sensitive_data_or_shared_mutability(rich, monke
     monkeypatch.setattr(Path, "open", no_io)
     monkeypatch.setattr(socket, "socket", no_io)
     kinds = AgentRank.get_notification_types()
-    assert len(kinds) == 5
-    assert {item.type for item in kinds} == {
-        "board_summary", "board_selection", "run_failure", "run_retry", "pending_notice",
+    assert len(kinds) == 6
+    assert {item.type: item.name for item in kinds} == {
+        "board_selection": "今日策展", "board_summary": "榜单摘要", "run_failure": "运行异常",
+        "run_retry": "运行重试", "pending_notice": "待办事项", "subscription_receipt": "订阅回执",
     }
     selection = next(item.sample for item in kinds if item.type == "board_selection")
-    assert selection.title == selection.content.title == "今日策展"
-    assert len({id(item.sample) for item in kinds}) == 5
-    assert len({id(item.sample.variables) for item in kinds}) == 5
-    assert len({id(item.sample.content.fields) for item in kinds}) == 5
+    assert selection.title == selection.content.title == "榜单中心·今日策展"
+    assert [field.value for field in selection.content.fields] == ["5 部", "2 部"]
+    assert [block.collapsed for block in selection.content.blocks] == [False] * 5 + [True]
+    assert len({id(item.sample) for item in kinds}) == 6
+    assert len({id(item.sample.variables) for item in kinds}) == 6
+    assert len({id(item.sample.content.fields) for item in kinds}) == 6
     for item in kinds:
         assert isinstance(item, PluginNotificationType)
         assert item.name and item.description
+        assert item.sample.title == item.sample.content.title == "榜单中心·" + item.name
+        assert len(item.name) == 4 and len(item.sample.title) == 9
+        assert all(len(f.label) == 4 and not f.full_width for f in item.sample.content.fields)
         assert item.sample.text == item.sample.content.plain_text()
         assert item.sample.variables == fmt.sanitize_template_vars(item.sample.variables)
         text = repr(item)
         for forbidden in ("http://", "https://", "emby:", "token=", "password=", "userid", "profile_id", "username"):
             assert forbidden not in text.lower()
-    kinds[0].sample.variables["count"] = "污染"
+    kinds[0].sample.variables["total"] = "污染"
     kinds[0].sample.content.fields[0].value = "污染"
     kinds[0].sample.content.blocks.append(NotificationBlock(text="污染"))
     fresh = build_notification_types()
-    assert fresh[0].sample.variables["count"] == "1"
-    assert fresh[0].sample.content.fields[0].value == "1"
-    assert len(fresh[0].sample.content.blocks) == 1
+    assert fresh[0].sample.variables["total"] == "5"
+    assert fresh[0].sample.content.fields[0].value == "5 部"
+    assert len(fresh[0].sample.content.blocks) == 6
 
 
 def test_template_vars_validate_exact_json_types_depth_and_detach_mutable_values():
@@ -475,10 +481,13 @@ def test_summary_fallback_is_one_rich_message_without_reading_routes(rich, setup
     assert set(payload) == RICH_KEYS | {"mtype", "username", "disable_web_page_preview", "title", "text"}
     assert payload["mtype"] is MessageType.Plugin and payload["username"] == "sample-user"
     assert payload["disable_web_page_preview"] is True
-    assert len(payload["rich_content"].blocks) == 5
-    assert "推荐：理由<推荐>&" in payload["text"]
-    assert "简介：简介<故事>&" in payload["text"]
-    assert payload["rich_content"].footer == "请前往 实验助手 手动订阅；此通知不会自动创建订阅。"
+    content = payload["rich_content"]
+    assert len(content.blocks) == 6 and content.blocks[-1].collapsed
+    assert content.blocks[0].text == "理由<推荐>&"
+    assert content.blocks[-1].text.startswith("01　简介<故事>&")
+    assert content.links[0].label == "查看榜单" and content.links[0].url.endswith("/FakePlugin/main")
+    assert content.footer == "请前往榜单中心手动订阅。"
+    assert "运行 ID" not in payload["text"]
 
 
 def test_failure_keeps_retry_buttons_and_pending_fallback_keeps_deep_link(rich, setup_services):
@@ -493,13 +502,14 @@ def test_failure_keeps_retry_buttons_and_pending_fallback_keeps_deep_link(rich, 
     assert_rich(failure, "run_failure")
     assert failure["buttons"] == buttons and failure["username"] == "sample-user"
     assert failure["mtype"] is MessageType.Plugin
-    assert "旧榜单：已保留" in failure["text"] and "故障<原因>&" in failure["text"]
+    assert "原有榜单：已保留" in failure["text"] and "故障<原因>&" in failure["text"]
     assert service.send_pending("sample-user", pending_notice()) is False
     pending = plugin.messages[1]
     assert_rich(pending, "pending_notice")
-    assert pending["link"] == "https://mp.example/#/plugin-app/FakePlugin/main?panel=pending"
-    assert pending["rich_content"].links[0].url == pending["link"]
-    assert "尚未生效" in pending["text"] and "自定义回答" in pending["text"]
+    assert pending["rich_content"].links[0].url == "https://mp.example/#/plugin-app/FakePlugin/main?panel=pending"
+    assert "link" not in pending
+    assert "补充问询" in pending["text"] and "待回答" in pending["text"] and "自定义回答" in pending["text"]
+    assert "后续处理：可重试" in failure["text"]
     for forbidden in ("fixture-secret", "private-actor", "emby:fixture:private", "private.example", "sample-profile"):
         assert forbidden not in repr(plugin.messages)
 
@@ -514,7 +524,7 @@ def retry_notice_session(status, message):
 
 
 @pytest.mark.parametrize("status,body,label,has_buttons", [
-    ("submitted", "正在分析<候选>& token=fixture-secret", "重试中", False),
+    ("submitted", "正在分析<候选>& token=fixture-secret", "进行中", False),
     ("completed", "状态：已完成\n作品<候选>&", "已完成", False),
     ("completed", "状态：已完成（推荐不足）\n作品<候选>&", "已完成（推荐不足）", False),
     ("open", "原因：失败<候选>& token=fixture-secret", "重试失败", True),
@@ -536,10 +546,10 @@ def test_retry_edits_only_original_message_with_structured_html_and_metadata(
     assert f"状态：{label}" in edit["text"]
     assert "&lt;候选&gt;&amp;" in edit["text"] and "<候选>" not in edit["text"]
     assert "fixture-secret" not in edit["text"]
-    if has_buttons:
-        assert "metadata" not in edit
-    else:
-        assert edit["metadata"] == {"telegram_wait_for_edit_interval": True}
+    source = edit["metadata"]["telegram_rich_message"]
+    assert source.startswith("### 榜单中心·运行重试")
+    assert "| 运行状态 |" in source and "fixture-secret" not in source
+    assert ("telegram_wait_for_edit_interval" in edit["metadata"]) is not has_buttons
 
 
 @pytest.mark.parametrize("failure", ["false", "exception", "missing"])
@@ -564,7 +574,8 @@ def test_completed_retry_retains_board_link_buttons(rich, setup_services):
     assert edit["buttons"] == [[{
         "text": "查看榜单", "url": "https://mp.example/#/plugin-app/FakePlugin/main",
     }]]
-    assert "metadata" not in edit
+    assert "telegram_rich_message" in edit["metadata"]
+    assert "telegram_wait_for_edit_interval" not in edit["metadata"]
     assert plugin.chain.posts == plugin.messages == []
 
 
@@ -637,7 +648,8 @@ def test_pending_terminal_only_edits_without_buttons_and_never_posts(rich, setup
     assert "已处理" in edit["text"] and "&lt;处理&gt;&amp;" in edit["text"]
     assert "fixture-secret" not in edit["text"]
     if module_available:
-        assert edit["metadata"] == {"telegram_wait_for_edit_interval": True}
+        assert edit["metadata"]["telegram_wait_for_edit_interval"] is True
+        assert "榜单中心·待办事项" in edit["metadata"]["telegram_rich_message"]
         assert edit["parse_mode"] == "HTML"
     assert plugin.chain.posts == plugin.messages == []
     plugin.chain.edit_result = False
@@ -657,10 +669,11 @@ def test_selection_post_keeps_cover_html_caption_and_five_three_buttons(rich, se
     assert RICH_KEYS.issubset(payload)
     assert payload["notice_type"] == "board_selection"
     assert isinstance(payload["rich_content"], NotificationContent)
-    assert payload["rich_content"].title == payload["title"] == "今日策展"
-    assert payload["rich_content"].fields[0].value == "0 / 5"
-    assert len(payload["rich_content"].blocks) == 5
-    assert "推荐：理由<推荐>&" in payload["rich_content"].blocks[0].text
+    assert payload["rich_content"].title == payload["title"] == "榜单中心·今日策展"
+    assert [f.value for f in payload["rich_content"].fields] == ["5 部", "0 部"]
+    assert len(payload["rich_content"].blocks) == 6
+    assert payload["rich_content"].blocks[0].text == "理由<推荐>&"
+    assert payload["rich_content"].blocks[-1].title == "剧情简介"
     assert payload["template_vars"] == {"selected_count": "0", "total": "5"}
     from app.plugins.agentrank.service.notification_format import caption_units
 
@@ -669,10 +682,10 @@ def test_selection_post_keeps_cover_html_caption_and_five_three_buttons(rich, se
     session.selected_ids = [session.candidate_ids[0]]
     selection._post(session, board(), notice="已选中一部")
     updated = plugin.messages[-1]
-    assert updated["rich_content"].title == updated["title"] == "今日策展"
-    assert updated["rich_content"].fields[0].value == "1 / 5"
-    assert updated["rich_content"].blocks[0].title.startswith("✓")
-    assert updated["rich_content"].blocks[-1].title == "提示"
+    assert updated["rich_content"].title == updated["title"] == "榜单中心·今日策展"
+    assert updated["rich_content"].fields[1].value == "1 部"
+    assert updated["rich_content"].blocks[0].title.endswith("✓")
+    assert updated["rich_content"].blocks[-1].title == "操作提示"
 
 
 def test_confirmation_interaction_success_sends_board_selection_rich_content(rich, setup_services):
@@ -686,9 +699,123 @@ def test_confirmation_interaction_success_sends_board_selection_rich_content(ric
     payload = plugin.messages[0]
     assert payload["notice_type"] == "board_selection"
     assert isinstance(payload["rich_content"], NotificationContent)
-    assert payload["rich_content"].fields[0].value == "0 / 5"
+    assert [f.value for f in payload["rich_content"].fields] == ["5 部", "0 部"]
     assert payload["parse_mode"] == "HTML"
     assert [len(row) for row in payload["buttons"]] == [5, 3]
+
+
+@pytest.mark.parametrize("edit_result", [True, False])
+def test_selected_subscription_receipt_survives_repeat_and_expired_clicks(rich, setup_services, edit_result):
+    """通过真实选择回调验证逐部回执、失败脱敏、重复点击和过期保护。"""
+    plugin, repository, selection, _ = setup_services
+    calls = []
+
+    def subscribe(_profile, candidate, _threshold):
+        """模拟新建、已有和失败三种结果。"""
+        calls.append(candidate)
+        if candidate == "tmdb:3":
+            raise ValueError("无法识别 <媒体> token=private-sample")
+        return SimpleNamespace(success=True, changed=candidate == "tmdb:1")
+
+    selection._subscription_service.subscribe = subscribe
+    plugin.chain.edit_result = edit_result
+    repository.save_board(board())
+    assert selection.start("sample-profile", "sample-user", board())
+    event = {"channel": NotificationChannel.Telegram, "userid": "1001", "source": "Telegram",
+             "original_message_id": 42, "original_chat_id": "1001"}
+    for index in range(3):
+        assert selection.handle_callback({**event, "text": f"ar:sampletoken:t:{index}"})
+        updated = plugin.messages[-1]
+        assert updated["original_message_id"] == 42 and updated["save_history"] is False
+        assert updated["rich_content"].blocks[index].title.endswith("✓")
+        assert updated["rich_content"].blocks[-1].title == "剧情简介"
+        assert updated["buttons"][1][1]["text"] == f"确认订阅（{index + 1}）"
+    confirm = {**event, "text": "ar:sampletoken:c"}
+    assert selection.handle_callback(confirm)
+    assert selection.handle_callback(confirm)
+    selection._now_factory = lambda: NOW.replace(day=22)
+    assert selection.handle_callback(confirm)
+    assert calls == ["tmdb:1", "tmdb:2", "tmdb:3"]
+    assert len(plugin.messages) == 4 and not plugin.chain.posts and not plugin.chain.deletes
+    assert len(plugin.chain.edits) == 1
+    receipt = plugin.chain.edits[0]
+    assert receipt["message_id"] == 42 and receipt["buttons"] is None
+    assert receipt["title"] == "榜单中心·订阅回执" and receipt["title"] not in receipt["text"]
+    assert receipt["metadata"]["telegram_wait_for_edit_interval"] is True
+    source = receipt["metadata"]["telegram_rich_message"]
+    assert "| 处理状态 | **部分完成** | 选择数量 | **3 部** |" in source
+    assert "| 新增订阅 | **1 部** | 已有订阅 | **1 部** |" in source
+    assert "订阅失败 | **1 部**" in source and "失败原因" in source
+    assert "private-sample" not in repr(receipt) and "&lt;媒体&gt;" in source
+    assert repository.load_telegram_session("sampletoken").status == "completed"
+
+
+def test_receipt_compact_success_and_all_failed(rich):
+    """全部新增省略重复标签，全部失败时保留每部的具体原因。"""
+    success = fmt.build_subscription_receipt_card([("甲", "created", ""), ("乙", "created", "")])
+    assert success.fields == (("处理状态", "全部完成", False), ("新增订阅", "2 部", False))
+    assert success.blocks[0][1] == "✅ 甲\n✅ 乙"
+    failed = fmt.build_subscription_receipt_card([("甲", "failed", "无法识别"), ("乙", "failed", "服务超时")])
+    assert failed.variables["failed"] == 2 and failed.variables["status"] == "全部失败"
+    assert failed.blocks[-1] == ("失败原因", "甲 · 无法识别\n乙 · 服务超时", False)
+
+
+def test_retry_stage_count_and_failure_do_not_infer_state_from_titles(rich, setup_services):
+    """进度展示真实阶段，影片标题中的状态词不改变结果。"""
+    plugin, repository, _, _ = setup_services
+    retry = TelegramRunRetryService(plugin, repository, plugin._config, lambda _profile: {}, target_adapter=object())
+    session = retry_notice_session("submitted", "状态：重试中\n当前阶段：候选筛选\n阶段：筛选作品")
+    assert retry._edit_card(session)
+    assert "当前阶段 | **候选筛选**" in plugin.chain.edits[-1]["metadata"]["telegram_rich_message"]
+    session.status = "completed"
+    session.message = "状态：已完成\n运行 ID：private-run\n推荐：1 条\n01　推荐不足"
+    assert retry._edit_card(session)
+    message, options = plugin.chain.posts[-1]
+    assert options == {"_strict_delivery": True}
+    assert message.original_message_id == "42" and message.original_chat_id == "1001"
+    assert message.source == "Telegram" and message.save_history is False
+    assert message.buttons[0][0]["text"] == "查看榜单"
+    assert [f.value for f in message.rich_content.fields] == ["已完成", "1 部"]
+    assert message.rich_content.blocks[0].collapsed and message.rich_content.blocks[0].title == "本轮榜单"
+    assert "private-run" not in message.text and "已完成（推荐不足）" not in message.text
+    session.status = "open"
+    session.message = failure_notice_text("ranking_validation_failed", "r", "结果无效", True)
+    assert retry._edit_card(session)
+    edit = plugin.chain.edits[-1]
+    assert edit["buttons"] and "异常阶段：智能排序" in edit["text"] and "异常原因" in edit["text"]
+
+
+def test_retry_list_without_structured_edit_falls_back_to_same_message(rich, setup_services):
+    """结构化更新失败只编辑同一条，不再次发送或重复执行任务。"""
+    plugin, repository, _, _ = setup_services
+    plugin.chain.post_result = False
+    retry = TelegramRunRetryService(
+        plugin, repository, plugin._config, lambda _profile: pytest.fail(), target_adapter=object(),
+    )
+    session = retry_notice_session("completed", "状态：已完成\n推荐：1 条\n01　星际穿越")
+    assert retry._edit_card(session)
+    assert len(plugin.chain.posts) == len(plugin.chain.edits) == 1 and not plugin.messages
+    assert plugin.chain.edits[-1]["message_id"] == "42"
+    assert "星际穿越" in plugin.chain.edits[-1]["metadata"]["telegram_rich_message"]
+    assert retry._edit_card(session)
+    assert len(plugin.chain.edits) == len(plugin.chain.posts) == 1
+
+
+def test_config_error_and_admin_task_only_offer_valid_actions(rich, setup_services):
+    """配置错误不发无效重试，管理员待办只开放详情入口。"""
+    plugin, _, selection, _ = setup_services
+    service = NotificationService(plugin, retry_service=SimpleNamespace(create_buttons=lambda *_: pytest.fail()))
+    service.send_failure("sample-user", "permission_error", "run", "无权限", True, "profile")
+    assert "按钮" not in plugin.messages[0]["text"] and "buttons" not in plugin.messages[0]
+    assert "后续处理：检查配置" in plugin.messages[0]["text"]
+    notice = PendingNotice(item=PendingCenterItem(
+        item_type="command", item_id="example", profile_id="sample-profile", title="操作确认",
+        summary="修改权重", created_at=NOW.isoformat(), status="pending_confirmation", requires_superuser=True,
+    ), actor_id="sample-actor")
+    assert selection.start_pending(username="sample-user", notice=notice, detail_link="https://mp.example/main")
+    direct = plugin.chain.direct[-1]
+    assert direct.buttons == [[{"text": "查看详情", "url": "https://mp.example/main"}]]
+    assert "管理员" in direct.text and "操作内容" in direct.text
 
 
 def test_telegram_sources_filter_switches_and_keep_monkeypatch_facade(setup_services, monkeypatch):
