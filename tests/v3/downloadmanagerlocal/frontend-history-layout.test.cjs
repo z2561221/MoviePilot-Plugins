@@ -94,6 +94,23 @@ test('fixed tools and summary reserve space above outlined floating filter label
   assert.equal(layoutRules.find(rule => rule.selector === '.dm-history-scroll' && rule.parent.name === 'container').values['padding-block'], '0 8px')
 })
 
+test('desktop reseed filters fit the complete date and all four controls before wrapping', () => {
+  const file = 'ReseedTask.vue'
+  const { descriptor } = compiler.parse(readFileSync(resolve(frontend, 'src/components', file), 'utf8'))
+  const grid = styleRules(descriptor.styles[0].content, file).filter(rule => rule.selector === '.dm-ui .dm-reseed-filters')
+  const desktop = grid.find(rule => rule.parent.type === 'root').values
+  const compact = grid.find(rule => rule.parent.name === 'container')
+  const widths = [...desktop['grid-template-columns'].matchAll(/([0-9]+)px/g)].map(match => Number(match[1]))
+  assert.equal(widths.length, 4)
+  // Vuetify: calendar and arrow, outer and input padding, arrow and selection margins.
+  const chrome = 2 * 24 + 2 * 12 + 2 * 6 + 4 + 2
+  const date = formatHistoryTime('2026-12-23 04:59:00').split(' ')[0]
+  assert(widths[0] - chrome >= date.length * 11, 'reserve room for a bold YYYY-MM-DD at 16px')
+  const minimum = widths.reduce((sum, width) => sum + width) + 3 * parseFloat(desktop.gap)
+  assert(minimum <= Number(compact.parent.params.match(/max-width: ([0-9]+)px/)[1]))
+  assert.equal(compact.values['grid-template-columns'], 'repeat(2, minmax(0, 1fr))')
+})
+
 test('history dates stay zero-padded in Shanghai and action tracks retain stable widths', () => {
   assert.equal(formatHistoryTime('2026-01-02T00:03:04Z'), '2026-01-02 08:03:04')
   assert.equal(formatHistoryTime(Date.parse('2026-01-02T00:03:04Z') / 1000), '2026-01-02 08:03:04')

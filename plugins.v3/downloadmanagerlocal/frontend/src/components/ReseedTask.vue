@@ -481,7 +481,7 @@ defineExpose({ refresh, refreshing: computed(() => history.state.loading), handl
 .dm-reseed-reason small { font-size: 11px; color: rgba(var(--v-theme-on-surface), .58); }
 .dm-reseed-detail-heading { margin-top: 8px; font-size: 12px; font-weight: 600; }
 .dm-history-facts .dm-reseed-message { white-space: pre-wrap; }
-.dm-ui .dm-reseed-filters { display: grid; grid-template-columns: 168px minmax(128px, .85fr) minmax(162px, 1fr) minmax(195px, 1.5fr); gap: 10px; flex: 1 1 100%; min-width: 0; width: 100%; }
+.dm-ui .dm-reseed-filters { display: grid; grid-template-columns: 216px minmax(128px, .85fr) minmax(162px, 1fr) minmax(195px, 1.5fr); gap: 10px; flex: 1 1 100%; min-width: 0; width: 100%; }
 .dm-ui .dm-reseed-filters > :deep(.v-input), .dm-ui .dm-reseed-filters :deep(.v-input__control),
 .dm-ui .dm-reseed-filters :deep(.v-field) { min-width: 0; width: 100%; }
 .dm-ui .dm-reseed-filters :deep(.v-field__input) { min-width: 0; min-height: 40px; flex-wrap: nowrap; }
