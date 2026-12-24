@@ -345,7 +345,7 @@ def test_static_types_have_no_io_sensitive_data_or_shared_mutability(rich, monke
     selection = next(item.sample for item in kinds if item.type == "board_selection")
     assert selection.title == selection.content.title == "榜单中心·今日策展"
     assert [field.value for field in selection.content.fields] == ["5 部", "2 部"]
-    assert [block.collapsed for block in selection.content.blocks] == [False] * 5 + [True]
+    assert [block.collapsed for block in selection.content.blocks] == [False] * 5
     assert len({id(item.sample) for item in kinds}) == 6
     assert len({id(item.sample.variables) for item in kinds}) == 6
     assert len({id(item.sample.content.fields) for item in kinds}) == 6
@@ -372,7 +372,7 @@ def test_static_types_have_no_io_sensitive_data_or_shared_mutability(rich, monke
     fresh = build_notification_types()
     assert fresh[0].sample.variables["total"] == "5"
     assert fresh[0].sample.content.fields[0].value == "5 部"
-    assert len(fresh[0].sample.content.blocks) == 6
+    assert len(fresh[0].sample.content.blocks) == 5
 
 
 def test_template_vars_validate_exact_json_types_depth_and_detach_mutable_values():
@@ -495,8 +495,8 @@ def test_summary_fallback_is_one_rich_message_without_reading_routes(rich, setup
     assert payload["mtype"] is MessageType.Plugin and payload["username"] == "sample-user"
     assert payload["disable_web_page_preview"] is True
     source = payload["rich_message"]
-    assert '<blockquote expandable><b>剧情简介</b>' in source
-    assert "理由&lt;推荐&gt;&amp;" in source and "01　简介&lt;故事&gt;&amp;" in source
+    assert '<blockquote>推荐：理由&lt;推荐&gt;&amp;<br>简介：简介&lt;故事&gt;&amp;</blockquote>' in source
+    assert source.count('<blockquote>') == 5 and '<blockquote expandable>' not in source
     assert '/FakePlugin/main">查看榜单</a>' in source
     assert '<footer>请前往榜单中心手动订阅。</footer>' in source
     assert "运行 ID" not in payload["text"]
@@ -685,9 +685,9 @@ def test_selection_post_keeps_cover_html_caption_and_five_three_buttons(rich, se
     assert source.startswith('<img src="https://image.example/backdrop.jpg"><h3>榜单中心·今日策展</h3>')
     assert '<td>推荐数量</td><td><b>5 部</b></td><td>已选数量</td><td><b>0 部</b></td>' in source
     assert source.count('<a href="https://www.themoviedb.org/movie/') == 5
-    assert '<h3><a href="https://www.themoviedb.org/movie/1">01　作品&lt;1&gt;&amp;😀</a></h3>' in source
-    assert '<p>理由&lt;推荐&gt;&amp;</p>' in source
-    assert '<blockquote expandable><b>剧情简介</b>' in source
+    assert '<p><b><a href="https://www.themoviedb.org/movie/1">01　作品&lt;1&gt;&amp;😀</a></b></p>' in source
+    assert '<blockquote>推荐：理由&lt;推荐&gt;&amp;<br>简介：简介&lt;故事&gt;&amp;</blockquote>' in source
+    assert source.count('<blockquote>') == 5 and '<blockquote expandable>' not in source
     assert payload["template_vars"] == {"selected_count": "0", "total": "5"}
     from app.plugins.agentrank.service.notification_format import caption_units
 
@@ -698,7 +698,7 @@ def test_selection_post_keeps_cover_html_caption_and_five_three_buttons(rich, se
     updated = plugin.messages[-1]
     assert updated["title"] == "榜单中心·今日策展"
     assert '<td>已选数量</td><td><b>1 部</b></td>' in updated["rich_message"]
-    assert '01　作品&lt;1&gt;&amp;😀　✓</a></h3>' in updated["rich_message"]
+    assert '01　作品&lt;1&gt;&amp;😀　✓</a></b></p>' in updated["rich_message"]
     assert '<h3>操作提示</h3><p>已选中一部</p>' in updated["rich_message"]
 
 
@@ -742,8 +742,8 @@ def test_selected_subscription_receipt_survives_repeat_and_expired_clicks(rich, 
         assert selection.handle_callback({**event, "text": f"ar:sampletoken:t:{index}"})
         updated = plugin.messages[-1]
         assert updated["original_message_id"] == 42 and updated["save_history"] is False
-        assert f'{index + 1:02d}　作品&lt;{index + 1}&gt;&amp;😀　✓</a></h3>' in updated["rich_message"]
-        assert '<blockquote expandable><b>剧情简介</b>' in updated["rich_message"]
+        assert f'{index + 1:02d}　作品&lt;{index + 1}&gt;&amp;😀　✓</a></b></p>' in updated["rich_message"]
+        assert updated["rich_message"].count('<blockquote>') == 5
         assert updated["buttons"][1][1]["text"] == f"确认订阅（{index + 1}）"
     confirm = {**event, "text": "ar:sampletoken:c"}
     assert selection.handle_callback(confirm)

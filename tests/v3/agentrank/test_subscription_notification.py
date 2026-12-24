@@ -292,7 +292,8 @@ def test_notification_confirmation_sends_summary_without_subscription_dependency
     if rich_notifications:
         message = plugin.messages[0]
         assert message["title"] == "榜单中心·榜单摘要"
-        assert message["text"].count("悬疑迷局层层牵出尘封往事与真相") == 1
+        assert "推荐：悬疑迷局层层牵出尘封往事与真相" in message["text"]
+        assert "简介：悬疑迷局层层牵出尘封往事与真相" in message["text"]
         assert "01　One" in message["text"] and "手动订阅" in message["text"]
         return
     assert plugin.messages[0]["parse_mode"] == "plain"
@@ -327,7 +328,8 @@ def test_notification_confirmation_compacts_long_or_multiline_fields(rich_notifi
     assert "```" not in text
     if rich_notifications:
         assert "01　A_B [Test] (2025)!" in text
-        assert text.count("第一行 第二行 间隔") == 1
+        assert "推荐：第一行 第二行 间隔" in text
+        assert "简介：第一行 第二行 间隔" in text
     else:
         assert "10. A_B [Test] (2025)!" in text
         assert "推荐：第一行 第二行 间隔" in text

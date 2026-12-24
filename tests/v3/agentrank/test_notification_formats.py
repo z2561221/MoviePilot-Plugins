@@ -115,7 +115,8 @@ def test_summary_routes_html_only_to_telegram_and_saves_plain_history(monkeypatc
         assert message["rich_content"] is None
         assert message["rich_message_format"] == "html"
         assert "A < B & C" in message["text"] and "<b>" not in message["text"]
-        assert '<blockquote expandable><b>剧情简介</b>' in message["rich_message"]
+        assert '<blockquote>推荐：值得看 &lt;很好&gt;<br>简介：完整简介</blockquote>' in message["rich_message"]
+        assert '<blockquote expandable>' not in message["rich_message"]
         return
     assert len(messages) == 3
     telegram, wechat, history = messages

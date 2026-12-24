@@ -209,7 +209,7 @@ class Card:
         return payload
 
     def telegram_html_source(self):
-        """片名独立成链接标题，理由展开、简介折叠，所有动态文字只作文本节点。"""
+        """普通字号的片名链接独立显示，每部推荐和简介保留在自己的说明框。"""
         def escaped(value):
             """转义普通文本与换行，不接收预先拼接的动态 HTML。"""
             return html.escape(str(value), quote=False).replace("\n", "<br>")
@@ -231,7 +231,9 @@ class Card:
             heading = escaped(title)
             if url and _links(url):
                 heading = f'<a href="{html.escape(url, quote=True)}">{heading}</a>'
-            if collapsed:
+            if index < len(self.block_links):
+                block = f"<p><b>{heading}</b></p><blockquote>{escaped(body)}</blockquote>"
+            elif collapsed:
                 block = f"<blockquote expandable><b>{heading}</b><br>{escaped(body)}</blockquote>"
             else:
                 block = f"<h3>{heading}</h3><p>{escaped(body)}</p>"
@@ -354,9 +356,8 @@ def _tmdb_link(item, index, title):
 
 
 def _board_blocks(items, selected=()):
-    """按榜单顺序保存片名和理由，链接位置与各自段落一一对应。"""
+    """片名与链接一一对应，推荐和简介留在每部作品自己的说明段落中。"""
     blocks = []
-    summaries = []
     links = []
     selected_count = 0
     for index, item in enumerate(items, 1):
@@ -375,11 +376,10 @@ def _board_blocks(items, selected=()):
             selected_count += 1
         summary = _text(value("summary"), 160)
         reason = _text(value("reason"), 160) or summary or "暂无推荐理由"
-        blocks.append((heading, reason, False))
-        if summary and summary != reason:
-            summaries.append(f"{index:02d}　{summary}")
-    if summaries:
-        blocks.append(("剧情简介", "\n".join(summaries), True))
+        body = f"推荐：{reason}"
+        if summary:
+            body += f"\n简介：{summary}"
+        blocks.append((heading, body, False))
     return tuple(blocks), selected_count, tuple(links)
 
 

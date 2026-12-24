@@ -31,7 +31,7 @@ class TitleParser(HTMLParser):
 
 @pytest.mark.parametrize("kind", ["board_selection", "board_summary"])
 def test_board_titles_are_links_above_each_reason_after_host_restore(kind):
-    """正式正文经过宿主消息序列化仍保持逐部片名链接与折叠简介。"""
+    """宿主恢复后片名为普通字号链接，每部推荐和简介仍在独立说明框。"""
     if not fmt.supports_rich_plugin_notice():
         pytest.skip("此宿主没有结构化通知 SDK")
     from app.adapters.external.telegram import telegram_notification_rich_payload
@@ -61,11 +61,15 @@ def test_board_titles_are_links_above_each_reason_after_host_restore(kind):
     assert [url for url, _ in parser.links] == [
         "https://www.themoviedb.org/movie/1", "https://www.themoviedb.org/tv/2",
     ]
-    assert all("h3" in parents and not {"table", "blockquote"}.intersection(parents)
+    assert all("b" in parents and not {"h1", "h2", "h3", "table", "blockquote"}.intersection(parents)
                for _, parents in parser.links)
     assert source.index("电影 &lt;甲&gt;&amp;") < source.index("理由甲 &lt;安全&gt;") < source.index("剧集乙")
-    assert source.index("剧集乙") < source.index("理由乙") < source.index("剧情简介")
-    assert "<blockquote expandable>" in source
+    assert source.index("理由甲 &lt;安全&gt;") < source.index("简介甲") < source.index("剧集乙")
+    assert source.index("剧集乙") < source.index("理由乙") < source.index("简介乙")
+    assert source.count("<blockquote>") == 2
+    assert "<blockquote>推荐：理由甲 &lt;安全&gt;<br>简介：简介甲</blockquote>" in source
+    assert "<blockquote>推荐：理由乙<br>简介：简介乙</blockquote>" in source
+    assert "<blockquote expandable>" not in source
     if kind == "board_selection":
         assert "2026　✓" in source
     preview = Message(ctype=ContentType.PluginMessage, channel=NotificationChannel.Telegram,
@@ -97,7 +101,7 @@ def test_board_html_keeps_unlinked_titles_and_escapes_dynamic_text():
         {"title": "<script>片名</script>", "reason": "<a href='bad'>推荐</a>", "summary": "简介"},
     ])
     source = card.telegram_html_source()
-    assert "<h3>01　&lt;script&gt;片名&lt;/script&gt;</h3>" in source
+    assert "<p><b>01　&lt;script&gt;片名&lt;/script&gt;</b></p>" in source
     assert html.escape("<a href='bad'>推荐</a>", quote=False) in source
     assert "<script>" not in source and '<a href="bad"' not in source
 
@@ -113,5 +117,7 @@ def test_static_board_sample_title_override_keeps_links_and_plain_data():
     content = replace(sample.content, title="自定义标题")
     source = content.render(NotificationTextFormat.RICH_HTML)
     assert source.startswith("<h3>自定义标题</h3>")
-    assert source.count('<h3><a href="https://www.themoviedb.org/movie/') == 5
+    assert source.count('<p><b><a href="https://www.themoviedb.org/movie/') == 5
+    assert source.count("<blockquote>") == 5
+    assert "<blockquote expandable>" not in source
     assert set(content.to_dict()) == {"title", "fields", "blocks", "links"}
