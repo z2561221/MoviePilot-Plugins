@@ -116,7 +116,7 @@ def test_first_entry_sends_once_after_storage_and_reentry_has_new_cycle(plugin):
         assert "parse_mode" not in message
     else:
         assert message["parse_mode"] == "plain"
-    assert message["title"] == "⏳ 同名剧集 (2026) S02 · 订阅待定"
+    assert message["title"] == "⏳ 同名剧集 (2026) S02｜豆瓣中心·订阅待定"
     assert all(text in message["text"] for text in ("类型：剧集", "季号：S02", "榜单：即将上映", "待定期：3 天", "到期：", "TMDB:42"))
     assert "结果说明" not in message["text"]
     assert message["userid"] == "123456" and message["source"] == ROUTE["name"]

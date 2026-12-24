@@ -316,17 +316,6 @@ def _format_vote(vote_average) -> str:
     return f'⭐ {formatted}/10'
 
 
-def _format_episodes(media_type, episode_count) -> str:
-    """仅对剧集且存在有效正集数时生成集数展示文案。"""
-    if media_kind(media_type) != 'tv' or episode_count in (None, '') or isinstance(episode_count, bool):
-        return ''
-    try:
-        count = int(episode_count)
-    except (TypeError, ValueError):
-        return ''
-    return f'共 {count} 集' if count > 0 else ''
-
-
 def _normalize_list_items(values, limit) -> list[str]:
     """从列表或分隔字符串中去重提取有序文本条目。"""
     if isinstance(values, str):
@@ -426,15 +415,15 @@ def _observation_links(*, media_type, douban_id='', tmdb_id='', imdb_id='', bang
 
 
 def build_observation_entry_card(*, title, rank_name, days, deadline, media_type=None, season=None, link='',
-                                 year='', category='', vote_average=None, episode_count=None,
+                                 year='', category='', vote_average=None,
                                  networks=(), genres=(), actors=(), overview='', image='',
                                  douban_id='', tmdb_id='', imdb_id='', bangumi_id='', source_link=''):
-    """对齐宿主添加订阅富文本卡片样式，展示待定影视详情、豆瓣跳转链接与折叠简介。"""
+    """对齐宿主添加订阅富文本卡片样式，保留插件来源标识、剧集季号与豆瓣跳转链接。"""
     title_year = _format_title_year(title, year)
-    season_tag = _format_season_tag(season)
-    heading = f'{title_year} {season_tag}' if season_tag else title_year
+    explicit_season_tag = _format_season_tag(season)
+    display_season_tag = explicit_season_tag or ('S01' if media_kind(media_type) == 'tv' else '')
+    heading = f'{title_year} {explicit_season_tag}' if explicit_season_tag else title_year
     type_category = _format_type_category(media_type, category)
-    episodes_text = _format_episodes(media_type, episode_count)
     vote_text = _format_vote(vote_average)
     networks_text = _format_networks(networks)
     genres_text = _format_genres(genres)
@@ -452,8 +441,7 @@ def build_observation_entry_card(*, title, rank_name, days, deadline, media_type
 
     short_rows = (
         ('类型', type_category),
-        ('季号', season_tag),
-        ('集数', episodes_text),
+        ('季号', display_season_tag),
         ('评分', vote_text),
         ('平台', networks_text),
         ('榜单', clean_rank),
@@ -480,12 +468,11 @@ def build_observation_entry_card(*, title, rank_name, days, deadline, media_type
         'year': field(year, 12),
         'title_year': title_year,
         'season': season if type(season) is int else None,
-        'season_fmt': season_tag,
+        'season_fmt': display_season_tag,
         'media_type': media_kind(media_type),
         'category': field(category, 60),
         'vote_average': float(vote_average) if isinstance(vote_average, (int, float))
         and not isinstance(vote_average, bool) and math.isfinite(vote_average) and vote_average > 0 else None,
-        'episode_count': int(episode_count) if type(episode_count) is int and episode_count > 0 else None,
         'networks': networks_text,
         'genres': genres_text,
         'actors': actors_text,
@@ -502,7 +489,7 @@ def build_observation_entry_card(*, title, rank_name, days, deadline, media_type
         'status': 'observing',
     }
     return Card(
-        title=f'⏳ {heading} · 订阅待定',
+        title=f'⏳ {heading}｜豆瓣中心·订阅待定',
         notice_type='observation_entry',
         fields=card_fields,
         blocks=card_blocks,

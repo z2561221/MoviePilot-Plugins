@@ -161,7 +161,7 @@ def test_five_static_samples_have_no_io_and_no_shared_state(rich, monkeypatch):
     }
     names = ['订阅待定', '待定回执', '观影同步', '想看同步', '账号告警']
     assert [item.name for item in kinds] == names
-    assert kinds[0].sample.title == '⏳ 流浪地球3 (2027) · 订阅待定'
+    assert kinds[0].sample.title == '⏳ 流浪地球3 (2027)｜豆瓣中心·订阅待定'
     assert [item.sample.title for item in kinds[1:]] == [f'豆瓣中心·{name}' for name in names[1:]]
     assert len({id(item.sample) for item in kinds}) == 5
     for item in kinds:
@@ -273,7 +273,7 @@ def test_all_five_business_notifications_reach_rich_host(rich, plugin, monkeypat
     send_notice(plugin)
     entry = plugin.messages[0]
     assert_rich(entry, 'observation_entry')
-    assert entry['title'] == '⏳ 同名剧集 (2026) S02 · 订阅待定'
+    assert entry['title'] == '⏳ 同名剧集 (2026) S02｜豆瓣中心·订阅待定'
     assert '类型：剧集' in entry['text'] and '季号：S02' in entry['text'] and '待定期：3 天' in entry['text']
     assert entry['rich_content'].blocks == []
     assert entry['source'] == ROUTE['name'] and entry['userid'] == '123456'
@@ -323,23 +323,23 @@ def test_all_five_business_notifications_reach_rich_host(rich, plugin, monkeypat
 def test_observation_entry_card_matches_host_subscribe_style_with_douban_link_and_cover(rich):
     card = fmt.build_observation_entry_card(
         title='明日乐园', year='2026', media_type='tv', category='剧集/国产剧', season=0,
-        episode_count=24, vote_average=8.2, networks=[{'name': 'Tencent Video'}, {'name': 'Netflix'}],
+        vote_average=8.2, networks=[{'name': 'Tencent Video'}, {'name': 'Netflix'}],
         genres=[{'name': '悬疑'}, {'name': '奇幻'}], actors=['演员甲', '演员乙', '演员丙'],
         overview='<b>第一行</b>\n第二行简介内容。',
         image='https://image.tmdb.org/t/p/original/cover.jpg',
         source_link='https://www.douban.com/doubanapp/dispatch/movie/36449422',
         tmdb_id='294484', imdb_id='TT37626996', rank_name='实时热门', days=2, deadline='2026-12-26 20:45',
     )
-    assert card.title == '⏳ 明日乐园 (2026) S00 · 订阅待定'
+    assert card.title == '⏳ 明日乐园 (2026) S00｜豆瓣中心·订阅待定'
     assert card.image == 'https://image.tmdb.org/t/p/original/cover.jpg'
     content = card.content()
     assert [(f.label, f.value, f.full_width) for f in content.fields] == [
         ('类型', '剧集 · 国产剧', False), ('季号', 'S00', False),
-        ('集数', '共 24 集', False), ('评分', '⭐ 8.2/10', False),
-        ('平台', '腾讯视频 · 网飞', False), ('榜单', '实时热门', False),
-        ('待定期', '2 天', False), ('到期', '2026-12-26 20:45', False),
+        ('评分', '⭐ 8.2/10', False), ('平台', '腾讯视频 · 网飞', False),
+        ('榜单', '实时热门', False), ('待定期', '2 天', False), ('到期', '2026-12-26 20:45', False),
         ('题材', '悬疑 · 奇幻', True), ('参演', '演员甲 / 演员乙 / 演员丙', True),
     ]
+    assert '集数' not in {f.label for f in content.fields}
     assert [(l.label, l.url) for l in content.links] == [
         ('豆瓣:36449422', 'https://movie.douban.com/subject/36449422/'),
         ('TMDB:294484', 'https://www.themoviedb.org/tv/294484'),
@@ -351,12 +351,21 @@ def test_observation_entry_card_matches_host_subscribe_style_with_douban_link_an
     assert content.blocks[0].collapsed is True
     assert card.variables['douban_url'] == 'https://movie.douban.com/subject/36449422/'
 
+    # 剧集未指定季号时卡片默认展示 S01，但底层 variables['season'] 仍忠实保留 None；电影不展示季号。
+    default_tv = fmt.build_observation_entry_card(
+        title='明日乐园', year='2026', media_type='tv', rank_name='实时热门', days=2, deadline='2026-12-26 20:45',
+    )
+    assert default_tv.title == '⏳ 明日乐园 (2026)｜豆瓣中心·订阅待定'
+    assert dict((f.label, f.value) for f in default_tv.content().fields)['季号'] == 'S01'
+    assert default_tv.variables['season'] is None and default_tv.variables['season_fmt'] == 'S01'
+
     # 豆瓣防盗链图床不得直接作为 Telegram 远程拉图封面。
     douban_cover = fmt.build_observation_entry_card(
-        title='测试片', rank_name='电影口碑', days=2, deadline='2026-12-26 20:45',
+        title='测试片', media_type='movie', rank_name='电影口碑', days=2, deadline='2026-12-26 20:45',
         image='https://img9.doubanio.com/view/photo/m_ratio_poster/public/p1.webp',
     )
     assert douban_cover.image == ''
+    assert '季号' not in {f.label for f in douban_cover.content().fields}
 
 
 def test_observation_notice_supplements_tmdb_cover_and_douban_overview(rich, plugin):
@@ -396,6 +405,8 @@ def test_observation_notice_supplements_tmdb_cover_and_douban_overview(rich, plu
     assert sent['image'] == 'https://image.tmdb.org/t/p/original/bg.jpg'
     fields = {f.label: f.value for f in sent['rich_content'].fields}
     assert fields['类型'] == '剧集 · 国产剧'
+    assert fields['季号'] == 'S01'
+    assert '集数' not in fields
     assert fields['平台'] == '腾讯视频'
     assert fields['评分'] == '⭐ 7.9/10'
     assert fields['题材'] == '悬疑 · 奇幻'

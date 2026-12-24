@@ -45,33 +45,6 @@ def _extract_names(values, limit: int) -> list[str]:
     return result
 
 
-def _extract_episode_count(mediainfo, season=None) -> int:
-    """优先按目标季号提取季集数，缺失时回退剧集总集数。"""
-    if mediainfo is None:
-        return 0
-    season_info = getattr(mediainfo, "season_info", None)
-    if season is not None and isinstance(season_info, (list, tuple)):
-        try:
-            target = int(season)
-        except (TypeError, ValueError):
-            target = None
-        if target is not None:
-            for info in season_info:
-                number = info.get("season_number") if isinstance(info, dict) else getattr(info, "season_number", None)
-                count = info.get("episode_count") if isinstance(info, dict) else getattr(info, "episode_count", None)
-                if number == target and isinstance(count, int) and count > 0:
-                    return count
-    total = getattr(mediainfo, "number_of_episodes", None)
-    if isinstance(total, int) and total > 0:
-        return total
-    if isinstance(season_info, (list, tuple)) and len(season_info) == 1:
-        info = season_info[0]
-        count = info.get("episode_count") if isinstance(info, dict) else getattr(info, "episode_count", None)
-        if isinstance(count, int) and count > 0:
-            return count
-    return 0
-
-
 def _safe_media_url(value) -> str:
     """只返回非防盗链的安全 http(s) 图片地址，过滤易 403 的豆瓣图床。"""
     url = str(value or "").strip()
@@ -101,7 +74,7 @@ def _media_image_urls(mediainfo) -> tuple[str, str]:
     return backdrop, poster
 
 
-def _collect_media_metadata(mediainfo, *, season=None, raw=None) -> dict:
+def _collect_media_metadata(mediainfo, *, raw=None) -> dict:
     """把媒体对象的轻量通知展示信息提取为有界纯数据，不保存对象引用。"""
     data = {}
     if mediainfo is not None:
@@ -128,9 +101,6 @@ def _collect_media_metadata(mediainfo, *, season=None, raw=None) -> dict:
         vote = getattr(mediainfo, "vote_average", None)
         if isinstance(vote, (int, float)) and not isinstance(vote, bool) and vote > 0:
             data["vote_average"] = round(float(vote), 1)
-        episodes = _extract_episode_count(mediainfo, season=season)
-        if episodes > 0:
-            data["episode_count"] = episodes
         networks = _extract_names(getattr(mediainfo, "networks", None), 2)
         if networks:
             data["networks"] = networks
@@ -157,7 +127,7 @@ def _collect_media_metadata(mediainfo, *, season=None, raw=None) -> dict:
 def _merge_notice_metadata(target: dict, extra: dict, *, prefer_chinese_genres: bool = False) -> None:
     """将补全得到的展示字段写入目标字典，不覆盖已有安全背景图或更完整文本。"""
     for key in ("backdrop", "poster", "category", "imdb_id", "tmdb_id", "douban_id",
-                "bangumi_id", "episode_count", "networks", "actors", "overview"):
+                "bangumi_id", "networks", "actors", "overview"):
         value = extra.get(key)
         if value and not target.get(key):
             target[key] = value
@@ -238,7 +208,7 @@ def _supplement_notice_media(plugin, item: dict) -> dict:
         try:
             tmdb_media = recognize_media(chain, meta=meta, mtype=mtype, media_source=MediaSource.TMDB, media_id=tmdb_id)
             if tmdb_media is not None:
-                _merge_notice_metadata(enriched, _collect_media_metadata(tmdb_media, season=season))
+                _merge_notice_metadata(enriched, _collect_media_metadata(tmdb_media))
         except (AttributeError, LookupError, OSError, RuntimeError, TypeError, ValueError) as error:
             logger.debug(f"豆瓣中心：待定通知补查 TMDB 元数据跳过（{type(error).__name__}）")
 
@@ -257,7 +227,7 @@ def _supplement_notice_media(plugin, item: dict) -> dict:
             )
             if douban_media is not None:
                 _merge_notice_metadata(
-                    enriched, _collect_media_metadata(douban_media, season=season), prefer_chinese_genres=True,
+                    enriched, _collect_media_metadata(douban_media), prefer_chinese_genres=True,
                 )
         except (AttributeError, LookupError, OSError, RuntimeError, TypeError, ValueError) as error:
             logger.debug(f"豆瓣中心：待定通知补查豆瓣元数据跳过（{type(error).__name__}）")
@@ -280,7 +250,6 @@ def build_observation_card_for_item(plugin, item: dict, *, rank_name: str = "", 
         media_type=source_item.get("media_type"),
         category=source_item.get("category") or "",
         vote_average=source_item.get("vote_average"),
-        episode_count=source_item.get("episode_count"),
         networks=source_item.get("networks") or (),
         genres=source_item.get("genres") or (),
         actors=source_item.get("actors") or (),
@@ -338,7 +307,7 @@ def enrich_observation(history, unique, rank, raw, mediainfo, meta, *, year, air
         for key in ("bangumiid", "bangumi_id", "doubanid", "douban_id"):
             if raw.get(key) not in (None, ""):
                 item[key] = raw[key]
-        _merge_notice_metadata(item, _collect_media_metadata(mediainfo, season=season, raw=raw))
+        _merge_notice_metadata(item, _collect_media_metadata(mediainfo, raw=raw))
         return
 
 
