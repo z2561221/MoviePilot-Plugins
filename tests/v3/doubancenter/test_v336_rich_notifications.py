@@ -76,6 +76,7 @@ class NotificationContent:
 class PluginNotificationSample:
     title: str
     text: str = None
+    image: str = None
     content: NotificationContent = None
     variables: dict = field(default_factory=dict)
 
@@ -160,7 +161,8 @@ def test_five_static_samples_have_no_io_and_no_shared_state(rich, monkeypatch):
     }
     names = ['订阅待定', '待定回执', '观影同步', '想看同步', '账号告警']
     assert [item.name for item in kinds] == names
-    assert [item.sample.title for item in kinds] == [f'豆瓣中心·{name}' for name in names]
+    assert kinds[0].sample.title == '⏳ 流浪地球3 (2027) · 订阅待定'
+    assert [item.sample.title for item in kinds[1:]] == [f'豆瓣中心·{name}' for name in names[1:]]
     assert len({id(item.sample) for item in kinds}) == 5
     for item in kinds:
         assert isinstance(item, PluginNotificationType)
@@ -169,13 +171,23 @@ def test_five_static_samples_have_no_io_and_no_shared_state(rich, monkeypatch):
         assert item.sample.content.footer is None
         assert '来源：豆瓣中心' not in item.sample.text
         assert item.sample.variables == fmt.sanitize_template_vars(item.sample.variables)
+    for item in kinds[1:]:
         assert not any(row.full_width for row in item.sample.content.fields)
         assert all(block.title is None for block in item.sample.content.blocks)
-    assert all(not item.sample.content.blocks for item in kinds[:3])
-    assert [(row.label, row.value) for row in kinds[0].sample.content.fields] == [
-        ('片名', '流浪地球3'), ('类型', '电影'), ('状态', '待定中'),
-        ('待定榜单', '即将上映'), ('待定期', '2 天'), ('预计到期', '2026-12-21 12:00'),
+    assert all(not item.sample.content.blocks for item in kinds[1:3])
+    assert [(row.label, row.value, row.full_width) for row in kinds[0].sample.content.fields] == [
+        ('类型', '电影 · 华语电影', False), ('评分', '⭐ 8.4/10', False),
+        ('榜单', '即将上映', False), ('待定期', '2 天', False), ('到期', '2026-12-21 12:00', False),
+        ('题材', '科幻 · 冒险 · 灾难', True), ('参演', '吴京 / 刘德华 / 李雪健', True),
     ]
+    assert [(link.label, link.url) for link in kinds[0].sample.content.links] == [
+        ('豆瓣:35295960', 'https://movie.douban.com/subject/35295960/'),
+        ('TMDB:1079091', 'https://www.themoviedb.org/movie/1079091'),
+        ('打开订阅待定区', 'https://moviepilot.example/#/plugins?tab=installed&id=DoubanCenter'),
+    ]
+    assert len(kinds[0].sample.content.blocks) == 1
+    assert kinds[0].sample.content.blocks[0].title == '📖 剧情简介'
+    assert kinds[0].sample.content.blocks[0].collapsed is True
     kinds[0].sample.variables['status'] = '污染'
     kinds[0].sample.content.fields[0].value = '污染'
     fresh = build_notification_types()
@@ -261,10 +273,14 @@ def test_all_five_business_notifications_reach_rich_host(rich, plugin, monkeypat
     send_notice(plugin)
     entry = plugin.messages[0]
     assert_rich(entry, 'observation_entry')
-    assert '状态：待定中' in entry['text'] and '待定期' in entry['text'] and '第 2 季' in entry['text']
+    assert entry['title'] == '⏳ 同名剧集 (2026) S02 · 订阅待定'
+    assert '类型：剧集' in entry['text'] and '季号：S02' in entry['text'] and '待定期：3 天' in entry['text']
     assert entry['rich_content'].blocks == []
     assert entry['source'] == ROUTE['name'] and entry['userid'] == '123456'
-    assert entry['rich_content'].links[0].label == '打开订阅待定区'
+    assert [(item.label, item.url) for item in entry['rich_content'].links] == [
+        ('TMDB:42', 'https://www.themoviedb.org/tv/42'),
+        ('打开订阅待定区', 'https://mp.test/#/plugins?id=NoticePlugin'),
+    ]
     assert 'link' not in entry
     monkeypatch.setattr(plugin.chain, 'run_module', lambda *_args, **_kwargs: False)
     assert actions.handle_callback(plugin, callback(plugin, 'r'))
@@ -302,6 +318,101 @@ def test_all_five_business_notifications_reach_rich_host(rich, plugin, monkeypat
     assert plugin.messages[-1]['title'] == '豆瓣中心·账号告警'
     assert '告警原因：CK 请求失败' in plugin.messages[-1]['text']
     assert 'private-value' not in repr(plugin.messages) and 'private-ck' not in repr(plugin.messages)
+
+
+def test_observation_entry_card_matches_host_subscribe_style_with_douban_link_and_cover(rich):
+    card = fmt.build_observation_entry_card(
+        title='明日乐园', year='2026', media_type='tv', category='剧集/国产剧', season=0,
+        episode_count=24, vote_average=8.2, networks=[{'name': 'Tencent Video'}, {'name': 'Netflix'}],
+        genres=[{'name': '悬疑'}, {'name': '奇幻'}], actors=['演员甲', '演员乙', '演员丙'],
+        overview='<b>第一行</b>\n第二行简介内容。',
+        image='https://image.tmdb.org/t/p/original/cover.jpg',
+        source_link='https://www.douban.com/doubanapp/dispatch/movie/36449422',
+        tmdb_id='294484', imdb_id='TT37626996', rank_name='实时热门', days=2, deadline='2026-12-26 20:45',
+    )
+    assert card.title == '⏳ 明日乐园 (2026) S00 · 订阅待定'
+    assert card.image == 'https://image.tmdb.org/t/p/original/cover.jpg'
+    content = card.content()
+    assert [(f.label, f.value, f.full_width) for f in content.fields] == [
+        ('类型', '剧集 · 国产剧', False), ('季号', 'S00', False),
+        ('集数', '共 24 集', False), ('评分', '⭐ 8.2/10', False),
+        ('平台', '腾讯视频 · 网飞', False), ('榜单', '实时热门', False),
+        ('待定期', '2 天', False), ('到期', '2026-12-26 20:45', False),
+        ('题材', '悬疑 · 奇幻', True), ('参演', '演员甲 / 演员乙 / 演员丙', True),
+    ]
+    assert [(l.label, l.url) for l in content.links] == [
+        ('豆瓣:36449422', 'https://movie.douban.com/subject/36449422/'),
+        ('TMDB:294484', 'https://www.themoviedb.org/tv/294484'),
+        ('IMDb:tt37626996', 'https://www.imdb.com/title/tt37626996/'),
+    ]
+    assert len(content.blocks) == 1
+    assert content.blocks[0].title == '📖 剧情简介'
+    assert content.blocks[0].text == '第一行 第二行简介内容。'
+    assert content.blocks[0].collapsed is True
+    assert card.variables['douban_url'] == 'https://movie.douban.com/subject/36449422/'
+
+    # 豆瓣防盗链图床不得直接作为 Telegram 远程拉图封面。
+    douban_cover = fmt.build_observation_entry_card(
+        title='测试片', rank_name='电影口碑', days=2, deadline='2026-12-26 20:45',
+        image='https://img9.doubanio.com/view/photo/m_ratio_poster/public/p1.webp',
+    )
+    assert douban_cover.image == ''
+
+
+def test_observation_notice_supplements_tmdb_cover_and_douban_overview(rich, plugin):
+    item = create_observation(plugin, season=None, unique='dc2_rank:https://www.douban.com/doubanapp/dispatch/movie/36449422')
+    row = plugin.data['coming_history'][0]
+    row.update(
+        title='明日乐园', year='2026', media_source='themoviedb', media_id='294484',
+        douban_id='36449422', link='https://www.douban.com/doubanapp/dispatch/movie/36449422',
+    )
+    calls = []
+
+    def recognize_media(*, media_source=None, media_id=None, **_kwargs):
+        calls.append((getattr(media_source, 'value', media_source), media_id))
+        if media_id == '294484':
+            return SimpleNamespace(
+                tmdb_id=294484, imdb_id='tt37626996', category='剧集/国产剧', vote_average=0.0,
+                number_of_episodes=1, backdrop_path='https://image.tmdb.org/t/p/original/bg.jpg',
+                poster_path='https://image.tmdb.org/t/p/original/poster.jpg',
+                networks=[{'name': 'Tencent Video'}], genres=[{'name': 'Sci-Fi & Fantasy'}],
+                actors=[{'name': '钟楚曦'}, {'name': '尹昉'}], overview='',
+            )
+        if media_id == '36449422':
+            return SimpleNamespace(
+                douban_id='36449422', vote_average=7.9,
+                backdrop_path='https://img3.doubanio.com/view/photo/l/public/p2938502237.webp',
+                genres=[{'name': '悬疑'}, {'name': '奇幻'}],
+                actors=[{'name': '钟楚曦'}, {'name': '尹昉'}],
+                overview='在过分炎热的糟糕夏天，极端高温在全球爆发。',
+            )
+        return None
+
+    plugin.chain.recognize_media = recognize_media
+    notices.send_pending(plugin, RANK)
+    assert ('themoviedb', '294484') in calls and ('douban', '36449422') in calls
+    sent = plugin.messages[0]
+    assert_rich(sent, 'observation_entry')
+    assert sent['image'] == 'https://image.tmdb.org/t/p/original/bg.jpg'
+    fields = {f.label: f.value for f in sent['rich_content'].fields}
+    assert fields['类型'] == '剧集 · 国产剧'
+    assert fields['平台'] == '腾讯视频'
+    assert fields['评分'] == '⭐ 7.9/10'
+    assert fields['题材'] == '悬疑 · 奇幻'
+    assert sent['rich_content'].links[0].label == '豆瓣:36449422'
+    assert sent['rich_content'].links[0].url == 'https://movie.douban.com/subject/36449422/'
+    assert sent['rich_content'].blocks[0].collapsed is True
+    assert '极端高温' in sent['rich_content'].blocks[0].text
+
+    # 外部补查故障时须安静降级，仍正常发出带豆瓣跳转链接的待定卡片。
+    stored = plugin.data['coming_history'][0]
+    stored['observation_notice']['state'] = 'pending'
+    stored['observation_notice']['attempted'] = []
+    plugin.chain.recognize_media = lambda **_kwargs: (_ for _ in ()).throw(RuntimeError('upstream down'))
+    notices.send_pending(plugin, RANK)
+    assert len(plugin.messages) == 2
+    assert plugin.messages[-1]['rich_content'].links[0].url == 'https://movie.douban.com/subject/36449422/'
+    del item
 
 
 def test_new_host_routing_claim_order_ttl_and_no_duplicate_telegram(rich, plugin, monkeypatch):

@@ -116,8 +116,8 @@ def test_first_entry_sends_once_after_storage_and_reentry_has_new_cycle(plugin):
         assert "parse_mode" not in message
     else:
         assert message["parse_mode"] == "plain"
-    assert message["title"] == "豆瓣中心·订阅待定"
-    assert all(text in message["text"] for text in ("待定中", "剧集", "第 2 季", "预计到期"))
+    assert message["title"] == "⏳ 同名剧集 (2026) S02 · 订阅待定"
+    assert all(text in message["text"] for text in ("类型：剧集", "季号：S02", "榜单：即将上映", "待定期：3 天", "到期：", "TMDB:42"))
     assert "结果说明" not in message["text"]
     assert message["userid"] == "123456" and message["source"] == ROUTE["name"]
     assert all(len(button["callback_data"].encode()) <= 64 for button in message["buttons"][0])
@@ -347,7 +347,8 @@ def test_all_four_paths_notify_after_save_and_respect_removed_without_observatio
     processor = getattr(rank_pipeline, name)
     processor(plugin, argument, rank)
     processor(plugin, argument, rank)
-    assert len(plugin.messages) == 1 and "第 2 季" in plugin.messages[0]["text"]
+    assert len(plugin.messages) == 1 and "S02" in plugin.messages[0]["text"]
+    assert "订阅待定" in plugin.messages[0]["title"] and "S02" in plugin.messages[0]["title"]
     row = plugin.data[storage.rank_history_key(rank["key"])][0]
     row.update(observe_deleted=True, observing=False)
     plugin._observe_days = 0

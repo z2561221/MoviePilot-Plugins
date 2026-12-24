@@ -50,10 +50,11 @@ def _card_payload(card):
 
 
 def post_card(plugin, *, mtype, card, source=None, channel=None,
-              userid=None, targets=None, buttons=None, link=None):
-    """透传已选路由并提交一次通知；失败交由业务层决定节流或认领结果。"""
+              userid=None, targets=None, buttons=None, link=None, image=None):
+    """透传已选路由与可选安全封面并提交一次通知；失败交由业务层决定节流或认领结果。"""
+    resolved_image = image if image is not None else (card.image or None)
     route = {"source": source, "channel": channel, "userid": userid, "targets": targets,
-             "buttons": buttons, "link": link}
+             "buttons": buttons, "link": link, "image": resolved_image}
     result = plugin.post_message(mtype=mtype, **{key: value for key, value in route.items() if value is not None},
                                  **_card_payload(card))
     if result is False:

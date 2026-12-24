@@ -103,6 +103,78 @@ NOTICE_NAMES = {
     'account_alert': '账号告警',
 }
 
+_NETWORK_NAMES = {
+    'iQiyi': '爱奇艺', 'Tencent Video': '腾讯视频', 'Youku': '优酷',
+    'Mango TV': '芒果TV', 'MGTV': '芒果TV', 'bilibili': 'B站', 'Bilibili': 'B站',
+    'YouTube': '油管', 'Netflix': '网飞', 'Disney+': '迪士尼+', 'Apple TV+': '苹果TV+',
+    'Amazon Prime Video': '亚马逊', 'Prime Video': '亚马逊',
+    'CCTV-1': '央视一套', 'CCTV-8': '央视八套',
+    'Hunan Television': '湖南卫视', 'Hunan TV': '湖南卫视', 'Guizhou TV': '贵州卫视',
+    'Zhejiang TV': '浙江卫视', 'Zhejiang Television': '浙江卫视', 'Dragon TV': '东方卫视',
+    'Jiangsu TV': '江苏卫视', 'Jiangsu Television': '江苏卫视',
+    'Beijing TV': '北京卫视', 'Beijing Television': '北京卫视', 'TVB': '无线电视',
+    'Fuji TV': '富士台', 'Nippon TV': '日本台', 'TV Tokyo': '东京台',
+    'Kansai TV': '关西台', 'Gunma TV': '群马台',
+}
+
+_GENRE_NAMES = {
+    'Sci-Fi & Fantasy': '科幻奇幻', 'Action & Adventure': '动作冒险', 'War & Politics': '战争政治',
+    'Science Fiction': '科幻', 'Action': '动作', 'Adventure': '冒险', 'Animation': '动画',
+    'Comedy': '喜剧', 'Crime': '犯罪', 'Documentary': '纪录片', 'Drama': '剧情',
+    'Family': '家庭', 'Fantasy': '奇幻', 'History': '历史', 'Horror': '恐怖',
+    'Music': '音乐', 'Mystery': '悬疑', 'Romance': '爱情', 'Thriller': '惊悚',
+    'TV Movie': '电视电影', 'War': '战争', 'Western': '西部', 'Reality': '真人秀', 'Talk': '脱口秀',
+}
+
+_DOUBAN_ID_RE = re.compile(r'(?:subject|dispatch/movie)/([1-9]\d{4,12})(?:[/?#]|$)')
+_IMDB_ID_RE = re.compile(r'tt\d{5,12}', re.IGNORECASE)
+_HTML_TAG_RE = re.compile(r'<[^>]+>')
+_YEAR_SUFFIX_RE = re.compile(r'[（(](?:19|20)\d{2}[）)]\s*$')
+_CJK_RE = re.compile(r'[\u3400-\u4dbf\u4e00-\u9fff]')
+
+
+def is_safe_http_url(value) -> bool:
+    """校验可供通知渠道外链或拉图的安全 http(s) 地址，拒绝空白与凭据。"""
+    raw = str(value or '').strip()
+    if not raw or any(ch.isspace() or ch == '\\' or ord(ch) < 32 for ch in raw):
+        return False
+    parsed = urlsplit(raw)
+    return parsed.scheme in ('http', 'https') and bool(parsed.hostname) and not parsed.username and not parsed.password
+
+
+def is_hotlink_protected_image(value) -> bool:
+    """识别带防盗链限制的豆瓣图床域名，避免 Telegram 服务端拉图失败。"""
+    host = (urlsplit(str(value or '').strip()).hostname or '').lower()
+    return host == 'doubanio.com' or host.endswith('.doubanio.com')
+
+
+def extract_douban_id(value) -> str:
+    """从纯数字标识或豆瓣条目/移动端跳转链接中提取标准豆瓣 ID。"""
+    text = str(value or '').strip()
+    if not text:
+        return ''
+    if re.fullmatch(r'[1-9]\d{4,12}', text):
+        return text
+    match = _DOUBAN_ID_RE.search(text)
+    return match.group(1) if match else ''
+
+
+def extract_numeric_id(value) -> str:
+    """校验并返回正整数媒体编号字符串，非法值返回空串。"""
+    text = str(value or '').strip()
+    return text if re.fullmatch(r'[1-9]\d{0,15}', text) else ''
+
+
+def extract_imdb_id(value) -> str:
+    """校验并返回标准小写 IMDb 编号，非法值返回空串。"""
+    match = _IMDB_ID_RE.fullmatch(str(value or '').strip())
+    return match.group(0).lower() if match else ''
+
+
+def has_cjk_text(value) -> bool:
+    """判断文本是否包含中文字符，用于区分中英文题材。"""
+    return bool(_CJK_RE.search(str(value or '')))
+
 
 @dataclass(frozen=True)
 class Card:
@@ -115,6 +187,7 @@ class Card:
     links: tuple = ()
     variables: dict = data_field(default_factory=dict)
     footer: str = ''
+    image: str = ''
 
     def content(self):
         """每次生成独立的宿主内容对象，不与模板样本共享可变字段。"""
@@ -189,15 +262,253 @@ def _media_fields(media, media_type):
             ('类型', {'movie': '电影', 'tv': '剧集'}.get(kind, '未知')))
 
 
-def build_observation_entry_card(*, title, rank_name, days, deadline, media_type=None, season=None, link=''):
-    """用片名、类型、当前状态和期限展示新待定条目。"""
-    media = _media_title(title, season)
-    return _card(
-        'observation_entry', (*_media_fields(media, media_type), ('状态', '待定中'),
-                              ('待定榜单', rank_name), ('待定期', f'{days} 天'), ('预计到期', deadline)),
-        links=(('打开订阅待定区', link),) if urlsplit(link).scheme in ('http', 'https') else (),
-        variables={'title': media, 'rank_name': field(rank_name), 'days': days,
-                   'deadline': field(deadline), 'status': 'observing'},
+def _format_season_tag(season) -> str:
+    """将原生季号格式化为与宿主一致的 S01/S02 标记，保留第零季。"""
+    if season is None or isinstance(season, bool):
+        return ''
+    try:
+        number = int(str(season).strip())
+    except (TypeError, ValueError):
+        return ''
+    if number < 0:
+        return ''
+    return f'S{number:02d}'
+
+
+def _format_title_year(title, year) -> str:
+    """将片名与四位年份合成与宿主订阅卡一致的 title_year 标题。"""
+    clean_title = field(title or '未命名条目', 160) or '未命名条目'
+    year_match = re.search(r'(?:19|20)\d{2}', str(year or ''))
+    clean_year = year_match.group(0) if year_match else ''
+    if clean_year and not _YEAR_SUFFIX_RE.search(clean_title):
+        return f'{clean_title} ({clean_year})'
+    return clean_title
+
+
+def _format_type_category(media_type, category) -> str:
+    """将媒体类型与分类合并为简洁展示文案，去除重复的媒体类型前缀。"""
+    kind = media_kind(media_type)
+    base = {'movie': '电影', 'tv': '剧集'}.get(kind, '')
+    clean_cat = field(category, 60)
+    if clean_cat:
+        for prefix in ('剧集/', '电视剧/', '电影/'):
+            if clean_cat.startswith(prefix):
+                clean_cat = clean_cat[len(prefix):].strip()
+                break
+        if clean_cat in (base, '电视剧' if base == '剧集' else ''):
+            clean_cat = ''
+    if base and clean_cat:
+        return f'{base} · {clean_cat}'
+    return base or clean_cat or '未知'
+
+
+def _format_vote(vote_average) -> str:
+    """将正数评分格式化为与宿主订阅卡一致的星标分值。"""
+    if vote_average in (None, '') or isinstance(vote_average, bool):
+        return ''
+    try:
+        score = float(vote_average)
+    except (TypeError, ValueError):
+        return ''
+    if not math.isfinite(score) or score <= 0:
+        return ''
+    formatted = f'{score:.1f}'.rstrip('0').rstrip('.')
+    return f'⭐ {formatted}/10'
+
+
+def _format_episodes(media_type, episode_count) -> str:
+    """仅对剧集且存在有效正集数时生成集数展示文案。"""
+    if media_kind(media_type) != 'tv' or episode_count in (None, '') or isinstance(episode_count, bool):
+        return ''
+    try:
+        count = int(episode_count)
+    except (TypeError, ValueError):
+        return ''
+    return f'共 {count} 集' if count > 0 else ''
+
+
+def _normalize_list_items(values, limit) -> list[str]:
+    """从列表或分隔字符串中去重提取有序文本条目。"""
+    if isinstance(values, str):
+        raw_items = re.split(r'[,/·、\n]+', values)
+    elif isinstance(values, (list, tuple)):
+        raw_items = values
+    else:
+        return []
+    result = []
+    seen = set()
+    for item in raw_items:
+        name = item.get('name') if isinstance(item, dict) else getattr(item, 'name', item)
+        clean = field(name, 48)
+        key = clean.casefold()
+        if clean and key not in seen:
+            seen.add(key)
+            result.append(clean)
+            if len(result) >= limit:
+                break
+    return result
+
+
+def _format_networks(networks) -> str:
+    """提取最多两个播出平台并按宿主习惯映射为中文简称。"""
+    items = _normalize_list_items(networks, 2)
+    mapped = []
+    seen = set()
+    for item in items:
+        label = _NETWORK_NAMES.get(item, item)
+        if label not in seen:
+            seen.add(label)
+            mapped.append(label)
+    return ' · '.join(mapped)
+
+
+def _format_genres(genres) -> str:
+    """提取最多三个题材，英文题材按常见对照表翻译为中文。"""
+    items = _normalize_list_items(genres, 3)
+    mapped = []
+    seen = set()
+    for item in items:
+        label = _GENRE_NAMES.get(item, item)
+        if label not in seen:
+            seen.add(label)
+            mapped.append(label)
+    return ' · '.join(mapped)
+
+
+def _format_actors(actors) -> str:
+    """提取最多五位参演人员并以斜杠分隔，避免与外文名间隔点混淆。"""
+    return ' / '.join(_normalize_list_items(actors, 5))
+
+
+def _format_overview(overview, limit=160) -> str:
+    """清理剧情简介中的 HTML 标签与多余换行，并按宿主长度上限安全截断。"""
+    cleaned = _HTML_TAG_RE.sub('', str(overview or ''))
+    return field(cleaned, limit)
+
+
+def _observation_links(*, media_type, douban_id='', tmdb_id='', imdb_id='', bangumi_id='',
+                       source_link='', detail_link='') -> tuple[tuple[str, str], ...]:
+    """构造豆瓣优先的多源条目跳转链接及可选插件待定区入口。"""
+    links = []
+    seen_urls = set()
+
+    def add(label, url):
+        """校验安全地址并去重后加入链接元组。"""
+        if label and is_safe_http_url(url) and url not in seen_urls:
+            seen_urls.add(url)
+            links.append((label, url))
+
+    clean_douban = extract_douban_id(douban_id) or extract_douban_id(source_link)
+    if clean_douban:
+        add(f'豆瓣:{clean_douban}', f'https://movie.douban.com/subject/{clean_douban}/')
+    elif is_safe_http_url(source_link) and 'douban.com' in (urlsplit(source_link).hostname or '').lower():
+        add('豆瓣', source_link)
+
+    clean_tmdb = extract_numeric_id(tmdb_id)
+    if clean_tmdb:
+        tmdb_kind = 'movie' if media_kind(media_type) == 'movie' else 'tv'
+        add(f'TMDB:{clean_tmdb}', f'https://www.themoviedb.org/{tmdb_kind}/{clean_tmdb}')
+
+    clean_imdb = extract_imdb_id(imdb_id)
+    if clean_imdb:
+        add(f'IMDb:{clean_imdb}', f'https://www.imdb.com/title/{clean_imdb}/')
+
+    clean_bangumi = extract_numeric_id(bangumi_id)
+    if clean_bangumi:
+        add(f'Bangumi:{clean_bangumi}', f'https://bgm.tv/subject/{clean_bangumi}')
+
+    if not links and is_safe_http_url(source_link):
+        add('条目详情', source_link)
+
+    if is_safe_http_url(detail_link):
+        add('打开订阅待定区', detail_link)
+    return tuple(links)
+
+
+def build_observation_entry_card(*, title, rank_name, days, deadline, media_type=None, season=None, link='',
+                                 year='', category='', vote_average=None, episode_count=None,
+                                 networks=(), genres=(), actors=(), overview='', image='',
+                                 douban_id='', tmdb_id='', imdb_id='', bangumi_id='', source_link=''):
+    """对齐宿主添加订阅富文本卡片样式，展示待定影视详情、豆瓣跳转链接与折叠简介。"""
+    title_year = _format_title_year(title, year)
+    season_tag = _format_season_tag(season)
+    heading = f'{title_year} {season_tag}' if season_tag else title_year
+    type_category = _format_type_category(media_type, category)
+    episodes_text = _format_episodes(media_type, episode_count)
+    vote_text = _format_vote(vote_average)
+    networks_text = _format_networks(networks)
+    genres_text = _format_genres(genres)
+    actors_text = _format_actors(actors)
+    overview_text = _format_overview(overview, 160)
+    clean_rank = field(rank_name, 80)
+    clean_deadline = field(deadline, 80)
+    clean_douban = extract_douban_id(douban_id) or extract_douban_id(source_link)
+    clean_tmdb = extract_numeric_id(tmdb_id)
+    clean_imdb = extract_imdb_id(imdb_id)
+    clean_bangumi = extract_numeric_id(bangumi_id)
+    safe_image = str(image or '').strip()
+    if not (is_safe_http_url(safe_image) and not is_hotlink_protected_image(safe_image)):
+        safe_image = ''
+
+    short_rows = (
+        ('类型', type_category),
+        ('季号', season_tag),
+        ('集数', episodes_text),
+        ('评分', vote_text),
+        ('平台', networks_text),
+        ('榜单', clean_rank),
+        ('待定期', f'{days} 天' if days not in (None, '') else ''),
+        ('到期', clean_deadline),
+    )
+    wide_rows = (
+        ('题材', genres_text),
+        ('参演', actors_text),
+    )
+    card_fields = tuple(
+        (label, field(value, 180), False) for label, value in short_rows if value not in (None, '')
+    ) + tuple(
+        (label, field(value, 180), True) for label, value in wide_rows if value not in (None, '')
+    )
+    card_links = _observation_links(
+        media_type=media_type, douban_id=clean_douban, tmdb_id=clean_tmdb,
+        imdb_id=clean_imdb, bangumi_id=clean_bangumi, source_link=source_link, detail_link=link,
+    )
+    card_blocks = (('📖 剧情简介', overview_text, True),) if overview_text else ()
+    douban_url = f'https://movie.douban.com/subject/{clean_douban}/' if clean_douban else ''
+    variables = {
+        'title': field(title or '未命名条目', 160),
+        'year': field(year, 12),
+        'title_year': title_year,
+        'season': season if type(season) is int else None,
+        'season_fmt': season_tag,
+        'media_type': media_kind(media_type),
+        'category': field(category, 60),
+        'vote_average': float(vote_average) if isinstance(vote_average, (int, float))
+        and not isinstance(vote_average, bool) and math.isfinite(vote_average) and vote_average > 0 else None,
+        'episode_count': int(episode_count) if type(episode_count) is int and episode_count > 0 else None,
+        'networks': networks_text,
+        'genres': genres_text,
+        'actors': actors_text,
+        'overview': overview_text,
+        'image': safe_image,
+        'douban_id': clean_douban,
+        'douban_url': douban_url,
+        'tmdb_id': clean_tmdb,
+        'imdb_id': clean_imdb,
+        'bangumi_id': clean_bangumi,
+        'rank_name': clean_rank,
+        'days': days,
+        'deadline': clean_deadline,
+        'status': 'observing',
+    }
+    return Card(
+        title=f'⏳ {heading} · 订阅待定',
+        notice_type='observation_entry',
+        fields=card_fields,
+        blocks=card_blocks,
+        links=card_links,
+        variables=variables,
+        image=safe_image,
     )
 
 
