@@ -114,7 +114,7 @@ def sdk_host(monkeypatch):
         monkeypatch.setitem(sys.modules, sdk.__name__, None if mode == "missing" else sdk)
         monkeypatch.setattr(importlib.import_module("app.sdk"), "notification",
                             None if mode == "missing" else sdk, raising=False)
-        name = f"agentrank_notification_probe_{mode}"
+        name = f"app.plugins.agentrank.model.agentrank_notification_probe_{mode}"
         spec = importlib.util.spec_from_file_location(name, fmt.__file__)
         assert spec is not None and spec.loader is not None
         probe = importlib.util.module_from_spec(spec)
@@ -237,7 +237,7 @@ def board():
         profile_id="sample-profile", username="sample-user", run_id="sample-run", status="success",
         recommendations=[RecommendationItem(
             candidate_id=f"tmdb:{index}", rank=index, title=f"作品<{index}>&😀",
-            reason="理由<推荐>&", summary="简介<故事>&",
+            reason="理由<推荐>&", summary="简介<故事>&", media_type="movie",
             backdrop_path="https://image.example/backdrop.jpg", source_ids={"tmdb": str(index)},
         ) for index in range(1, 6)],
     )
@@ -256,9 +256,14 @@ def pending_notice():
 def assert_rich(payload, kind):
     """核对正文、结构化对象和模板变量来自一致快照。"""
     assert payload["notice_type"] == kind
-    assert isinstance(payload["rich_content"], NotificationContent)
-    assert payload["title"] == payload["rich_content"].title
-    assert payload["text"] == payload["rich_content"].plain_text()
+    if kind in {"board_selection", "board_summary"}:
+        assert payload["rich_content"] is None
+        assert payload["rich_message_format"] == "html"
+        assert payload["rich_message"].startswith(f'<h3>{payload["title"]}</h3>')
+    else:
+        assert isinstance(payload["rich_content"], NotificationContent)
+        assert payload["title"] == payload["rich_content"].title
+        assert payload["text"] == payload["rich_content"].plain_text()
     assert payload["template_vars"] == fmt.sanitize_template_vars(payload["template_vars"])
     json.dumps(payload["template_vars"], allow_nan=False)
 
@@ -353,6 +358,12 @@ def test_static_types_have_no_io_sensitive_data_or_shared_mutability(rich, monke
         assert item.sample.text == item.sample.content.plain_text()
         assert item.sample.variables == fmt.sanitize_template_vars(item.sample.variables)
         text = repr(item)
+        for link in item.sample.content.links:
+            prefix = "https://www.themoviedb.org/movie/"
+            assert link.url.startswith(prefix)
+            identity = link.url.removeprefix(prefix)
+            assert identity.isascii() and identity.isdigit() and 0 < int(identity) and len(identity) <= 20
+            text = text.replace(link.url, "[公开TMDB链接]")
         for forbidden in ("http://", "https://", "emby:", "token=", "password=", "userid", "profile_id", "username"):
             assert forbidden not in text.lower()
     kinds[0].sample.variables["total"] = "污染"
@@ -478,15 +489,16 @@ def test_summary_fallback_is_one_rich_message_without_reading_routes(rich, setup
     assert len(plugin.messages) == 1
     payload = plugin.messages[0]
     assert_rich(payload, "board_summary")
-    assert set(payload) == RICH_KEYS | {"mtype", "username", "disable_web_page_preview", "title", "text"}
+    assert set(payload) == RICH_KEYS | {
+        "mtype", "username", "disable_web_page_preview", "title", "text", "rich_message", "rich_message_format",
+    }
     assert payload["mtype"] is MessageType.Plugin and payload["username"] == "sample-user"
     assert payload["disable_web_page_preview"] is True
-    content = payload["rich_content"]
-    assert len(content.blocks) == 6 and content.blocks[-1].collapsed
-    assert content.blocks[0].text == "理由<推荐>&"
-    assert content.blocks[-1].text.startswith("01　简介<故事>&")
-    assert content.links[0].label == "查看榜单" and content.links[0].url.endswith("/FakePlugin/main")
-    assert content.footer == "请前往榜单中心手动订阅。"
+    source = payload["rich_message"]
+    assert '<blockquote expandable><b>剧情简介</b>' in source
+    assert "理由&lt;推荐&gt;&amp;" in source and "01　简介&lt;故事&gt;&amp;" in source
+    assert '/FakePlugin/main">查看榜单</a>' in source
+    assert '<footer>请前往榜单中心手动订阅。</footer>' in source
     assert "运行 ID" not in payload["text"]
 
 
@@ -668,12 +680,14 @@ def test_selection_post_keeps_cover_html_caption_and_five_three_buttons(rich, se
     assert payload["text"].count("<code>") == 5
     assert RICH_KEYS.issubset(payload)
     assert payload["notice_type"] == "board_selection"
-    assert isinstance(payload["rich_content"], NotificationContent)
-    assert payload["rich_content"].title == payload["title"] == "榜单中心·今日策展"
-    assert [f.value for f in payload["rich_content"].fields] == ["5 部", "0 部"]
-    assert len(payload["rich_content"].blocks) == 6
-    assert payload["rich_content"].blocks[0].text == "理由<推荐>&"
-    assert payload["rich_content"].blocks[-1].title == "剧情简介"
+    assert payload["rich_content"] is None
+    source = payload["rich_message"]
+    assert source.startswith('<img src="https://image.example/backdrop.jpg"><h3>榜单中心·今日策展</h3>')
+    assert '<td>推荐数量</td><td><b>5 部</b></td><td>已选数量</td><td><b>0 部</b></td>' in source
+    assert source.count('<a href="https://www.themoviedb.org/movie/') == 5
+    assert '<h3><a href="https://www.themoviedb.org/movie/1">01　作品&lt;1&gt;&amp;😀</a></h3>' in source
+    assert '<p>理由&lt;推荐&gt;&amp;</p>' in source
+    assert '<blockquote expandable><b>剧情简介</b>' in source
     assert payload["template_vars"] == {"selected_count": "0", "total": "5"}
     from app.plugins.agentrank.service.notification_format import caption_units
 
@@ -682,14 +696,14 @@ def test_selection_post_keeps_cover_html_caption_and_five_three_buttons(rich, se
     session.selected_ids = [session.candidate_ids[0]]
     selection._post(session, board(), notice="已选中一部")
     updated = plugin.messages[-1]
-    assert updated["rich_content"].title == updated["title"] == "榜单中心·今日策展"
-    assert updated["rich_content"].fields[1].value == "1 部"
-    assert updated["rich_content"].blocks[0].title.endswith("✓")
-    assert updated["rich_content"].blocks[-1].title == "操作提示"
+    assert updated["title"] == "榜单中心·今日策展"
+    assert '<td>已选数量</td><td><b>1 部</b></td>' in updated["rich_message"]
+    assert '01　作品&lt;1&gt;&amp;😀　✓</a></h3>' in updated["rich_message"]
+    assert '<h3>操作提示</h3><p>已选中一部</p>' in updated["rich_message"]
 
 
 def test_confirmation_interaction_success_sends_board_selection_rich_content(rich, setup_services):
-    """成功的 Telegram 交互分支也发结构化内容，不提前绕过富文本。"""
+    """成功的 Telegram 交互分支发送独立片名 HTML，保留单次投递与按钮。"""
     plugin, _, selection, _ = setup_services
     service = NotificationService(plugin, interaction_service=selection)
 
@@ -698,8 +712,9 @@ def test_confirmation_interaction_success_sends_board_selection_rich_content(ric
     assert len(plugin.messages) == 1
     payload = plugin.messages[0]
     assert payload["notice_type"] == "board_selection"
-    assert isinstance(payload["rich_content"], NotificationContent)
-    assert [f.value for f in payload["rich_content"].fields] == ["5 部", "0 部"]
+    assert payload["rich_content"] is None
+    assert payload["rich_message_format"] == "html"
+    assert '<td>推荐数量</td><td><b>5 部</b></td>' in payload["rich_message"]
     assert payload["parse_mode"] == "HTML"
     assert [len(row) for row in payload["buttons"]] == [5, 3]
 
@@ -727,8 +742,8 @@ def test_selected_subscription_receipt_survives_repeat_and_expired_clicks(rich, 
         assert selection.handle_callback({**event, "text": f"ar:sampletoken:t:{index}"})
         updated = plugin.messages[-1]
         assert updated["original_message_id"] == 42 and updated["save_history"] is False
-        assert updated["rich_content"].blocks[index].title.endswith("✓")
-        assert updated["rich_content"].blocks[-1].title == "剧情简介"
+        assert f'{index + 1:02d}　作品&lt;{index + 1}&gt;&amp;😀　✓</a></h3>' in updated["rich_message"]
+        assert '<blockquote expandable><b>剧情简介</b>' in updated["rich_message"]
         assert updated["buttons"][1][1]["text"] == f"确认订阅（{index + 1}）"
     confirm = {**event, "text": "ar:sampletoken:c"}
     assert selection.handle_callback(confirm)

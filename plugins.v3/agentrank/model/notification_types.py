@@ -9,14 +9,19 @@ def build_notification_types():
         return []
     films = [
         {"candidate_id": "film-1", "title": "流浪地球2", "year": 2023,
+         "media_source": "themoviedb", "media_id": "842675", "media_type": "movie",
          "reason": "太空电梯那场戏，正合你喜欢的硬科幻口味。", "summary": "太阳危机迫近，人类着手建造行星发动机。"},
         {"candidate_id": "film-2", "title": "星际穿越", "year": 2014,
+         "media_source": "themoviedb", "media_id": "157336", "media_type": "movie",
          "reason": "你喜欢有情感分量的科幻，父女间隔着的可是几十年。", "summary": "一支探险队穿越虫洞，寻找新的家园。"},
         {"candidate_id": "film-3", "title": "火星救援", "year": 2015,
+         "media_source": "themoviedb", "media_id": "286217", "media_type": "movie",
          "reason": "把绝境拆成一道道能解的题，连种土豆都能看得紧张。", "summary": "一名宇航员独自在火星等待救援。"},
         {"candidate_id": "film-4", "title": "降临", "year": 2016,
+         "media_source": "themoviedb", "media_id": "329865", "media_type": "movie",
          "reason": "喜欢靠线索拼出真相的话，留意开头的每个镜头。", "summary": "语言学家尝试理解来访者的文字。"},
         {"candidate_id": "film-5", "title": "月球", "year": 2009,
+         "media_source": "themoviedb", "media_id": "17431", "media_type": "movie",
          "reason": "一个人、一座基地，正好是你偏爱的密室悬疑。", "summary": "驻月员工临近交班时遇见了另一个自己。"},
     ]
     samples = (

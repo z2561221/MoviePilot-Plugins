@@ -4,11 +4,14 @@ import html
 import keyword
 import math
 import re
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from dataclasses import field as data_field
 from itertools import islice
 from urllib.parse import urlsplit
+
+from .candidate import canonical_media_type, infer_media_identity
 
 try:
     from app.sdk.notification import (
@@ -138,25 +141,110 @@ class Card:
     links: tuple = ()
     variables: dict = data_field(default_factory=dict)
     footer: str = ""
+    block_links: tuple = ()
 
     def content(self):
         """每次创建全新内容、字段、块和链接，避免样本或消息相互污染。"""
-        return NotificationContent(
+        content_type = NotificationContent
+        links = self.links
+        if self.notice_type in {"board_selection", "board_summary"}:
+            notice_type = self.notice_type
+
+            class BoardContent(NotificationContent):
+                """样本通过公开渲染接口展示相同榜单；正式消息保存显式 HTML。"""
+
+                def _card(self):
+                    """从当前样本字段重建卡片，标题定制和样本隔离均保留。"""
+                    urls = {link.label: link.url for link in self.links}
+                    titles = {block.title for block in self.blocks}
+                    return Card(
+                        self.title, notice_type,
+                        fields=tuple((item.label, item.value, item.full_width) for item in self.fields),
+                        blocks=tuple((item.title, item.text, item.collapsed) for item in self.blocks),
+                        links=tuple((item.label, item.url) for item in self.links if item.label not in titles),
+                        footer=self.footer or "",
+                        block_links=tuple(urls.get(item.title, "") for item in self.blocks),
+                    )
+
+                def render(self, text_format):
+                    """Telegram 预览使用与正式消息一致的 HTML，其他格式沿用宿主。"""
+                    if getattr(text_format, "value", text_format) == "rich_html":
+                        return self._card().telegram_html_source()
+                    return super().render(text_format)
+
+                def plain_text(self):
+                    """纯文本保留逐部片名与详情地址，不集中输出片名链接。"""
+                    card = self._card()
+                    blocks = []
+                    for index, block in enumerate(self.blocks):
+                        url = card.block_links[index]
+                        title = f"{block.title}：{url}" if url else block.title
+                        blocks.append(NotificationBlock(title=title, text=block.text, collapsed=block.collapsed))
+                    return NotificationContent(
+                        fields=self.fields, blocks=blocks,
+                        links=[NotificationLink(label, url) for label, url in card.links], footer=self.footer,
+                    ).plain_text()
+
+            content_type = BoardContent
+            links += tuple((self.blocks[index][0], url) for index, url in enumerate(self.block_links) if url)
+        return content_type(
             title=self.title,
             fields=[NotificationField(label, str(value), full_width=wide) for label, value, wide in self.fields],
             blocks=[NotificationBlock(title=title, text=text, collapsed=collapsed)
                     for title, text, collapsed in self.blocks],
-            links=[NotificationLink(label=label, url=url) for label, url in self.links],
+            links=[NotificationLink(label=label, url=url) for label, url in links],
             footer=self.footer or None,
         )
 
     def rich_payload(self):
         """从同一个内容对象生成纯文本和富文本，清洗独立模板变量。"""
         content = self.content()
-        return {
+        payload = {
             "title": self.title, "text": content.plain_text(), "rich_content": content,
             "notice_type": self.notice_type, "template_vars": sanitize_template_vars(self.variables),
         }
+        if self.notice_type in {"board_selection", "board_summary"}:
+            # 原生结构化链接集中在字段表；这两类通知用显式 HTML 保持片名与推荐语相邻。
+            payload.update(rich_content=None, rich_message=self.telegram_html_source(), rich_message_format="html")
+        return payload
+
+    def telegram_html_source(self):
+        """片名独立成链接标题，理由展开、简介折叠，所有动态文字只作文本节点。"""
+        def escaped(value):
+            """转义普通文本与换行，不接收预先拼接的动态 HTML。"""
+            return html.escape(str(value), quote=False).replace("\n", "<br>")
+
+        parts = [f"<h3>{escaped(self.title)}</h3>"]
+        rows = []
+        for label, value, wide in self.fields:
+            cell = f"<td>{escaped(label)}</td><td><b>{escaped(value)}</b></td>"
+            if not wide and rows and len(rows[-1]) == 1:
+                rows[-1].append(cell)
+            else:
+                rows.append([cell])
+        if rows:
+            parts.append("<table bordered striped compact><tbody>" + "".join(
+                "<tr>" + "".join(row) + "</tr>" for row in rows
+            ) + "</tbody></table>")
+        for index, (title, body, collapsed) in enumerate(self.blocks):
+            url = self.block_links[index] if index < len(self.block_links) else ""
+            heading = escaped(title)
+            if url and _links(url):
+                heading = f'<a href="{html.escape(url, quote=True)}">{heading}</a>'
+            if collapsed:
+                block = f"<blockquote expandable><b>{heading}</b><br>{escaped(body)}</blockquote>"
+            else:
+                block = f"<h3>{heading}</h3><p>{escaped(body)}</p>"
+            if utf16_length("".join([*parts, block])) > 3700:
+                parts.append("<p>其余内容请查看插件详情。</p>")
+                break
+            parts.append(block)
+        for label, url in self.links:
+            if _links(url):
+                parts.append(f'<p><a href="{html.escape(url, quote=True)}">{escaped(label)}</a></p>')
+        if self.footer:
+            parts.append(f"<footer>{escaped(self.footer)}</footer>")
+        return "".join(parts)
 
     def telegram_edit_source(self):
         """宿主编辑接口使用 Markdown，以相同字段和段落重建原消息。"""
@@ -213,8 +301,13 @@ class Card:
             """逐行生成展示内容，链接只输出允许的协议并完整转义属性。"""
             for label, value, _wide in self.fields:
                 yield f"{show(label, 80)}：{show(value)}"
-            for title, text, _collapsed in self.blocks:
-                yield f"<b>{show(title)}</b>" if html_mode else show(title)
+            for index, (title, text, _collapsed) in enumerate(self.blocks):
+                url = self.block_links[index] if index < len(self.block_links) else ""
+                heading = show(title)
+                if url and _links(url):
+                    heading = (f'<a href="{html.escape(url, quote=True)}">{heading}</a>'
+                               if html_mode else f"{heading}：{url}")
+                yield f"<b>{heading}</b>" if html_mode else heading
                 for row in str(text).splitlines():
                     yield show(row)
             for label, url in self.links:
@@ -232,10 +325,39 @@ class Card:
         return "\n".join(lines)
 
 
+def _tmdb_link(item, index, title):
+    """把有效 TMDB 身份转换为独立片名链接，避免链接语法进入内容块。"""
+    def value(key):
+        """统一读取领域对象与脱敏字典中的媒体身份。"""
+        return item.get(key) if isinstance(item, Mapping) else getattr(item, key, None)
+
+    source_ids = value("source_ids")
+    source_ids = dict(source_ids) if isinstance(source_ids, Mapping) else {}
+    for key in ("tmdb", "tmdb_id", "tmdbid", "themoviedb", "themoviedb_id"):
+        raw_id = str(source_ids.get(key) or "").strip()
+        if re.fullmatch(r"[1-9][0-9]{0,19}", raw_id):
+            source_ids["tmdb"] = raw_id
+            break
+    source, tmdb_id = infer_media_identity({
+        "media_source": value("media_source"), "media_id": value("media_id"),
+        "candidate_id": value("candidate_id"), "source_ids": source_ids,
+    })
+    if source != "themoviedb":
+        tmdb_id = str(source_ids.get("tmdb") or "")
+    if not re.fullmatch(r"[1-9][0-9]{0,19}", tmdb_id):
+        return None
+    typed = re.fullmatch(r"tmdb:(movie|tv):[1-9][0-9]{0,19}", str(value("candidate_id") or ""))
+    media_path = typed.group(1) if typed else canonical_media_type(value("media_type"), value("mp_media_type"))
+    if media_path is None:
+        return None
+    return f"{index:02d}　{title}", f"https://www.themoviedb.org/{media_path}/{tmdb_id}"
+
+
 def _board_blocks(items, selected=()):
-    """按榜单顺序展开理由，合并折叠不重复的剧情简介。"""
+    """按榜单顺序保存片名和理由，链接位置与各自段落一一对应。"""
     blocks = []
     summaries = []
+    links = []
     selected_count = 0
     for index, item in enumerate(items, 1):
         def value(key, item=item):
@@ -244,7 +366,10 @@ def _board_blocks(items, selected=()):
 
         title = _text(value("title"), 64) or "未命名条目"
         year = _text(value("year"), 8)
-        heading = f"{index:02d}　{title}" + (f" · {year}" if year else "")
+        title_link = _tmdb_link(item, index, title)
+        heading = f"{index:02d}　{title}"
+        heading += f" · {year}" if year else ""
+        links.append(title_link[1] if title_link else "")
         if str(value("candidate_id") or "").strip() in selected:
             heading += "　✓"
             selected_count += 1
@@ -255,17 +380,17 @@ def _board_blocks(items, selected=()):
             summaries.append(f"{index:02d}　{summary}")
     if summaries:
         blocks.append(("剧情简介", "\n".join(summaries), True))
-    return tuple(blocks), selected_count
+    return tuple(blocks), selected_count, tuple(links)
 
 
 def build_board_summary_card(*, agent_name, count, items, run_id="", link=""):
     """非交互榜单提供手动订阅入口，保留原模板变量。"""
     total = _text(count, 12)
-    blocks, _ = _board_blocks(islice(items or (), 5))
+    blocks, _, title_links = _board_blocks(islice(items or (), 5))
     return Card(
         notice_title("board_summary"), "board_summary",
         fields=(("生成状态", "已完成", False), ("推荐数量", f"{total} 部", False)),
-        blocks=blocks, links=_links(link, "查看榜单"),
+        blocks=blocks, links=_links(link, "查看榜单"), block_links=title_links,
         variables={"agent_name": _text(agent_name, 64), "count": total, "run_id": _text(run_id, 64)},
         footer="请前往榜单中心手动订阅。",
     )
@@ -276,13 +401,13 @@ def build_board_selection_card(*, title, selected_ids, items, link="", notice=""
     selected = {str(value or "").strip() for value in (selected_ids or ())}
     selected.discard("")
     ranked = list(islice(items or (), 5))
-    blocks, count = _board_blocks(ranked, selected)
+    blocks, count, title_links = _board_blocks(ranked, selected)
     if detail := _text(notice, 100):
         blocks += (("操作提示", detail, False),)
     return Card(
         _text(title, 120) or BOARD_SELECTION_TITLE, "board_selection",
         fields=(("推荐数量", f"{len(ranked)} 部", False), ("已选数量", f"{count} 部", False)),
-        blocks=blocks, links=_links(link),
+        blocks=blocks, links=_links(link), block_links=title_links,
         variables={"selected_count": str(count), "total": str(len(ranked))},
     )
 

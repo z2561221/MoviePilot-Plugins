@@ -113,11 +113,10 @@ class TelegramSelectionService:
     def _linked_title(item: RecommendationItem) -> str:
         """返回带 TMDB 详情链接的安全标题，缺少有效 ID 时使用纯文本。"""
         title = compact_html(_compact_text(notice_format.safe_notice_text(item.title), 14) or "未命名条目", 36)
-        tmdb_id = str((item.source_ids or {}).get("tmdb") or "").strip()
-        if not tmdb_id.isdigit() or len(tmdb_id) > 20:
+        title_link = notice_format._tmdb_link(item, 1, "")
+        if title_link is None:
             return title
-        media_path = "movie" if item.media_type == "movie" else "tv"
-        url = f"https://www.themoviedb.org/{media_path}/{tmdb_id}"
+        url = title_link[1]
         return f'<a href="{html.escape(url, quote=True)}">{title}</a>'
 
     def _image_url(self, item: RecommendationItem) -> Optional[str]:
@@ -375,9 +374,12 @@ class TelegramSelectionService:
                 notice=notice,
             )
             rich_payload = card.rich_payload()
-            # Web/AppPush consume the structured content; Telegram still needs its
-            # bounded HTML caption and callback buttons from the legacy payload.
+            # 保留旧图片说明回退；正式富文本使用逐部片名链接与完整推荐语。
             rich_payload["text"] = text
+            if image and notice_format._links(image):
+                rich_payload["rich_message"] = (
+                    f'<img src="{html.escape(image, quote=True)}">' + rich_payload["rich_message"]
+                )
             payload.update(rich_payload)
         self._plugin.post_message(**payload)
 

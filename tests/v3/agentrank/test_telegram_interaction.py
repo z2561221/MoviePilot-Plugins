@@ -1195,6 +1195,9 @@ def test_missing_tmdb_id_keeps_plain_title_and_cover():
     plugin, _, _, service, _ = _service()
     board = _board()
     board.recommendations[0].source_ids.pop("tmdb")
+    board.recommendations[0].media_source = "douban"
+    board.recommendations[0].media_id = "douban-only"
+    board.recommendations[0].candidate_id = "douban:movie:1"
 
     service.start("alice", "alice", board)
 
