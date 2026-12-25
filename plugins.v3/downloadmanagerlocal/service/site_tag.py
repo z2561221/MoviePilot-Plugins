@@ -2,9 +2,9 @@
 
 import hashlib
 import re
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from threading import Event
-from typing import Callable, Dict, Iterable, List, Optional
 
 from app.sdk.config import settings
 from app.sdk.logging import logger
@@ -16,7 +16,9 @@ from ..utils.official_tag import (
     official_label,
     role_tags,
     torrent_evidence,
+    transfer_release_name,
 )
+from ..utils.sensitive import sanitize_error
 from ..utils.tag_cleanup import (
     TEMP_TAG_PREFIX,
     classify_tag,
@@ -32,11 +34,19 @@ from ..utils.tracker_directory import (
 from .activity import observed
 from .coordination import coordinated, operation_stopped
 from .pieces import _raw_info
+from .site_tag_completion import (
+    TAG_OPERATION_ERRORS,
+    CompletionHooks,
+    execute_completion,
+    scan_completion,
+)
 from .tag_history import (
     completion_data_snapshot,
     has_iyuu_history,
     has_transfer_history,
 )
+
+MAX_MANUAL_TAG_CLEANUP_ITEMS = 1000
 
 
 def _active_temporary_tags(plugin) -> set:
@@ -72,8 +82,8 @@ def release_temporary_tag(plugin, dl, torrent_hash: str, tag: str, source: str) 
         else:
             logger.warning(f"{source}：临时标签回收失败 hash={torrent_hash} tag={tag}")
         return success
-    except Exception as err:
-        logger.warning(f"{source}：临时标签回收异常 hash={torrent_hash} tag={tag}: {err}")
+    except TAG_OPERATION_ERRORS as err:
+        logger.warning(f"{source}：临时标签回收异常 hash={torrent_hash} tag={tag}: {sanitize_error(err)}")
         return False
     finally:
         forget_temporary_tag(plugin, tag)
@@ -125,8 +135,8 @@ def cleanup_temporary_tags_for_event(plugin, event) -> dict:
             torrents, error = response
         else:
             torrents, error = response, None
-    except Exception as err:
-        logger.warning(f"下载新增事件：读取任务失败 downloader={downloader_name} hash={torrent_hash}: {err}")
+    except TAG_OPERATION_ERRORS as err:
+        logger.warning(f"下载新增事件：读取任务失败 downloader={downloader_name} hash={torrent_hash}: {sanitize_error(err)}")
         return {
             "handled": True,
             "downloader": downloader_name,
@@ -225,6 +235,7 @@ def cleanup_temporary_tags_for_event(plugin, event) -> dict:
 def _managed_tag_anchors(plugin) -> set:
     """返回可证明旧随机标签来自下载中心的业务锚点标签。"""
     managed = normalize_tags(getattr(plugin, "_torrent_tags", []) or [])
+    managed.add("已整理")
     if label := official_label(plugin):
         managed.add(label)
     iyuu_tags = str(getattr(plugin, "_iyuu_labelsafterseed", "") or "").split(",")
@@ -237,7 +248,7 @@ def _read_download_torrents(instance, ids=None) -> tuple:
     """读取 QB/TR 任务，区分成功空结果与连接/查询失败。"""
     try:
         response = instance.get_torrents(ids=ids) if ids is not None else instance.get_torrents()
-    except Exception:
+    except TAG_OPERATION_ERRORS:
         return [], "下载器任务读取失败"
     torrents, error = response if isinstance(response, tuple) and len(response) == 2 else (response, None)
     if error or torrents is None:
@@ -266,21 +277,19 @@ def _label_list(values) -> list[str]:
 
 def _write_transmission_labels(dl, torrent_hash: str, labels: list[str]) -> bool:
     """Transmission 整组覆盖 labels；空列表需绕过只接受非空标签的宿主包装。"""
-    if labels:
-        return dl.set_torrent_tag(ids=torrent_hash, tags=labels) is not False
-    client = getattr(dl, "trc", None)
-    if not client:
-        return False
     try:
-        return client.change_torrent(ids=torrent_hash, labels=[]) is not False
-    except Exception:
+        if labels:
+            return dl.set_torrent_tag(ids=torrent_hash, tags=labels) is not False
+        client = getattr(dl, "trc", None)
+        return bool(client) and client.change_torrent(ids=torrent_hash, labels=[]) is not False
+    except TAG_OPERATION_ERRORS:
         return False
 
 
 def _group_tags(torrents: Iterable, downloader_type: str = "qbittorrent") -> tuple:
     """按标签聚合任务 hash、计数和名称样本。"""
-    grouped: Dict[str, dict] = {}
-    torrent_tags_by_hash: Dict[str, set] = {}
+    grouped: dict[str, dict] = {}
+    torrent_tags_by_hash: dict[str, set] = {}
     for torrent in torrents or []:
         torrent_hash = get_hash(torrent, downloader_type)
         if not torrent_hash:
@@ -296,12 +305,12 @@ def _group_tags(torrents: Iterable, downloader_type: str = "qbittorrent") -> tup
     return grouped, torrent_tags_by_hash
 
 
-def _delete_empty_tag_definition(dl, tag: str, known_hashes: List[str], should_stop=None) -> bool:
+def _delete_empty_tag_definition(dl, tag: str, known_hashes: list[str], should_stop=None) -> bool:
     """仅在复查确认标签无人使用后删除 qBittorrent 全局标签定义。"""
     if should_stop is not None and should_stop():
         return False
     torrents, error = dl.get_torrents()
-    if error or (should_stop is not None and should_stop()):
+    if error or torrents is None or (should_stop is not None and should_stop()):
         return False
     still_used = any(tag in normalize_tags(get_label(torrent, "qbittorrent")) for torrent in torrents or [])
     if still_used:
@@ -345,9 +354,15 @@ def _remove_tag_snapshot(dl, tag: str, hashes: Iterable[str], downloader_type: s
             normalized_hash = torrent_hash.lower()
             if normalized_hash not in requested:
                 continue
-            found.add(normalized_hash)
+            if normalized_hash in processed:
+                continue
             processed.add(normalized_hash)
-            current = _label_list(get_label(torrent, downloader_type))
+            latest, read_error = _read_download_torrents(dl, ids=[torrent_hash])
+            if read_error or (should_stop is not None and should_stop()):
+                failed.append(torrent_hash)
+                continue
+            target = next((row for row in latest if get_hash(row, downloader_type).lower() == normalized_hash), None)
+            current = _label_list(get_label(target, downloader_type)) if target is not None else []
             if tag not in current:
                 skipped_hashes.append(requested_names[normalized_hash])
                 continue
@@ -370,7 +385,7 @@ def _remove_tag_snapshot(dl, tag: str, hashes: Iterable[str], downloader_type: s
                     "removed": 0,
                     "removed_hashes": [],
                     "skipped_hashes": skipped_hashes,
-                    "failed_hashes": list(updates),
+                    "failed_hashes": list(dict.fromkeys([*failed, *updates])),
                     "definition_deleted": False,
                     "error": verify_error,
                 }
@@ -403,18 +418,47 @@ def _remove_tag_snapshot(dl, tag: str, hashes: Iterable[str], downloader_type: s
         return {"ok": False, "removed": 0, "definition_deleted": False, "error": "下载器类型不支持"}
     try:
         ok = bool(dl.remove_torrents_tag(ids=unique_hashes, tag=tag))
-        definition_deleted = _delete_empty_tag_definition(dl, tag, unique_hashes, should_stop) if ok else False
+        if not ok:
+            return {
+                "ok": False, "removed": 0, "removed_hashes": [],
+                "skipped_hashes": [], "failed_hashes": unique_hashes,
+                "definition_deleted": False,
+            }
+        verified, error = _read_download_torrents(dl, ids=unique_hashes)
+        if error:
+            return {
+                "ok": False, "removed": 0, "removed_hashes": [],
+                "skipped_hashes": [], "failed_hashes": unique_hashes,
+                "definition_deleted": False, "error": "qB 标签移除回读失败",
+            }
+        requested = {value.lower(): value for value in unique_hashes}
+        actual = {
+            get_hash(torrent, downloader_type).lower(): set(normalize_tags(get_label(torrent, downloader_type)))
+            for torrent in verified
+        }
+        removed_hashes, skipped_hashes, failed_hashes = [], [], []
+        for normalized, original in requested.items():
+            if normalized not in actual:
+                skipped_hashes.append(original)
+            elif tag in actual[normalized]:
+                failed_hashes.append(original)
+            else:
+                removed_hashes.append(original)
+        definition_deleted = (
+            _delete_empty_tag_definition(dl, tag, removed_hashes, should_stop)
+            if removed_hashes and not failed_hashes else False
+        )
         return {
-            "ok": ok,
-            "removed": len(unique_hashes) if ok else 0,
-            "removed_hashes": unique_hashes if ok else [],
-            "skipped_hashes": [],
-            "failed_hashes": [] if ok else unique_hashes,
+            "ok": not failed_hashes,
+            "removed": len(removed_hashes),
+            "removed_hashes": removed_hashes,
+            "skipped_hashes": skipped_hashes,
+            "failed_hashes": failed_hashes,
             "definition_deleted": definition_deleted,
             **({"cancelled": True} if should_stop is not None and should_stop() else {}),
         }
-    except Exception as err:
-        logger.warning(f"标签清理失败 tag={tag} count={len(unique_hashes)}: {err}")
+    except TAG_OPERATION_ERRORS as err:
+        logger.warning(f"标签清理失败 tag={tag} count={len(unique_hashes)}: {sanitize_error(err)}")
         return {
             "ok": False,
             "removed": 0,
@@ -422,7 +466,7 @@ def _remove_tag_snapshot(dl, tag: str, hashes: Iterable[str], downloader_type: s
             "skipped_hashes": [],
             "failed_hashes": unique_hashes,
             "definition_deleted": False,
-            "error": str(err),
+            "error": sanitize_error(err),
         }
 
 
@@ -458,6 +502,7 @@ def scan_and_clean_tags(plugin, downloader_names: Iterable[str]) -> dict:
     auto_removed = []
     skipped = []
     errors = []
+    cleanup_candidates = []
 
     for downloader_name in names:
         if operation_stopped(plugin, generation):
@@ -500,28 +545,50 @@ def scan_and_clean_tags(plugin, downloader_names: Iterable[str]) -> dict:
                 "samples": snapshot["samples"],
             }
             if is_auto_removable(kind):
-                cleanup = _coordinated_tag_cleanup(plugin, service, tag, item["hashes"], generation)
-                cleanup = cleanup or _cancelled_tag_cleanup(item["hashes"])
-                if cleanup["ok"]:
-                    if cleanup["removed"]:
-                        auto_removed.append({"downloader": downloader_name, **item, **cleanup})
-                    else:
-                        skipped.append({
-                            "downloader": downloader_name,
-                            **item,
-                            "hashes": cleanup.get("skipped_hashes") or item["hashes"],
-                            "message": "扫描期间任务或标签已不存在，无需清理",
-                        })
-                    continue
-                item["cleanup_error"] = cleanup.get("error") or "自动清理失败"
+                cleanup_candidates.append((downloader_name, service, item, remaining))
+                continue
             remaining.append(item)
 
-        downloader_results.append({
+        downloader_result = {
             "name": downloader_name,
             "type": service.type,
             "task_count": len(torrents),
             "tags": remaining,
-        })
+        }
+        downloader_results.append(downloader_result)
+
+    from ..model.api import TagCleanupScanResult
+
+    preview = {
+        "code": 0 if downloader_results else 1,
+        "msg": "扫描完成" if downloader_results else "未能扫描所选下载器",
+        "downloaders": downloader_results,
+        "auto_removed": [
+            {"downloader": downloader_name, **item}
+            for downloader_name, _service, item, _remaining in cleanup_candidates
+        ],
+        "skipped": skipped,
+        "errors": errors,
+    }
+    TagCleanupScanResult.model_validate(preview)
+
+    for downloader_name, service, item, remaining in cleanup_candidates:
+        if operation_stopped(plugin, generation):
+            break
+        cleanup = _coordinated_tag_cleanup(plugin, service, item["tag"], item["hashes"], generation)
+        cleanup = cleanup or _cancelled_tag_cleanup(item["hashes"])
+        if cleanup["ok"]:
+            if cleanup["removed"]:
+                auto_removed.append({"downloader": downloader_name, **item, **cleanup})
+            else:
+                skipped.append({
+                    "downloader": downloader_name,
+                    **item,
+                    "hashes": cleanup.get("skipped_hashes") or item["hashes"],
+                    "message": "扫描期间任务或标签已不存在，无需清理",
+                })
+            continue
+        remaining.append({**item, "cleanup_error": cleanup.get("error") or "自动清理失败"})
 
     if auto_removed:
         logger.info(
@@ -547,6 +614,14 @@ def execute_tag_cleanup(plugin, removals: Iterable[dict]) -> dict:
     removal_items = [item for item in removals or [] if isinstance(item, dict)]
     if not removal_items:
         return {"code": 1, "msg": "没有需要清理的标签", "removed": [], "failed": []}
+    if len(removal_items) > MAX_MANUAL_TAG_CLEANUP_ITEMS:
+        return {
+            "code": 1,
+            "msg": f"本次清理最多处理 {MAX_MANUAL_TAG_CLEANUP_ITEMS} 项，请缩小选择后重试",
+            "removed": [],
+            "skipped": [],
+            "failed": [{"message": "所选标签清理项超过单次上限，整批未执行"}],
+        }
 
     active_tags = set(_active_temporary_tags(plugin))
     managed_tags = _managed_tag_anchors(plugin)
@@ -554,7 +629,7 @@ def execute_tag_cleanup(plugin, removals: Iterable[dict]) -> dict:
     skipped = []
     failed = []
     service_cache = {}
-    for item in removal_items[:1000]:
+    for item in removal_items:
         if operation_stopped(plugin, generation):
             break
         downloader_name = str(item.get("downloader") or "").strip()
@@ -579,43 +654,15 @@ def execute_tag_cleanup(plugin, removals: Iterable[dict]) -> dict:
             failed.append({"downloader": downloader_name, "tag": tag, "message": "下载器不可用或类型不支持"})
             continue
 
-        if downloader_type == "transmission":
-            current, read_error = _read_download_torrents(service.instance, ids=requested_hashes)
-            if operation_stopped(plugin, generation):
-                break
-            if read_error:
-                failed.append({"downloader": downloader_name, "tag": tag, "message": "任务快照复核失败"})
-                continue
-            requested = {value.lower() for value in requested_hashes}
-            current_hashes = [
-                get_hash(torrent, downloader_type)
-                for torrent in current
-                if get_hash(torrent, downloader_type).lower() in requested
-                and tag in normalize_tags(get_label(torrent, downloader_type))
-            ]
-            if not current_hashes:
-                skipped.append({
-                    "downloader": downloader_name,
-                    "tag": tag,
-                    "hashes": requested_hashes,
-                    "message": "确认任务或目标标签已不存在，无需清理",
-                })
-                continue
-        else:
-            current_hashes = requested_hashes
-        current_hash_set = {value.lower() for value in current_hashes}
         chunk_size = 100 if downloader_type == "transmission" else 5000
-        chunks = [requested_hashes[index:index + chunk_size] for index in range(0, len(requested_hashes), chunk_size)]
+        chunks = [requested_hashes[index:index + chunk_size]
+                  for index in range(0, len(requested_hashes), chunk_size)]
         removed_hashes = []
         skipped_hashes = []
         definition_deleted = False
         for chunk in chunks:
             if operation_stopped(plugin, generation):
                 break
-            if downloader_type == "transmission":
-                chunk = [value for value in chunk if value.lower() in current_hash_set]
-                if not chunk:
-                    continue
             cleanup = _coordinated_tag_cleanup(plugin, service, tag, chunk, generation)
             cleanup = cleanup or _cancelled_tag_cleanup(chunk)
             removed_hashes.extend(cleanup.get("removed_hashes", []))
@@ -678,12 +725,12 @@ def _tracker_directory() -> dict:
     """宿主目录读取失败时本轮不打标，不用别名掩盖读取失败。"""
     try:
         return load_tracker_directory()
-    except Exception as error:
+    except TAG_OPERATION_ERRORS as error:
         logger.warning(f"无法读取 MP 站点目录，本轮不判定 Tracker 归属：{type(error).__name__}")
         return {}
 
 
-def find_site_by_domain(domain: str) -> Optional[str]:
+def find_site_by_domain(domain: str) -> str | None:
     """不经插件别名，直接查询 MP 目录中唯一的已配置站点。"""
     directory = _tracker_directory()
     return directory.get(matching_site_domain(tracker_host(domain), directory))
@@ -764,11 +811,11 @@ def _expected_completion_tags(
     """返回当前任务有证据可恢复的站点、转移和 IYUU 标签。"""
     torrent_hash = str(get_hash(torrent, dl_type) or "").strip()
     expected = {"site": set(), "transfer": set(), "iyuu": set(), "official": set()}
-    trackers = list(tracker_urls) if tracker_urls is not None else get_tracker_urls(torrent, dl_type)
+    trackers = list(tracker_urls) if tracker_urls is not None else _completion_trackers(torrent, dl_type)
     if not trackers and isinstance(torrent, dict) and torrent.get("tracker"):
         trackers = [torrent["tracker"]]
     site_tag = _site_tag_for_trackers(plugin, trackers, site_cache)
-    if site_tag and (getattr(plugin, "_tag_enabled", True) or not official_label(plugin)):
+    if site_tag and getattr(plugin, "_tag_enabled", True):
         expected["site"].add(site_tag)
     transfer_tags = _label_list(getattr(plugin, "_torrent_tags", []) or [])
     if torrent_hash and transfer_tags and has_transfer_history(
@@ -791,14 +838,39 @@ def _expected_completion_tags(
         site = official_site(plugin, trackers, site_cache)
         record = (data_snapshot.get(RENAME_RECORDS_KEY) or {}).get(torrent_hash) or {}
         original = record.get("original_name") if isinstance(record, dict) else None
-        label = match_official(plugin, site, original or _torrent_name(torrent, ""))
-        if not label and not original and site and site.strip().casefold() in plugin._official_groups:
-            label = match_official(plugin, site, _saved_torrent_title(plugin, torrent_hash))
+        saved = _saved_torrent_title(plugin, torrent_hash) if site else ""
+        title = transfer_release_name(saved, original or _torrent_name(torrent, ""))
+        label = match_official(plugin, site, title)
         if label:
             expected["official"].add(label)
             for kind in ("transfer", "iyuu"):
-                expected[kind].difference_update(role_tags(expected[kind]))
+                expected[kind].difference_update(role_tags(expected[kind]) - host_tags())
     return expected
+
+
+def _completion_trackers(torrent, dl_type: str) -> list[str]:
+    """完整 qB Tracker 列表读取失败时不得把主 Tracker 冒充完整结果。"""
+    if dl_type == "qbittorrent" and (not isinstance(torrent, dict) or torrent.get("trackers") is None):
+        try:
+            trackers = getattr(torrent, "trackers", ())
+        except TAG_OPERATION_ERRORS as error:
+            raise RuntimeError("qB Tracker 列表读取失败") from error
+        if trackers is None:
+            raise RuntimeError("qB Tracker 列表未返回结果")
+        torrent = {"trackers": trackers}
+    return get_tracker_urls(torrent, dl_type)
+
+
+def host_tags() -> set[str]:
+    """宿主标签即使与旧角色标签重名也不自动替换。"""
+    return normalize_tags(getattr(settings, "TORRENT_TAG", "") or "")
+
+
+def _completion_hooks():
+    """共享识站/标签适配，补全服务不反向加载此入口。"""
+    return CompletionHooks(_expected_completion_tags, _label_list, _needs_completion_history,
+                           _read_download_torrents, _torrent_name, _write_transmission_labels,
+                           completion_data_snapshot, _completion_trackers, host_tags)
 
 
 def scan_tag_completion(
@@ -809,102 +881,10 @@ def scan_tag_completion(
     progress_callback: Callable[[str, int, int], None] | None = None,
     torrent_hashes: Iterable[str] | None = None,
 ) -> dict:
-    """扫描所选 QB/TR 下载器中可由 tracker 或插件历史确认的缺失标签。"""
-    names = list(dict.fromkeys(normalize_tags(downloader_names)))
-    if not names:
-        return {"code": 1, "msg": "请至少选择一个下载器", "downloaders": [], "errors": []}
-    selected_hashes = {str(value).strip().casefold() for value in torrent_hashes or [] if str(value).strip()}
-
-    source_name = getattr(plugin, "_fromdownloader", "")
-    source_service = plugin.service_info(source_name) if source_name else None
-    needs_history = _needs_completion_history(plugin, source_service)
-    data_snapshot = completion_data_snapshot(plugin) if needs_history else {}
-    site_cache = {}
-    transfer_cache = {}
-    iyuu_cache = {}
-    downloaders = []
-    errors = []
-
-    for downloader_name in names:
-        if stop_event is not None and stop_event.is_set():
-            break
-        service = plugin.service_info(downloader_name)
-        if not service:
-            errors.append({"downloader": downloader_name, "message": "下载器不可用"})
-            continue
-        dl_type = str(getattr(service, "type", "") or "").lower()
-        if dl_type not in {"qbittorrent", "transmission"}:
-            errors.append({"downloader": downloader_name, "message": "仅支持 qBittorrent 与 Transmission 标签补全"})
-            continue
-
-        torrents, error = _read_download_torrents(service.instance, ids=sorted(selected_hashes) if selected_hashes else None)
-        if error:
-            errors.append({"downloader": downloader_name, "message": error})
-            continue
-
-        if selected_hashes:
-            torrents = [torrent for torrent in torrents if str(get_hash(torrent, dl_type)).casefold() in selected_hashes]
-        grouped = {}
-        tracker_unmatched = 0
-        for index, torrent in enumerate(torrents, start=1):
-            if stop_event is not None and stop_event.is_set():
-                break
-            torrent_hash = str(get_hash(torrent, dl_type) or "").strip()
-            if not torrent_hash:
-                continue
-            trackers = get_tracker_urls(torrent, dl_type)
-            current_tags = set(_label_list(get_label(torrent, dl_type)))
-            expected = _expected_completion_tags(
-                plugin,
-                service.name or downloader_name,
-                torrent,
-                dl_type,
-                source_service=source_service,
-                site_cache=site_cache,
-                transfer_cache=transfer_cache,
-                iyuu_cache=iyuu_cache,
-                data_snapshot=data_snapshot,
-                tracker_urls=trackers,
-            )
-            if trackers and (getattr(plugin, "_tag_enabled", True) or not official_label(plugin)) and not expected["site"]:
-                tracker_unmatched += 1
-            for kind, tags in expected.items():
-                pending = tags if kind == "official" and role_tags(current_tags) else tags - current_tags
-                for tag in pending:
-                    item = grouped.setdefault((kind, tag), {"kind": kind, "tag": tag, "hashes": set(), "samples": []})
-                    item["hashes"].add(torrent_hash)
-                    name = _torrent_name(torrent, torrent_hash)
-                    if name not in item["samples"] and len(item["samples"]) < 3:
-                        item["samples"].append(name)
-            if progress_callback is not None and (index == 1 or index % 50 == 0 or index == len(torrents)):
-                progress_callback(f"扫描 {downloader_name}", index, len(torrents))
-
-        tag_groups = [
-            {
-                "kind": item["kind"],
-                "tag": item["tag"],
-                "hashes": sorted(item["hashes"]),
-                "count": len(item["hashes"]),
-                "samples": item["samples"],
-            }
-            for item in sorted(grouped.values(), key=lambda value: (value["kind"], value["tag"].casefold()))
-        ]
-        downloaders.append({
-            "name": downloader_name,
-            "type": dl_type,
-            "task_count": len(torrents),
-            "missing_count": sum(item["count"] for item in tag_groups),
-            "unmatched_tracker_count": tracker_unmatched,
-            "tags": tag_groups,
-        })
-
-    cancelled = stop_event is not None and stop_event.is_set()
-    return {
-        "code": 2 if cancelled else (0 if downloaders else 1),
-        "msg": "扫描已停止，当前结果不完整" if cancelled else ("扫描完成" if downloaders else "未能扫描所选下载器"),
-        "downloaders": downloaders,
-        "errors": errors,
-    }
+    """保留公开扫描合同，由独立补全服务处理候选与进度。"""
+    return scan_completion(plugin, downloader_names, stop_event=stop_event,
+                           progress_callback=progress_callback, torrent_hashes=torrent_hashes,
+                           hooks=_completion_hooks())
 
 
 def execute_tag_completion(
@@ -914,174 +894,9 @@ def execute_tag_completion(
     stop_event: Event | None = None,
     progress_callback: Callable[[str, int, int], None] | None = None,
 ) -> dict:
-    """重新读取任务并验证来源，只追加确认且仍有效的缺失标签。"""
-    generation = int(getattr(plugin, "_transfer_stop_generation", 0) or 0)
-    requested = {}
-    for item in list(repairs or [])[:1000]:
-        if not isinstance(item, dict):
-            continue
-        downloader_name = str(item.get("downloader") or "").strip()
-        tag = str(item.get("tag") or "").strip()
-        kind = str(item.get("kind") or "").strip()
-        hashes = list(dict.fromkeys(
-            str(value or "").strip()
-            for value in (item.get("hashes") or [])
-            if str(value or "").strip()
-        ))
-        if not downloader_name or not tag or kind not in {"site", "transfer", "iyuu", "official"}:
-            continue
-        for torrent_hash in hashes:
-            key = (downloader_name, torrent_hash)
-            requested.setdefault(key, {}).setdefault(kind, set()).add(tag)
-
-    if not requested:
-        return {"code": 0, "msg": "没有待补全标签", "added": [], "skipped": [], "failed": []}
-
-    source_name = getattr(plugin, "_fromdownloader", "")
-    source_service = plugin.service_info(source_name) if source_name else None
-    needs_history = _needs_completion_history(plugin, source_service)
-    data_snapshot = completion_data_snapshot(plugin) if needs_history else {}
-    site_cache = {}
-    transfer_cache = {}
-    iyuu_cache = {}
-    service_cache = {}
-    added = []
-    skipped = []
-    failed = []
-    total = len(requested)
-
-    def stopped():
-        """执行取消和插件重载均使当前批次后续写入失效。"""
-        return operation_stopped(plugin, generation) or (stop_event is not None and stop_event.is_set())
-
-    @coordinated(read_protection=False)
-    def complete_target(owner, downloader_name, torrent_hash, by_kind):
-        """每个目标在共享锁内回读、复核和写入，批次之间允许其它模块运行。"""
-        if stopped():
-            return
-        if downloader_name not in service_cache:
-            service_cache[downloader_name] = owner.service_info(downloader_name)
-        service = service_cache[downloader_name]
-        if not service or not getattr(service, "instance", None):
-            failed.append({"downloader": downloader_name, "hash": torrent_hash, "message": "下载器不可用"})
-            return
-        dl_type = str(getattr(service, "type", "") or "").lower()
-        if dl_type not in {"qbittorrent", "transmission"}:
-            failed.append({"downloader": downloader_name, "hash": torrent_hash, "message": "下载器类型不支持"})
-            return
-
-        torrents, error = _read_download_torrents(service.instance, ids=[torrent_hash])
-        torrent = next((
-            value for value in torrents
-            if str(get_hash(value, dl_type) or "").casefold() == torrent_hash.casefold()
-        ), None)
-        if error or torrent is None:
-            failed.append({"downloader": downloader_name, "hash": torrent_hash, "message": error or "任务不存在"})
-            return
-
-        try:
-            expected = _expected_completion_tags(
-                plugin,
-                service.name or downloader_name,
-                torrent,
-                dl_type,
-                source_service=source_service,
-                site_cache=site_cache,
-                transfer_cache=transfer_cache,
-                iyuu_cache=iyuu_cache,
-                data_snapshot=data_snapshot,
-            )
-        except Exception as err:
-            failed.append({"downloader": downloader_name, "hash": torrent_hash, "message": f"核验标签来源失败: {err}"})
-            return
-
-        current_tags = _label_list(get_label(torrent, dl_type))
-        current_set = set(current_tags)
-        missing = set()
-        replaced = set()
-        rejected = []
-        for kind, tags in by_kind.items():
-            for tag in tags:
-                if tag not in expected[kind]:
-                    rejected.append(tag)
-                else:
-                    if tag not in current_set:
-                        missing.add(tag)
-                    if kind == "official":
-                        replaced.update(role_tags(current_set) - {tag})
-        if rejected:
-            skipped.append({
-                "downloader": downloader_name,
-                "hash": torrent_hash,
-                "tags": sorted(rejected),
-                "message": "来源记录或 tracker 与扫描时不同，已跳过",
-            })
-        if not missing and not replaced:
-            if not rejected:
-                skipped.append({"downloader": downloader_name, "hash": torrent_hash, "message": "标签已存在"})
-            return
-
-        if stopped():
-            skipped.append({"downloader": downloader_name, "hash": torrent_hash, "tags": sorted(missing), "message": "任务已停止，尚未发起标签写入"})
-            return
-
-        labels_to_write = _label_list([*(tag for tag in current_tags if tag not in replaced), *sorted(missing)])
-        try:
-            if dl_type == "qbittorrent":
-                result = service.instance.set_torrents_tag(ids=torrent_hash, tags=sorted(missing)) if missing else True
-                if replaced and result is not False:
-                    confirmed, error = _read_download_torrents(service.instance, ids=[torrent_hash])
-                    if error or not any(get_hash(row, dl_type) == torrent_hash and expected["official"].issubset(get_label(row, dl_type)) for row in confirmed):
-                        raise ValueError("未确认官种标签，保留原角色标签")
-                    for tag in sorted(replaced):
-                        if stopped() or service.instance.remove_torrents_tag(ids=torrent_hash, tag=tag) is False:
-                            raise ValueError("原角色标签未全部替换，请重新扫描")
-            else:
-                result = _write_transmission_labels(service.instance, torrent_hash, labels_to_write)
-            if result is False:
-                failed.append({"downloader": downloader_name, "hash": torrent_hash, "tags": sorted(missing), "message": "下载器拒绝写入标签"})
-                return
-            updated, read_error = _read_download_torrents(service.instance, ids=[torrent_hash])
-            latest = next((
-                value for value in updated
-                if str(get_hash(value, dl_type) or "").casefold() == torrent_hash.casefold()
-            ), None)
-            observed_tags = set(_label_list(get_label(latest, dl_type))) if latest else set()
-            if read_error or latest is None or not set(labels_to_write).issubset(observed_tags) or replaced & observed_tags:
-                failed.append({"downloader": downloader_name, "hash": torrent_hash, "tags": sorted(missing), "message": "写入后回读未确认全部标签"})
-                return
-            added.append({
-                "downloader": downloader_name,
-                "hash": torrent_hash,
-                "name": _torrent_name(torrent, torrent_hash),
-                "tags": sorted(missing | (expected["official"] if replaced else set())),
-                "replaced": sorted(replaced),
-            })
-        except Exception as err:
-            failed.append({"downloader": downloader_name, "hash": torrent_hash, "tags": sorted(missing), "message": str(err)})
-
-    for index, ((downloader_name, torrent_hash), by_kind) in enumerate(requested.items(), start=1):
-        if stopped():
-            break
-        if progress_callback is not None and (index == 1 or index % 25 == 0 or index == total):
-            progress_callback(f"核验 {downloader_name}", index, total)
-        complete_target(plugin, downloader_name, torrent_hash, by_kind)
-
-    added_count = sum(len(item.get("tags") or []) for item in added)
-    cancelled = bool(stopped())
-    code = 2 if cancelled else (0 if not failed else (2 if added else 1))
-    message = (
-        "执行已停止；在途下载器请求可能已完成，请重新扫描核对"
-        if cancelled
-        else f"补全完成：新增 {added_count} 条标签关联，失败 {len(failed)} 个任务"
-    )
-    return {
-        "code": code,
-        "msg": message,
-        "added": added,
-        "skipped": skipped,
-        "failed": failed,
-    }
+    """保留公开执行合同，执行器逐项重新核对来源与停止代次。"""
+    return execute_completion(plugin, repairs, stop_event=stop_event,
+                              progress_callback=progress_callback, hooks=_completion_hooks())
 
 
 @coordinated(read_protection=False)
@@ -1115,6 +930,16 @@ def tag_torrent(plugin, dl, dl_type: str, torrent_hash: str, torrent_tags: list,
             ), None)
             if current is None:
                 return False
+            # 第一次读回后宿主可能刚好追加标签；落笔前再合并一次最新值。
+            current_torrents, read_error = _read_download_torrents(dl, ids=[torrent_hash])
+            if read_error or operation_stopped(plugin, generation):
+                return False
+            current = next((
+                torrent for torrent in current_torrents
+                if get_hash(torrent, dl_type).lower() == str(torrent_hash).lower()
+            ), None)
+            if current is None:
+                return False
             current_tags = _label_list(get_label(current, dl_type))
             merged_tags = _label_list([*current_tags, site_tag])
             success = dl.set_torrent_tag(ids=torrent_hash, tags=merged_tags)
@@ -1138,8 +963,8 @@ def tag_torrent(plugin, dl, dl_type: str, torrent_hash: str, torrent_tags: list,
             return False
         logger.info(f"转移后标签成功: hash={torrent_hash} tag={site_tag}")
         return True
-    except Exception as e:
-        logger.error(f"转移后标签失败 hash={torrent_hash}: {e}")
+    except TAG_OPERATION_ERRORS as e:
+        logger.error(f"转移后标签失败 hash={torrent_hash}: {sanitize_error(e)}")
         return False
 
 

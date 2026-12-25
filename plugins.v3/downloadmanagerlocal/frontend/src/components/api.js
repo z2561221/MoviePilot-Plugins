@@ -56,14 +56,18 @@ export async function getPluginApi(api, pluginId, path, options = {}) {
 const permissionSessions = new WeakMap()
 
 function permissionSession(api) {
-  let session = permissionSessions.get(api)
+  const responses = api.interceptors?.response
+  const key = typeof responses?.use === 'function' ? responses : api
+  let session = permissionSessions.get(key)
   if (!session) {
     session = { entry: null }
-    permissionSessions.set(api, session)
-    api.interceptors?.response?.use(value => value, error => {
-      if ([401, 403].includes(error?.response?.status)) session.entry = null
-      return Promise.reject(error)
-    })
+    permissionSessions.set(key, session)
+    if (typeof responses?.use === 'function') {
+      responses.use(value => value, error => {
+        if ([401, 403].includes(error?.response?.status)) session.entry = null
+        return Promise.reject(error)
+      })
+    }
   }
   return session
 }

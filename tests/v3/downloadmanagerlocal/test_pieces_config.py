@@ -111,6 +111,33 @@ def test_runtime_pieces_config_uses_passkey_lines_and_drops_legacy_site_selectio
     assert normalized["pieces_site_keys"] == site_keys
 
 
+@pytest.mark.parametrize("false_value", ["false", "0", "no", "off"])
+def test_runtime_boolean_options_strictly_normalize_false_strings(monkeypatch, false_value):
+    """关闭转移删源和校验等开关时，字符串 false 不得因非空而变成 True。"""
+    monkeypatch.setattr(service_config, "create_downloader_helper", lambda: None)
+    plugin = SimpleNamespace(
+        _trim_seed_cache=Mock(),
+        _custom_sites=list,
+    )
+
+    normalized = service_config.initialize_runtime_config(plugin, {
+        "transfer_enabled": false_value,
+        "deletesource": false_value,
+        "deleteduplicate": false_value,
+        "seed_skipverify": false_value,
+        "iyuu_retry_failed": false_value,
+        "sync_delete_enabled": false_value,
+    })
+
+    assert plugin._transfer_enabled is False
+    assert plugin._deletesource is False
+    assert plugin._deleteduplicate is False
+    assert plugin._seed_skipverify is False
+    assert plugin._iyuu_retry_failed is False
+    assert plugin._sync_delete_enabled is False
+    assert normalized["deletesource"] is False
+
+
 def test_frog_preview_routes_are_not_exposed():
     """只提供配置时不暴露青蛙单颗预览或 qB 种子列表接口。"""
     from app.plugins.downloadmanagerlocal.controller.api import build_api_routes

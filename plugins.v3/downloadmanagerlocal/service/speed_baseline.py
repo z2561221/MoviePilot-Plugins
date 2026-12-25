@@ -8,7 +8,6 @@ from typing import Any
 
 from ..model.state import trim_health_samples
 
-
 MAD_SCALE = 1.4826
 MAD_MULTIPLIER = 3.0
 MIN_RELATIVE_BAND = 0.25

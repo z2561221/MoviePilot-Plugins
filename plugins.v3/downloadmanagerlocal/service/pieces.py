@@ -1,18 +1,25 @@
 """通用 Pieces-hash 指纹工具。"""
 
 import hashlib
+import json
 import re
-import time
 from contextlib import suppress
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 from pathlib import PurePosixPath
 
 from app.sdk.logging import logger
-from bencode import bdecode
+from bencode import BTFailure, bdecode
 
-from ..adapter.moviepilot import is_flux_site, pieces_hash_url, request_pieces_res
+from ..adapter.moviepilot import (
+    SiteDownloadError,
+    is_flux_site,
+    pieces_hash_url,
+    request_pieces_res,
+    response_error,
+)
+from ..model.reseed_outcome import rejected
 from ..model.state import record_pieces_result
+from ..utils.http import retry_after_seconds
+from ..utils.operation_errors import OPERATION_ERRORS
 
 MAX_TORRENT_BYTES = 16 * 1024 * 1024
 
@@ -22,7 +29,7 @@ def count_result(plugin, *, success: bool) -> None:
     with suppress(Exception):
         record_pieces_result(plugin, success=success)
         return
-    logger.warning("辅助铺种统计未能写入；不重放本次铺种操作")
+    logger.warning("辅种补查统计未能写入；不重放本次辅种操作")
 
 
 def parse_site_keys(text: str, sites: list[dict]) -> list[dict]:
@@ -61,7 +68,7 @@ def parse_site_keys(text: str, sites: list[dict]) -> list[dict]:
             raise ValueError(f"第 {line_number} 行重复站点的配置不一致")
         resolved[identity] = site
     if not resolved:
-        raise ValueError("请填写辅助铺种站点的查询路径与凭据")
+        raise ValueError("请填写辅种补查站点的查询路径与凭据")
     return list(resolved.values())
 
 
@@ -112,11 +119,18 @@ def _raw_info(content: bytes) -> bytes:
 def _path_component(value: bytes) -> str:
     """拒绝不能明确映射到本地文件的路径组件。"""
     if not isinstance(value, bytes):
-        raise ValueError("torrent 文件路径格式无效")
+        raise TypeError("torrent 文件路径格式无效")
     text = value.decode("utf-8")
     if not text or text in {".", ".."} or any(char in text for char in ("/", "\\", "\x00", ":")):
         raise ValueError("torrent 包含不安全的文件路径")
     return text
+
+
+def torrent_info_hash(content: bytes) -> str:
+    """Hash the original info bytes without imposing Pieces layout requirements."""
+    if not 0 < len(content) <= MAX_TORRENT_BYTES:
+        raise ValueError("torrent 内容为空或超过大小限制")
+    return hashlib.sha1(_raw_info(content)).hexdigest()
 
 
 def torrent_metadata(content: bytes) -> dict:
@@ -156,7 +170,7 @@ def torrent_metadata(content: bytes) -> dict:
             raise ValueError("torrent 分片数量与文件总长度不符")
         return {"hash": hashlib.sha1(raw).hexdigest(), "pieces_hash": hashlib.sha1(raw_pieces).hexdigest(),
                 "piece_length": piece_length, "total": total, "files": files}
-    except (KeyError, TypeError, UnicodeError, IndexError, AttributeError) as error:
+    except (BTFailure, KeyError, TypeError, UnicodeError, IndexError, AttributeError) as error:
         raise ValueError("torrent 元数据或路径无法解析") from error
 
 
@@ -166,46 +180,35 @@ def verify_target(source: dict, target: dict) -> None:
         raise ValueError("目标分片、大小或文件布局与来源不一致")
 
 
-def retry_after_seconds(headers: dict, default: int = 300) -> int:
-    """解析限流响应头，兼容秒数、HTTP 日期和重置时间戳。"""
-    raw = str(headers.get("Retry-After") or "").strip()
-    try:
-        if raw.isdecimal():
-            return max(1, int(raw))
-        if raw:
-            return max(1, int((parsedate_to_datetime(raw) - datetime.now(timezone.utc)).total_seconds()))
-        reset = float(headers.get("X-RateLimit-Reset") or 0)
-        if reset > time.time():
-            return max(1, int(reset - time.time()))
-    except (ValueError, TypeError, OverflowError):
-        pass
-    return default
-
-
 def query_site(site: dict, fingerprints: list[str]) -> tuple[dict, int, str]:
     """请求通用 Pieces 接口，区分空命中、鉴权错误和限流。"""
     try:
         response = request_pieces_res(site, fingerprints)
-    except Exception:
-        return {}, 60, "接口请求失败"
+    except OPERATION_ERRORS:
+        return _query_failure(SiteDownloadError("接口请求失败", 60, reason_code="query_unavailable"))
     if response is None:
-        return {}, 60, "接口未响应"
-    if response.status_code == 429:
-        return {}, retry_after_seconds(response.headers), "站点限流，等待冷却"
-    if response.status_code in (401, 403):
-        return {}, 1800, "站点拒绝认证，请检查凭据与接口权限"
+        return _query_failure(SiteDownloadError("接口未响应", 60, reason_code="query_unavailable"))
     if response.status_code != 200:
-        return {}, 300, f"接口返回 HTTP {response.status_code}"
+        delay = retry_after_seconds(response.headers) if response.status_code == 429 else 300
+        return _query_failure(response_error(getattr(response, "content", b""), response.status_code, delay, site_scope=True))
     try:
         payload = response.json()
-        if not isinstance(payload, dict) or payload.get("success") is False or payload.get("code", 0) not in (0, 200, "0", "200"):
-            raise ValueError("站点返回业务错误")
+        if not isinstance(payload, dict):
+            raise TypeError("站点响应格式不符合约定")
         return_code = payload.get("ret", 0)
-        if isinstance(return_code, bool) or return_code not in (0, "0"):
-            return {}, 300, "站点接口返回业务错误"
+        code = payload.get("code", 0)
+        if (payload.get("success") is False or isinstance(code, bool) or code not in (0, 200, "0", "200")
+                or isinstance(return_code, bool) or return_code not in (0, "0")):
+            error = response_error(json.dumps(payload).encode(), 200, site_scope=True)
+            return _query_failure(error)
         matches = payload.get("data")
         if not isinstance(matches, dict):
-            raise ValueError("站点响应格式不符合约定")
+            raise TypeError("站点响应格式不符合约定")
+        if payload.get("errors") or matches.get("errors"):
+            return _query_failure(SiteDownloadError(
+                "站点接口部分查询失败，等待重试", 300,
+                reason_code="site_business_error", http_status=200, response_kind="json_error",
+            ))
         result = {}
         if is_flux_site(site):
             candidates = matches.get("results")
@@ -228,8 +231,19 @@ def query_site(site: dict, fingerprints: list[str]) -> tuple[dict, int, str]:
                 raise ValueError("站点返回了无效匹配结果")
             result[fingerprint] = identity
         return result, 0, ""
-    except Exception:
-        return {}, 300, "接口响应格式不符合约定"
+    except OPERATION_ERRORS:
+        error = response_error(getattr(response, "content", b""), 200)
+        if error.response_kind in {"html_login", "html_waf", "html_deleted"}:
+            return _query_failure(error)
+        return _query_failure(SiteDownloadError("接口响应格式不符合约定", 300,
+                                               reason_code="query_format_invalid", cause_category="compatibility",
+                                               http_status=200, response_kind=error.response_kind))
+
+
+def _query_failure(error):
+    """保持旧三元组，同时由候选上下文携带结构化查询诊断。"""
+    rejected("failed", str(error), "query", error.reason_code, **error.diagnostics)
+    return {}, error.cooldown, str(error)
 
 
 def pieces_hash_from_torrent(content: bytes) -> str:
@@ -240,7 +254,7 @@ def pieces_hash_from_torrent(content: bytes) -> str:
         raise ValueError("torrent 元数据为空")
     try:
         metadata = bdecode(content)
-    except Exception as error:
+    except OPERATION_ERRORS as error:
         raise ValueError("torrent 元数据无法解码") from error
     if not isinstance(metadata, dict):
         raise TypeError("torrent 元数据根节点不是字典")

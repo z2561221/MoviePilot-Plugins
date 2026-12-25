@@ -3,9 +3,9 @@
 from functools import wraps
 from threading import RLock
 
-from ..model.sync_delete import BLOCKS_KEY
 from ..model.auto_delete import BLOCKS_KEY as AUTO_BLOCKS_KEY
 from ..model.auto_delete import RETIREMENTS_KEY
+from ..model.sync_delete import BLOCKS_KEY
 from ..utils.torrent_adapter import normalize_torrent
 from .auto_delete_relations import retirement_index
 

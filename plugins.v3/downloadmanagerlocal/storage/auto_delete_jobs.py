@@ -21,6 +21,7 @@ from ..model.auto_delete import (
 
 _INIT_LOCK = RLock()
 _JOB_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+MAX_JOBS = 1000
 
 
 class StorageError(RuntimeError):
@@ -150,6 +151,8 @@ class AutoDeleteStore:
             job["updated_at"] = time()
             payload = Job.model_validate(job).model_dump(mode="json")
             index = self.index()
+            if job["id"] not in index and len(index) >= MAX_JOBS:
+                raise StorageError("自动删除历史容量已满，拒绝新任务")
             original = self.read(JOB_PREFIX + job["id"], None)
             if original and job["id"] not in index:
                 self.fail("存在未确认的孤立任务详情，拒绝覆盖")
@@ -200,6 +203,13 @@ class AutoDeleteStore:
             if not removed:
                 return
             self.write(INDEX_KEY, {key: row for key, row in index.items() if key not in removed})
+            retirements = self.retirements()
+            kept_retirements = {
+                key: value for key, value in retirements.items()
+                if not isinstance(value, dict) or value.get("job_id") not in removed
+            }
+            if kept_retirements != retirements:
+                self.write(RETIREMENTS_KEY, kept_retirements)
             for key in removed:
                 try:
                     self.plugin.del_data(JOB_PREFIX + key)

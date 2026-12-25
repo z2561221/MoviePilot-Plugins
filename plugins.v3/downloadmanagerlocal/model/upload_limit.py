@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Optional
-
+from typing import Any
 
 UPLOAD_LIMIT_SCHEMA_VERSION = 1
 UPLOAD_LIMIT_INTERVAL_SECONDS = 30
 UPLOAD_LIMIT_FAILURE_NOTIFY_THRESHOLD = 3
+MAX_UPLOAD_LIMIT_KIB = (2**31 - 1) // 1024
 
 @dataclass(frozen=True)
 class GlobalUploadSettings:
@@ -17,8 +17,9 @@ class GlobalUploadSettings:
     downloader_type: str
     upload_limit_bps: int
     upload_enabled: bool
-    alternate_upload_limit_bps: Optional[int] = None
-    alternate_upload_enabled: Optional[bool] = None
+    alternate_upload_limit_bps: int | None = None
+    alternate_upload_enabled: bool | None = None
+    bytes_per_unit: int | None = None
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,8 @@ class TorrentUploadSettings:
 
     limit_bps: int
     enabled: bool
+    honors_session_limits: bool | None = None
+    bytes_per_unit: int | None = None
 
 
 @dataclass(frozen=True)
@@ -61,7 +64,7 @@ class UploadPool:
     site_key: str
     task_keys: tuple[str, ...]
     current_rate_bps: int
-    demand_kib: Optional[int]
+    demand_kib: int | None
 
 
 def torrent_state_key(downloader_id: str, torrent_hash: str) -> str:
@@ -85,6 +88,7 @@ def empty_upload_limit_state() -> dict:
         "downloaders": {},
         "torrents": {},
         "failures": {},
+        "pending_retractions": {},
         "last_summary": {},
     }
 
@@ -94,7 +98,7 @@ def migrate_upload_limit_state(value: Any) -> dict:
     if value in (None, {}):
         return empty_upload_limit_state()
     if not isinstance(value, dict):
-        raise ValueError("upload limit state must be a dict")
+        raise TypeError("upload limit state must be a dict")
     version = value.get("schema_version")
     if version not in {None, 0, UPLOAD_LIMIT_SCHEMA_VERSION}:
         raise ValueError(f"unsupported upload limit schema version: {version}")
@@ -107,6 +111,7 @@ def migrate_upload_limit_state(value: Any) -> dict:
         "downloaders": _dict(value.get("downloaders")),
         "torrents": _dict(value.get("torrents")),
         "failures": _dict(value.get("failures")),
+        "pending_retractions": _dict(value.get("pending_retractions")),
         "last_summary": _dict(value.get("last_summary")),
     })
     return result
@@ -134,11 +139,12 @@ def _integer(value: Any) -> int:
 
 
 __all__ = (
-    "GlobalUploadSettings",
-    "TorrentUploadSettings",
+    "MAX_UPLOAD_LIMIT_KIB",
     "UPLOAD_LIMIT_FAILURE_NOTIFY_THRESHOLD",
     "UPLOAD_LIMIT_INTERVAL_SECONDS",
     "UPLOAD_LIMIT_SCHEMA_VERSION",
+    "GlobalUploadSettings",
+    "TorrentUploadSettings",
     "UploadPool",
     "UploadTorrentSnapshot",
     "empty_upload_limit_state",

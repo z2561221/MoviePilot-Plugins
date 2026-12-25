@@ -1,5 +1,6 @@
 """敏感信息脱敏工具。"""
 
+import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 SENSITIVE_QUERY_KEYS = {
@@ -12,7 +13,31 @@ SENSITIVE_QUERY_KEYS = {
     "rsskey",
     "token",
     "uid",
+    "cookie",
+    "cookies",
+    "session",
+    "sessionid",
+    "session_id",
+    "access_token",
+    "refresh_token",
+    "password",
+    "authorization",
 }
+
+
+def sanitize_error(value, limit: int = 1000) -> str:
+    """在日志、持久化和响应边界隐藏认证信息及服务地址。"""
+    text = str(value or "")
+    text = re.sub(r"https?://[^\s<>\"']+", "[地址已隐藏]", text, flags=re.IGNORECASE)
+    text = re.sub(r"(?i)\b(cookie|authorization)\b[\"']?\s*[:=][^\r\n]*", r"\1=[已隐藏]", text)
+    text = re.sub(
+        r"(?i)\b(passkey|api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret)"
+        r"[\"']?\s*[:=]\s*[\"']?[^\s,，;\"'}]+",
+        r"\1=[已隐藏]", text,
+    )
+    text = re.sub(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?![\w.])", "[地址已隐藏]", text)
+    text = re.sub(r"\[[0-9a-fA-F:]+\](?::\d+)?", "[地址已隐藏]", text)
+    return re.sub(r"[\x00-\x1f\x7f]", " ", text)[:limit]
 
 
 def mask_sensitive_url(url: str) -> str:
@@ -28,7 +53,7 @@ def mask_sensitive_url(url: str) -> str:
         prefix, value = "[下载配方已隐藏]", value[end + 1:]
     try:
         parts = urlsplit(value)
-    except Exception:
+    except ValueError:
         return prefix + "[地址无法解析]"
     if not parts.query:
         return prefix + value

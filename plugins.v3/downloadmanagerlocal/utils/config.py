@@ -1,11 +1,29 @@
 """配置清洗工具"""
 
 from copy import deepcopy
+from decimal import Decimal, InvalidOperation
 
 from ..model.auto_delete import Settings as AutoDeleteSettings
 from ..model.auto_delete import config_values as auto_delete_values
 from ..model.sync_delete import DEFAULTS as SYNC_DELETE_CONFIG_DEFAULTS
+from ..model.upload_limit import MAX_UPLOAD_LIMIT_KIB
 from .official_tag import DEFAULT_OFFICIAL_MAPPINGS
+
+
+def normalize_bool(value, default: bool = False) -> bool:
+    """解析配置布尔值，避免非空字符串 false/0/no 被 Python 当作 True。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value != 0
+    if isinstance(value, str):
+        normalized = value.strip().casefold()
+        if normalized in {"true", "1", "yes", "y", "on"}:
+            return True
+        if normalized in {"false", "0", "no", "n", "off", ""}:
+            return False
+    return default
+
 
 SPEED_MONITOR_CONFIG_DEFAULTS = {
     "speed_monitor_enabled": False,
@@ -19,7 +37,7 @@ SPEED_MONITOR_CONFIG_DEFAULTS = {
     "speed_monitor_consecutive_abnormal_samples": 2,
     "speed_monitor_manual_speed_bps": {},
     "speed_monitor_floor_speed_bps": {},
-    "speed_monitor_notification_type": "Plugin",
+    "speed_monitor_notify": True,
 }
 
 UPLOAD_LIMIT_CONFIG_DEFAULTS = {
@@ -64,6 +82,7 @@ PLUGIN_CONFIG_DEFAULTS = {
     "tag_official_mappings": DEFAULT_OFFICIAL_MAPPINGS,
     "tag_tracker_mappings_str": "",
     "iyuu_enabled": False,
+    "iyuu_notify": True,
     "iyuu_cron": "",
     "iyuu_onlyonce": False,
     "iyuu_token": "",
@@ -77,7 +96,7 @@ PLUGIN_CONFIG_DEFAULTS = {
     "iyuu_nopaths": "",
     "iyuu_size": 0,
     "iyuu_auto_category": False,
-    "iyuu_labelsafterseed": "已整理,辅种",
+    "iyuu_labelsafterseed": "已整理,🌱铺种",
     "iyuu_categoryafterseed": "",
     "seed_autostart": True,
     "seed_skipverify": False,
@@ -85,7 +104,10 @@ PLUGIN_CONFIG_DEFAULTS = {
     "seed_max_wait_minutes": 120,
     "iyuu_retry_failed": True,
     "iyuu_retry_hours": 24,
+    "iyuu_second_retry_days": 3,
     "iyuu_permanent_retry_days": 7,
+    "iyuu_fourth_retry_days": 30,
+    "iyuu_clear_failures": False,
     "iyuu_clearcache": False,
     **SPEED_MONITOR_CONFIG_DEFAULTS,
     **UPLOAD_LIMIT_CONFIG_DEFAULTS,
@@ -152,13 +174,30 @@ def _positive_integer_mapping(value) -> dict[str, int]:
     for downloader, speed in value.items():
         if not isinstance(downloader, str) or not downloader.strip():
             continue
-        try:
-            normalized_speed = int(float(speed))
-        except (TypeError, ValueError):
+        normalized_speed = _bounded_positive_integer(speed)
+        if normalized_speed <= 0:
             continue
-        if normalized_speed > 0:
-            result[downloader.strip()] = normalized_speed
+        result[downloader.strip()] = normalized_speed
     return result
+
+
+def _bounded_positive_integer(value) -> int:
+    """把速度额度限制在有限整数范围，避免浮点溢出被解释成不限速。"""
+    try:
+        if isinstance(value, bool):
+            integer = int(value)
+        elif isinstance(value, int):
+            integer = value
+        else:
+            decimal = Decimal(str(value).strip())
+            if decimal.is_nan() or decimal <= 0:
+                return 0
+            if decimal.is_infinite() or decimal >= MAX_UPLOAD_LIMIT_KIB:
+                return MAX_UPLOAD_LIMIT_KIB
+            integer = int(decimal)
+    except (InvalidOperation, TypeError, ValueError):
+        return 0
+    return min(max(0, integer), MAX_UPLOAD_LIMIT_KIB)
 
 
 def _category_keywords(value) -> list[str]:
@@ -185,12 +224,9 @@ def _normalize_upload_site_rules(value) -> dict[str, dict]:
         clean_name = str(site_name or "").strip()
         if not clean_name or not isinstance(raw_rule, dict):
             continue
-        try:
-            limit_kib = int(float(raw_rule.get("limit_kib") or 0))
-        except (TypeError, ValueError):
-            limit_kib = 0
+        limit_kib = _bounded_positive_integer(raw_rule.get("limit_kib") or 0)
         result[clean_name] = {
-            "limit_kib": max(0, limit_kib),
+            "limit_kib": limit_kib,
         }
     return result
 
@@ -216,12 +252,10 @@ def normalize_speed_monitor_config(config: dict | None) -> dict:
     if mode not in {"auto", "manual"}:
         mode = SPEED_MONITOR_CONFIG_DEFAULTS["speed_monitor_mode"]
 
-    notification_type = source.get("speed_monitor_notification_type")
-    if not isinstance(notification_type, str) or not notification_type.strip():
-        notification_type = SPEED_MONITOR_CONFIG_DEFAULTS["speed_monitor_notification_type"]
+    notify = normalize_bool(source.get("speed_monitor_notify"), SPEED_MONITOR_CONFIG_DEFAULTS["speed_monitor_notify"])
 
     return {
-        "speed_monitor_enabled": bool(source.get("speed_monitor_enabled", False)),
+        "speed_monitor_enabled": normalize_bool(source.get("speed_monitor_enabled"), False),
         "speed_monitor_downloaders": downloaders,
         "speed_monitor_exclude_categories": ",".join(
             _category_keywords(source.get("speed_monitor_exclude_categories"))
@@ -231,7 +265,7 @@ def normalize_speed_monitor_config(config: dict | None) -> dict:
             source.get("speed_monitor_tolerance"), 1.5, min_exclusive=1.0
         ),
         "speed_monitor_min_samples": safe_int(
-            source.get("speed_monitor_min_samples"), 5, 1, 100
+            source.get("speed_monitor_min_samples"), 5, 1, 20
         ),
         "speed_monitor_interval_seconds": safe_int(
             source.get("speed_monitor_interval_seconds"), 30, 10, 300
@@ -248,7 +282,7 @@ def normalize_speed_monitor_config(config: dict | None) -> dict:
         "speed_monitor_floor_speed_bps": _positive_speed_mapping(
             source.get("speed_monitor_floor_speed_bps")
         ),
-        "speed_monitor_notification_type": notification_type.strip(),
+        "speed_monitor_notify": notify,
     }
 
 
@@ -264,7 +298,7 @@ def normalize_upload_limit_config(config: dict | None) -> dict:
         ):
             downloaders.append(downloader.strip())
     return {
-        "upload_limit_enabled": bool(source.get("upload_limit_enabled", False)),
+        "upload_limit_enabled": normalize_bool(source.get("upload_limit_enabled"), False),
         "upload_limit_downloaders": downloaders,
         "upload_limit_downloader_limits_kib": _positive_integer_mapping(
             source.get("upload_limit_downloader_limits_kib")

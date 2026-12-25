@@ -6,11 +6,49 @@ from time import time
 from uuid import uuid4
 
 from ..adapter.auto_delete import public_snapshot, safe_error
-from ..model.auto_delete import Snapshot, digest
+from ..model.auto_delete import TERMINAL_STATES, Snapshot, digest
 from ..storage.auto_delete_jobs import StorageError
 from .auto_delete_matcher import match_rule
 from .auto_delete_relations import capture_relations, retire_relations
 from .coordination import operation_lock
+
+
+class StaleProtection(ValueError):
+    """扫描所得保护代次已被人工解除或替换。"""
+
+
+def select_formal_delete_rule(runtime, snapshot, *, existing=False):
+    """按当前顺序复核保护规则、完整条件和正式确认，返回第一条可执行删种规则。"""
+    related = [rule for rule in runtime.settings.rules
+               if rule.enabled and snapshot.downloader in rule.downloaders]
+
+    def evaluate(rule):
+        """暂停任务的实时速度不代表暂停前动态证据。"""
+        candidate = rule
+        if existing:
+            candidate = rule.model_copy(deep=True)
+            candidate.conditions.upload_kib_max = None
+            candidate.conditions.tracker_error = ""
+        return match_rule(candidate, snapshot, time())
+
+    for rule in related:
+        if rule.mode == "debug" and evaluate(rule).status != "no_match":
+            return None, "调试规则命中或无法判断，当前种子受保护"
+
+    for rule in related:
+        if rule.mode != "delete":
+            continue
+        judgment = evaluate(rule)
+        if judgment.status == "unknown":
+            return None, "正式规则优先级中的条件无法判断，保留任务"
+        if judgment.status == "no_match":
+            continue
+        try:
+            runtime.validate_approval(rule)
+        except ValueError:
+            return None, "优先命中的正式规则尚未确认或确认已失效"
+        return rule, ""
+    return None, "当前没有已命中的正式删种规则"
 
 
 @contextmanager
@@ -76,7 +114,7 @@ def refetch(runtime, snapshot, rules):
 
 def validate_live_match(runtime, job, rule, current, *, existing):
     """新任务复核全部条件，旧暂停任务只沿用用户接受的动态历史依据。"""
-    from .auto_delete import evidence_digest
+    from ..model.auto_delete_policy import evidence_digest
 
     if evidence_digest(job) != job["evidence_fingerprint"]:
         raise ValueError("暂停前证据不完整或已变化")
@@ -93,11 +131,9 @@ def validate_live_match(runtime, job, rule, current, *, existing):
     if judgment.status != "match":
         raise ValueError("操作前规则复核未通过：" + "；".join(judgment.reasons[-2:]))
     if rule.mode == "delete":
-        for other in runtime.settings.rules:
-            if not other.enabled or other.mode != "debug" or current.downloader not in other.downloaders:
-                continue
-            if match_rule(other, current, time()).status != "no_match":
-                raise ValueError("另一个调试规则匹配或无法判断，保留任务")
+        selected, reason = select_formal_delete_rule(runtime, current, existing=existing)
+        if selected is None or selected.id != rule.id or selected.revision != rule.revision:
+            raise ValueError(reason or "正式规则优先级已变化，停止旧删除候选")
 
 
 def capture_queue(plugin, snapshot):
@@ -125,14 +161,33 @@ def cleanup_queue(plugin, originals):
                 raise StorageError("旧校验队列清理结果未确认")
 
 
+def check_protection_epoch(runtime, job, epoch):
+    """每个执行检查点都要求任务代次与保护归属仍有效。"""
+    current = runtime.store.get(job["id"])
+    block = runtime.store.blocks().get(job["id"])
+    if (current["protection_epoch"] != epoch or block is None
+            or block["identity"] != job["identity"]):
+        raise StaleProtection("任务保护代次已变化，作废旧扫描结果")
+
+
 def execute_job(runtime, job, rule, snapshot, *, existing=False):
     """暂停与每个删除阶段先存意图，结果未知时绝不重放。"""
     store, adapter = runtime.store, runtime.adapter
+    expected_epoch = job.get("protection_epoch", 0)
     try:
         runtime.check()
-        store.save(job)
-        store.protect(job)
         with operation_guard(runtime):
+            if existing:
+                latest = store.get(job["id"])
+                block = store.blocks().get(job["id"])
+                if (latest["state"] != "approved" or latest["protection_epoch"] != expected_epoch
+                        or block is None or block["identity"] != job["identity"]):
+                    return latest
+                job = latest
+            else:
+                store.save(job)
+                store.protect(job)
+            check_protection_epoch(runtime, job, expected_epoch)
             if other_protection(runtime, snapshot.identity, job, coowners=rule.mode == "delete"):
                 raise ValueError("该任务仍受其他调试规则或同步删除保护")
             related = [item for item in runtime.settings.rules if item.enabled and snapshot.downloader in item.downloaders]
@@ -148,12 +203,14 @@ def execute_job(runtime, job, rule, snapshot, *, existing=False):
                     job["before_pause"] = public_snapshot(current)
                     job["recheck_snapshot"] = capture_queue(runtime.plugin, snapshot)
                 job.update(state="pausing", stage="pausing")
+                check_protection_epoch(runtime, job, expected_epoch)
                 store.save(job)
                 paused = adapter.pause(snapshot)
                 if paused is None:
                     job["state"] = "absent"
                 else:
                     job.update(state="paused", stage="paused")
+                    check_protection_epoch(runtime, job, expected_epoch)
                     store.save(job)
                     store.protect(job)
                     if rule.mode == "delete":
@@ -165,22 +222,42 @@ def execute_job(runtime, job, rule, snapshot, *, existing=False):
                             if job.get("file_list_fingerprint") and digest(prepared) != job["file_list_fingerprint"]:
                                 raise ValueError("旧文件清单已变化，不能直接重放")
                             job.update(files=prepared, file_list_fingerprint=digest(prepared), state="deleting", stage="deleting")
+                            check_protection_epoch(runtime, job, expected_epoch)
                             store.save(job)
-                            for file_item in job["files"]:
+                            shared_reference_index = None
+                            for offset, file_item in enumerate(job["files"]):
                                 runtime.check_rule(rule)
-                                if adapter.current(snapshot) is None:
-                                    raise ValueError("原种子任务已消失，停止后续文件删除")
-                                adapter.check_shared_references(snapshot, [file_item["path"]])
-                                adapter.delete_file(file_item)
-                                file_item["deleted"] = True
+                                check_protection_epoch(runtime, job, expected_epoch)
+                                adapter.require_paused(snapshot)
+                                if offset % 32 == 0 and hasattr(adapter, "build_shared_reference_index"):
+                                    shared_reference_index = adapter.build_shared_reference_index(
+                                        snapshot, [item["path"] for item in job["files"][offset:offset + 32]]
+                                    )
+                                if shared_reference_index is None:
+                                    adapter.check_shared_references(snapshot, [file_item["path"]])
+                                else:
+                                    adapter.check_shared_references(
+                                        snapshot, [file_item["path"]], shared_reference_index
+                                    )
+                                # Persist the attempt before crossing the filesystem boundary; an exception
+                                # after unlink cannot be distinguished from a pre-delete failure after reload.
+                                file_item["delete_started"] = True
                                 store.save(job)
-                            job["data_deleted"] = True
+                                check_protection_epoch(runtime, job, expected_epoch)
+                                outcome = adapter.delete_file(file_item, expected=snapshot)
+                                file_item["absent"] = outcome == "absent"
+                                file_item["deleted"] = not file_item["absent"]
+                                file_item["delete_started"] = False
+                                check_protection_epoch(runtime, job, expected_epoch)
+                                store.save(job)
+                            job["data_deleted"] = any(item["deleted"] for item in job["files"])
                         runtime.check_rule(rule)
+                        check_protection_epoch(runtime, job, expected_epoch)
                         job.update(state="removing", stage="removing")
                         store.save(job)
                         adapter.remove(snapshot)
                         job["task_removed"] = True
-                        job.update(state="deleted" if rule.action == "data" else "removed", stage="settling")
+                        job.update(state="deleted" if job["data_deleted"] else "removed", stage="settling")
                         store.save(job)
                         retire_relations(runtime, snapshot, job, originals)
                         cleanup_queue(runtime.plugin, job.get("recheck_snapshot", {}))
@@ -188,10 +265,16 @@ def execute_job(runtime, job, rule, snapshot, *, existing=False):
             store.save(job)
             if job["state"] in {"removed", "deleted", "absent"}:
                 store.unprotect(job["id"])
+    except StaleProtection:
+        return store.get(job["id"])
     except StorageError:
         runtime.stop.set()
         raise
     except (ValueError, RuntimeError, TypeError, OSError, KeyError, AttributeError) as error:
+        job.update(state="review", error=safe_error(error))
+        store.save(job)
+        store.protect(job)
+    except Exception as error:  # noqa: BLE001 - normalize unknown SDK failures into manual review
         job.update(state="review", error=safe_error(error))
         store.save(job)
         store.protect(job)
@@ -203,14 +286,22 @@ def release_jobs(runtime, job_ids, restore=False):
     originals = [runtime.store.get(job_id) for job_id in dict.fromkeys(job_ids)]
     results = []
     for original in originals:
+        if isinstance(original, dict) and original.get("state") in TERMINAL_STATES:
+            results.append(original)
+            continue
         job = original
         try:
             with operation_guard(runtime, recovery=True):
                 job = runtime.store.get(original["id"])
+                if job.get("state") in TERMINAL_STATES:
+                    results.append(job)
+                    continue
                 snapshot = Snapshot.model_validate(job["snapshot"])
                 if job["id"] not in runtime.store.blocks():
                     raise ValueError("任务没有本模块活动保护")
-                if restore and (job["task_removed"] or any(item["deleted"] for item in job["files"])):
+                if restore and (job["task_removed"] or any(
+                    item["deleted"] or item.get("absent") or item.get("delete_started") for item in job["files"]
+                )):
                     raise ValueError("任务或部分数据已移除，不能自动恢复做种")
                 if restore and job.get("was_running"):
                     if other_protection(runtime, snapshot.identity, job):
@@ -219,6 +310,7 @@ def release_jobs(runtime, job_ids, restore=False):
                     job.update(state="restoring", stage="restoring")
                     runtime.store.save(job)
                     runtime.adapter.restore(snapshot, check=runtime.check_recovery)
+                job["protection_epoch"] += 1
                 job.update(state="released", stage="finished", error="")
                 runtime.store.save(job)
                 runtime.store.unprotect(job["id"])

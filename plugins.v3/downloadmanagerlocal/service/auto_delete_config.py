@@ -14,18 +14,22 @@ from ..model.auto_delete import (
     config_values,
     settings_from_config,
 )
+from ..model.auto_delete_policy import (
+    ApprovalInvalid,
+    condition_signature,
+    evidence_digest,
+    rule_fingerprint,
+)
 from ..storage.auto_delete_jobs import AutoDeleteStore, StorageError
 from .coordination import operation_lock
 
 
-def condition_signature(settings, rule):
-    """关键条件变化使确认失效，名称和总运行周期不改变规则语义。"""
-    from ..model.auto_delete import digest
-
-    return digest({"rule": rule.model_dump(exclude={"name", "mode", "enabled", "revision"}),
-                   "order": [item.id for item in settings.rules],
-                   "source_paths": settings.source_paths if rule.action == "data" else [],
-                   "exclude_paths": settings.exclude_paths if rule.action == "data" else []})
+def runtime_of(plugin):
+    """缺少可核验运行状态时拒绝管理操作。"""
+    runtime = getattr(plugin, "_auto_delete_runtime", None)
+    if runtime is None:
+        raise ValueError("自动删除未初始化：" + getattr(plugin, "_auto_delete_error", ""))
+    return runtime
 
 
 def normalize_revisions(settings, previous, control):
@@ -54,10 +58,8 @@ def retained_rule_samples(samples, old_settings, settings):
 
 def replace_runtime(plugin, old, settings, *, keep_samples=False):
     """替换实例运行态时不复用旧写入门禁，纯文案保存保留周期和有效样本。"""
-    from .auto_delete import AutoDeleteRuntime
-
     clone_adapter = getattr(old.adapter, "for_runtime", None)
-    runtime = AutoDeleteRuntime(plugin, settings, adapter=old.adapter if clone_adapter is None else None)
+    runtime = type(old)(plugin, settings, adapter=old.adapter if clone_adapter is None else None)
     if clone_adapter is not None:
         runtime.adapter = clone_adapter(runtime.check)
     schedule_names = ("enabled", "schedule_type", "interval_minutes", "cron", "sample_minutes")
@@ -102,8 +104,6 @@ def persist_config(plugin, old, settings, control):
 
 def config_result(plugin):
     """查询不会刷新运行态或偷偷修订配置。"""
-    from .auto_delete import runtime_of
-
     runtime = runtime_of(plugin)
     control = runtime.store.control()
     return Result(revision=control["revision"], settings=runtime.settings,
@@ -112,8 +112,6 @@ def config_result(plugin):
 
 def save_settings(plugin, request):
     """保存前核对当前修订，规则更改不能继承原正式确认。"""
-    from .auto_delete import runtime_of
-
     old = runtime_of(plugin)
     if request.expected_revision != old.store.control()["revision"]:
         raise ValueError("配置修订已变化，请刷新后保存")
@@ -136,8 +134,6 @@ def save_settings(plugin, request):
 
 def activate_rule(plugin, request):
     """批准未来规则与所选旧暂停任务分别绑定，接口不进行暂停或删除。"""
-    from .auto_delete import evidence_digest, rule_fingerprint, runtime_of
-
     old = runtime_of(plugin)
     with operation_lock(plugin), old.store.lock:
         old.check_config()
@@ -205,8 +201,6 @@ def mark_pending_review(store, *, approved_only=False):
 
 def stop_module(plugin):
     """停止总闸先取消副作用准入，保存不等待当前网络请求完成。"""
-    from .auto_delete import runtime_of
-
     old = runtime_of(plugin)
     old.stop.set()
     with old.store.lock:
@@ -220,10 +214,8 @@ def stop_module(plugin):
     return config_result(plugin)
 
 
-def initialize_runtime(plugin, config, *, retained_samples=None):
+def initialize_runtime(plugin, config, *, retained_samples=None, runtime_factory):
     """重载时检查配置及已索引证据，合法确认可保留但旧操作不重放。"""
-    from .auto_delete import ApprovalInvalid, AutoDeleteRuntime
-
     store = AutoDeleteStore(plugin)
     previous_runtime = getattr(plugin, "_auto_delete_runtime", None)
     plugin._auto_delete_storage_fault = ""
@@ -241,7 +233,7 @@ def initialize_runtime(plugin, config, *, retained_samples=None):
             if not config.get("enabled"):
                 settings.enabled = False
         normalize_revisions(settings, previous, control)
-        runtime = AutoDeleteRuntime(plugin, settings)
+        runtime = runtime_factory(plugin, settings)
         if (previous_runtime is not None and not previous_runtime.running
                 and all(getattr(previous_runtime.settings, key) == getattr(settings, key)
                         for key in ("enabled", "schedule_type", "interval_minutes", "cron", "sample_minutes"))):

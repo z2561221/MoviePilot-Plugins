@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import re
 
-
 _BRACKET_PREFIX_RE = re.compile(r"\[.*?\][\s.]*")
-_LEADING_BRACKET_PREFIX_RE = re.compile(r"^\s*\[[^\]]+\]\s*(?:-\s*)*")
+_LEADING_MOVIEPILOT_PREFIX_RE = re.compile(r"^\s*\[(?P<prefix>[^\]]+)\]\s*-\s*")
+_MOVIEPILOT_PREFIX_METADATA_RE = re.compile(r"(?:\(\d{4}\)|S\d{1,2}E\d{1,3})", re.IGNORECASE)
 _LEADING_RENAME_SEPARATOR_RE = re.compile(r"^(?:-\s*)+")
 _TORRENT_SUFFIX_RE = re.compile(r"\.torrent$", re.IGNORECASE)
 _SUBTITLE_SEPARATOR_RE = re.compile(r"\s+\|\s+")
@@ -24,18 +24,23 @@ _POLLUTION_HINT_RE = re.compile(
 )
 
 
+def _strip_moviepilot_prefix(value: str) -> str:
+    """仅剥离带媒体年份或季集信息且使用分隔横线的插件前缀。"""
+    cleaned = str(value or "").strip()
+    while True:
+        match = _LEADING_MOVIEPILOT_PREFIX_RE.match(cleaned)
+        if not match or not _MOVIEPILOT_PREFIX_METADATA_RE.search(match.group("prefix")):
+            break
+        cleaned = _LEADING_RENAME_SEPARATOR_RE.sub("", cleaned[match.end():].lstrip())
+    return cleaned
+
+
 def extract_release_name(value: str) -> str:
     """提取用于最终命名的发布名，并舍弃站点副标题说明区。"""
     if not value:
         return ""
 
-    cleaned = str(value).strip()
-    while True:
-        next_cleaned = _LEADING_BRACKET_PREFIX_RE.sub("", cleaned).strip()
-        next_cleaned = _LEADING_RENAME_SEPARATOR_RE.sub("", next_cleaned).strip()
-        if next_cleaned == cleaned:
-            break
-        cleaned = next_cleaned
+    cleaned = _strip_moviepilot_prefix(value)
     cleaned = _TORRENT_SUFFIX_RE.sub("", cleaned).strip(" .")
 
     if _RELEASE_MARKER_RE.search(cleaned):
@@ -64,8 +69,7 @@ def is_polluted_original_name(value: str) -> bool:
 
 def _extract_original_part(renamed_name: str) -> str:
     """从插件重命名格式中提取原始发布名部分。"""
-    match = re.match(r"^\s*\[[^\]]+\]\s*-\s*(.+)$", str(renamed_name or "").strip())
-    return match.group(1).strip() if match else str(renamed_name or "").strip()
+    return _strip_moviepilot_prefix(renamed_name)
 
 
 def is_dirty_renamed_torrent_name(value: str) -> bool:

@@ -20,7 +20,18 @@ export function usePluginHost(props, options = {}) {
     clearBack()
     const sdk = resolve().sdk
     if (active.value && options.onBack && sdk?.supports('navigation.back') && sdk.navigation?.onBack) {
-      removeBack = sdk.navigation.onBack(() => active.value && options.onBack() === true)
+      removeBack = sdk.navigation.onBack(() => {
+        if (!active.value) return false
+        try {
+          const result = options.onBack()
+          if (result && typeof result.then === 'function') {
+            return Promise.resolve(result).then(value => active.value && value === true, () => false)
+          }
+          return active.value && result === true
+        } catch {
+          return false
+        }
+      })
     }
   }
   watch(() => [resolve().sdk, resolve().api, resolve().pluginId], () => {

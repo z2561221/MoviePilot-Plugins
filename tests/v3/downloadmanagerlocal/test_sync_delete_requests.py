@@ -19,13 +19,14 @@ function setup(mode) {
   const pending = [], cleanups = [];
   const props = vue.reactive({canManage:true,api:{}, pluginId:'A', mode, form:mode==='config'?{sync_delete_enabled:false,sync_delete_servers:['Emby']}:null});
   const request = (api,id,path,payload) => new Promise((resolve,reject)=>pending.push({resolve,reject,id,path,payload}));
-  const context = {defineProps:()=>props, defineExpose:()=>{}, ref:vue.ref, computed:vue.computed,
+  const context = {...require('./src/components/historyPagination.js'),...require('./src/components/historyTime.js'),useId:()=> 'sync-request-contract',defineProps:()=>props, defineExpose:()=>{}, ref:vue.ref, computed:vue.computed,
     watch:(...args)=>{const stop=vue.watch(...args);cleanups.push(stop)}, onBeforeUnmount:fn=>cleanups.push(fn),
     getPluginApi:request, postPluginJsonApi:request,
     isApiRequestCancellation:error=>error?.code==='ERR_CANCELED', console, Date};
   vm.createContext(context);
-  vm.runInContext(code+'\nglobalThis.test={load,retry,servers,rows,error,notice,loading,retryId,total,enabled,editMapping,addMapping,removeMapping,toggleMapping,expandedMappings,cloudMappings,localMappings};',context);
-  return {...context.test,props,pending,close:()=>cleanups.forEach(fn=>fn())};
+  const scope=vue.effectScope();
+  scope.run(()=>vm.runInContext(code+'\nglobalThis.test={load,retry,servers,rows,error,notice,loading,retryId,total:computed(()=>history.state.total),enabled,editMapping,addMapping,removeMapping,toggleMapping,expandedMappings,cloudMappings,localMappings};',context));
+  return {...context.test,props,pending,close:()=>{cleanups.forEach(fn=>fn());scope.stop()}};
 }
 const settle = async()=>{await vue.nextTick();await Promise.resolve();await Promise.resolve()};
 (async()=>{
@@ -94,6 +95,8 @@ def test_saving_supported_scenarios_keeps_paths_and_disables_retired_options():
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 globalThis.getManagementPermission = async () => ({can_manage:true});
+globalThis.useWindowLayout = () => ({wide:{value:false},toggleWide:()=>{}});
+globalThis.useId = () => 'save-contract';
 globalThis.defineExpose = exposed => assert.equal(typeof exposed.handleBack, 'function');
 const code = fs.readFileSync('src/components/Config.vue', 'utf8')
   .match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '');

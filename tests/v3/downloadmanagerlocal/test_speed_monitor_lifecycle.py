@@ -8,7 +8,6 @@ import types
 from pathlib import Path
 from types import SimpleNamespace
 
-
 PLUGIN_DIR = Path(
     os.environ.get("DOWNLOADMANAGERLOCAL_PLUGIN_DIR")
     or Path(__file__).resolve().parents[1]
@@ -90,12 +89,12 @@ class FakePlugin:
     _fromtorrentpath = ""
     _iyuu_enabled = False
     _iyuu_token = ""
-    _iyuu_downloaders = []
     _speed_monitor_enabled = True
-    _speed_monitor_downloaders = ["qb-main", "tr-backup"]
 
     def __init__(self, services):
         """保存按名称索引的 fake 下载器服务。"""
+        self._iyuu_downloaders = []
+        self._speed_monitor_downloaders = ["qb-main", "tr-backup"]
         self.services = services
         self.data = {}
         self._speed_monitor_runtime = None
@@ -234,7 +233,7 @@ def test_scheduler_and_lifecycle_use_on_demand_monitor_worker():
     assert "start_speed_monitor_worker_if_needed(plugin, runtime)" in lifecycle_source
     assert '("速度监控线程", stop_speed_monitor_worker)' in lifecycle_source
     assert lifecycle_source.index('("速度监控线程", stop_speed_monitor_worker)') < lifecycle_source.index(
-        '("速度监控状态", stop_speed_monitor_runtime)'
+        '_stop_component(plugin, "速度监控状态", stop_speed_monitor_runtime)'
     )
     assert "def _scan_download_speed(self):" in entry_source
     assert "EventType.DownloadAdded" in entry_source
@@ -362,7 +361,7 @@ def test_worker_scans_every_configured_seconds_and_exits_after_last_session():
 
         def set(self):
             """兼容停止事件接口。"""
-            return None
+            return
 
     stop_event = ControlledEvent()
     plugin._speed_monitor_worker_lock = threading.RLock()

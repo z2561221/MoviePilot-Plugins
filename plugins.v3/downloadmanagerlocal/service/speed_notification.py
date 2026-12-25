@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
-import html
 import secrets
+from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from typing import Any
 
+from .notification_format import (
+    Card,
+    DeliveryError,
+    field,
+    retire_telegram,
+    send_card,
+    telegram_refs,
+)
 
 SPEED_MONITOR_CALLBACK_PREFIX = "dmsm"
 TELEGRAM_CALLBACK_LIMIT_BYTES = 64
@@ -32,11 +41,15 @@ class CallbackValidation:
     action: str = ""
 
 
-def build_speed_monitor_callback(plugin_id: str, token: str, action: str) -> str:
+def build_speed_monitor_callback(plugin_id: str, token: str, action: str, *, nonce: str = "") -> str:
     """生成符合 MoviePilot 插件格式且不超过 64 字节的回调数据。"""
     clean_plugin_id = str(plugin_id or "").strip()
     clean_token = str(token or "").strip()
     clean_action = str(action or "").strip()
+    if nonce:
+        if not str(nonce).isascii() or not all(char.isalnum() or char in "_-" for char in str(nonce)):
+            raise ValueError("invalid confirmation nonce")
+        clean_action = f"{clean_action}.{nonce}"
     if not clean_plugin_id or not clean_token or not clean_action:
         raise ValueError("plugin_id、token 和 action 不能为空")
     if ":" in clean_token or ":" in clean_action or "|" in clean_plugin_id:
@@ -50,7 +63,7 @@ def build_speed_monitor_callback(plugin_id: str, token: str, action: str) -> str
     return callback_data
 
 
-def parse_speed_monitor_callback(text: Any) -> Optional[tuple[str, str]]:
+def parse_speed_monitor_callback(text: Any) -> tuple[str, str] | None:
     """解析 MoviePilot MessageAction 已拆出的速度监控回调正文。"""
     parts = str(text or "").split(":", 2)
     if len(parts) != 3 or parts[0] != SPEED_MONITOR_CALLBACK_PREFIX:
@@ -106,22 +119,6 @@ def original_message_kwargs(event_data: dict) -> dict:
     }
 
 
-def resolve_notification_type(value: Any, notification_type: Any = None) -> Any:
-    """按 MoviePilot 枚举名或显示值解析通知分类，非法值回退 Plugin。"""
-    if notification_type is None:
-        from app.schemas.types import MessageType
-
-        notification_type = MessageType
-    clean_value = str(value or "").strip()
-    members = getattr(notification_type, "__members__", {})
-    if clean_value in members:
-        return members[clean_value]
-    for member in members.values():
-        if str(getattr(member, "value", "")) == clean_value:
-            return member
-    return members["Plugin"]
-
-
 def _human_bytes(value: Any) -> str:
     """把字节或字节每秒数转换为紧凑可读文本。"""
     try:
@@ -153,49 +150,39 @@ def _human_duration(value: Any) -> str:
     return f"{seconds}秒"
 
 
-def _escape_field(value: Any, limit: int) -> str:
-    """按转义后的 UTF-16 长度限制动态字段，避免切断实体或 Emoji。"""
-    text = " ".join(str(value or "").split())
-    escaped = html.escape(text)
-    if len(escaped.encode("utf-16-le")) // 2 <= limit:
-        return escaped
-    pieces = []
-    remaining = limit - 1
-    for char in text:
-        part = html.escape(char)
-        size = len(part.encode("utf-16-le")) // 2
-        if size > remaining:
-            break
-        pieces.append(part)
-        remaining -= size
-    return "".join(pieces) + "…"
+def task_identity(downloader, name):
+    """构造两种渠道及交互卡共用的短任务身份。"""
+    return f"[{field(downloader, 48) or '未知下载器'}] {field(name, 56) or '未命名任务'}"
+
+
+def _speed_card(session, decision):
+    """首屏展示判断依据，把长身份和风险分别放入不同层。"""
+    details = decision if isinstance(decision, dict) else {}
+    progress = max(0.0, min(1.0, float(details.get("progress") or 0.0)))
+    name = getattr(session, "name", "")
+    return Card("🚨 下载中心 · 速度异常告警", (
+        task_identity(session.downloader_id, name),
+        f"当前速度：{_human_bytes(details.get('current_speed_bps'))}/s · 参考速度：{_human_bytes(details.get('reference_speed_bps'))}/s",
+        f"进度：{progress:.1%} · 体积：{_human_bytes(session.total_bytes)}",
+        f"有效时长：{_human_duration(details.get('effective_seconds'))} · 允许时限：{_human_duration(details.get('allowed_seconds'))}",
+    ), (f"完整任务：{name}",) if name else (), "删除会同时清理该种子的全部数据且不可恢复。", session.torrent_hash,
+        notice_type='speed_monitor', details_title='任务身份',
+        fields=(('下载器', field(session.downloader_id, 48), False), ('任务', field(name, 96), True),
+                ('当前速度', _human_bytes(details.get('current_speed_bps')) + '/s', False),
+                ('参考速度', _human_bytes(details.get('reference_speed_bps')) + '/s', False),
+                ('任务进度', f'{progress:.1%}', False), ('任务体积', _human_bytes(session.total_bytes), False),
+                ('有效时长', _human_duration(details.get('effective_seconds')), False),
+                ('允许时限', _human_duration(details.get('allowed_seconds')), False)),
+        variables={"status": 'alert', "downloader": field(session.downloader_id, 48), "task_name": field(name, 96),
+                       "current_speed": _human_bytes(details.get('current_speed_bps')) + '/s',
+                       "reference_speed": _human_bytes(details.get('reference_speed_bps')) + '/s', "progress": f'{progress:.1%}',
+                       "duration": _human_duration(details.get('effective_seconds')), "retract_status": '',
+                       "size": _human_bytes(session.total_bytes), "allowed_duration": _human_duration(details.get('allowed_seconds'))})
 
 
 def format_speed_alert_text(session: Any, decision: dict, *, html_mode: bool = False) -> str:
-    """按渠道构造有界速度告警，完整保留判断依据及删除风险。"""
-    details = decision if isinstance(decision, dict) else {}
-    progress = max(0.0, min(1.0, float(details.get("progress") or 0.0)))
-    fields = [
-        ("下载器", _escape_field(getattr(session, "downloader_id", ""), 128)),
-        ("任务", _escape_field(getattr(session, "name", ""), 768)),
-        ("Hash", _escape_field(getattr(session, "torrent_hash", ""), 128)),
-        ("体积", _human_bytes(getattr(session, "total_bytes", 0))),
-        ("进度", f"{progress * 100:.1f}%"),
-        ("当前速度", f"{_human_bytes(details.get('current_speed_bps'))}/s"),
-        ("参考速度", f"{_human_bytes(details.get('reference_speed_bps'))}/s"),
-        ("有效时长", _human_duration(details.get("effective_seconds"))),
-        ("允许时限", _human_duration(details.get("allowed_seconds"))),
-    ]
-    lines = []
-    for label, value in fields:
-        if html_mode:
-            value = f"<code>{value}</code>" if label == "Hash" else value
-            lines.append(f"<b>{label}：</b>{value}")
-        else:
-            lines.append(f"{label}：{html.unescape(value)}")
-    risk = "删除会同时清理该种子的全部数据且不可恢复。"
-    lines.extend(["", f"<b>风险：</b>{risk}" if html_mode else f"风险：{risk}"])
-    return "\n".join(lines)
+    """按渠道输出一次速度告警正文。"""
+    return _speed_card(session, decision).render(html_mode)
 
 
 def _notification_stopped(plugin: Any, generation: int) -> bool:
@@ -203,44 +190,6 @@ def _notification_stopped(plugin: Any, generation: int) -> bool:
     event = getattr(plugin, "_event", None)
     return (generation != int(getattr(plugin, "_transfer_stop_generation", 0) or 0)
             or (event is not None and event.is_set()))
-
-
-def _post_formatted_alert(plugin: Any, kwargs: dict, html_text: str, *, stop_generation=None) -> None:
-    """Telegram 使用 HTML 卡片，其余通知源及消息中心使用纯文本。"""
-    generation = int(getattr(plugin, "_transfer_stop_generation", 0) or 0) if stop_generation is None else stop_generation
-    try:
-        from app.sdk.services import ServiceConfigHelper
-
-        configs = ServiceConfigHelper.get_notification_configs() or []
-    except Exception:  # pylint: disable=broad-exception-caught  # noqa: BLE001
-        configs = []
-    if _notification_stopped(plugin, generation):
-        return
-    if not configs:
-        plugin.post_message(**kwargs, parse_mode="plain")
-        return
-    for config in configs:
-        if _notification_stopped(plugin, generation):
-            return
-        if not config.enabled or kwargs["mtype"].value not in (config.switchs or []):
-            continue
-        payload = dict(kwargs)
-        is_telegram = str(config.type).lower() == "telegram"
-        payload.update(
-            source=config.name,
-            text=html_text if is_telegram else kwargs["text"],
-            parse_mode="HTML" if is_telegram else "plain",
-            save_history=False,
-        )
-        if not is_telegram:
-            payload.pop("buttons", None)
-        plugin.post_message(**payload)
-    if _notification_stopped(plugin, generation):
-        return
-    from app.schemas.types import NotificationChannel
-
-    history = {key: value for key, value in kwargs.items() if key != "buttons"}
-    plugin.post_message(**history, channel=NotificationChannel.Web, parse_mode="plain")
 
 
 def _resolve_telegram_userid(plugin: Any) -> str:
@@ -254,7 +203,7 @@ def _resolve_telegram_userid(plugin: Any) -> str:
         from ..adapter.telegram_target import resolve_admin_telegram_userid
 
         return resolve_admin_telegram_userid()
-    except Exception:
+    except (AttributeError, ImportError, RuntimeError, TypeError, ValueError):
         return ""
 
 
@@ -284,42 +233,165 @@ def send_speed_alert(
     now: float,
     token_factory: Callable[[], str] | None = None,
     notification_type: Any = None,
+    runtime: Any = None,
 ) -> bool:
-    """发送一条分类异常通知并把交互身份写入告警状态。"""
+    """按开关发送插件异常通知并把交互身份写入告警状态。"""
     generation = int(getattr(plugin, "_transfer_stop_generation", 0) or 0)
-    if _notification_stopped(plugin, generation):
+    if not getattr(plugin, "_speed_monitor_notify", True) or _notification_stopped(plugin, generation):
         return False
+    key = f"{session.downloader_id}:{session.torrent_hash}"
+    guard = runtime.session_lock(key) if hasattr(runtime, "session_lock") else nullcontext()
+    with guard:
+        if alert.get("status", "pending") != "pending" or _io_count(runtime, alert):
+            return False
+        change_speed_io(runtime, alert, 1)
+    try:
+        return _send_claimed_alert(plugin, alert, session, now, token_factory, notification_type, generation, guard)
+    finally:
+        with guard:
+            change_speed_io(runtime, alert, -1)
+            if alert.get("terminal_delivery", {}).get("sent") is False:
+                alert.pop("terminal_delivery", None)
+
+
+def _io_count(runtime, alert):
+    """瞬时认领不写入持久化状态，重载不会留下占用标记。"""
+    return getattr(runtime, "notification_io", {}).get(id(alert), 0)
+
+
+def change_speed_io(runtime, alert, delta):
+    """调用者仅在原会话锁内修改计数，不带锁等待 Telegram。"""
+    if runtime is None:
+        return
+    if not hasattr(runtime, "notification_io"):
+        runtime.notification_io = {}
+    count = _io_count(runtime, alert) + delta
+    if count:
+        runtime.notification_io[id(alert)] = count
+    else:
+        runtime.notification_io.pop(id(alert), None)
+
+
+def _send_claimed_alert(plugin, alert, session, now, token_factory, notification_type, generation, guard):
+    """发送过程中可能已恢复或完成，收到回执不能把终态翻回 notified。"""
     token_factory = token_factory or (lambda: secrets.token_urlsafe(6))
     telegram_userid = _resolve_telegram_userid(plugin)
-    kwargs = {
-        "mtype": resolve_notification_type(
-            getattr(plugin, "_speed_monitor_notification_type", "Plugin"),
-            notification_type,
-        ),
-        "title": "下载速度异常",
-        "text": format_speed_alert_text(session, alert.get("decision") or {}),
-    }
-    if telegram_userid:
-        token = str(alert.get("token") or token_factory() or "").strip()
-        if not token or ":" in token:
-            raise ValueError("invalid speed alert callback token")
-        alert["token"] = token
-        alert["telegram_userid"] = telegram_userid
-        alert["expires_at"] = float(now) + SPEED_ALERT_TTL_SECONDS
-        kwargs["targets"] = {"telegram_userid": telegram_userid}
-        kwargs["buttons"] = _speed_alert_buttons(
-            plugin.__class__.__name__, token
-        )
-    _post_formatted_alert(
-        plugin, kwargs,
-        format_speed_alert_text(session, alert.get("decision") or {}, html_mode=True),
-        stop_generation=generation,
-    )
-    alert["status"] = "notified"
-    alert["notified_at"] = float(now)
-    alert["updated_at"] = float(now)
-    alert.pop("notification_error", None)
+    kwargs = {}
+    with guard:
+        if alert.get("status", "pending") != "pending" or alert.get("notification_uncertain"):
+            return False
+        if telegram_userid:
+            token = str(alert.get("token") or token_factory() or "").strip()
+            if not token or ":" in token:
+                raise ValueError("invalid speed alert callback token")
+            alert.update(token=token, telegram_userid=telegram_userid, expires_at=float(now) + SPEED_ALERT_TTL_SECONDS)
+            kwargs["targets"] = {"telegram_userid": telegram_userid}
+            kwargs["buttons"] = _speed_alert_buttons(plugin.__class__.__name__, token)
+        card = _speed_card(session, alert.get("decision"))
+
+    def receipt(ref, retained):
+        """先记下直发回执再挂按钮；已补偿撤回时只移除对应的地址。"""
+        with guard:
+            refs = telegram_refs(*alert.get("telegram_messages", []), ref)
+            if not retained:
+                refs = [item for item in refs if len(telegram_refs(item, ref)) != 1]
+            alert["telegram_messages"] = refs
+            if retained and alert.get("status", "pending") == "pending":
+                alert["status"] = "notified"
+            elif retained and alert.get("terminal_delivery") is not None:
+                alert["terminal_delivery"]["sent"] = True
+            elif not retained and not refs and alert.get("status") == "notified" and "notified_at" not in alert:
+                alert["status"] = "pending"
+
+    refs = send_card(plugin, card, **kwargs, return_tg_refs=True,
+                     on_reference=receipt, stopped=lambda: _notification_stopped(plugin, generation), notification_type=notification_type)
+    with guard:
+        alert["telegram_messages"] = telegram_refs(*alert.get("telegram_messages", []), *refs)
+        if _notification_stopped(plugin, generation):
+            return False
+        if alert.get("status", "pending") == "pending":
+            alert.update(status="notified", updated_at=float(now))
+        elif alert.get("terminal_delivery") is not None:
+            alert["terminal_delivery"]["sent"] = True
+        alert["notified_at"] = float(now)
+        alert.pop("notification_error", None)
     return True
+
+
+def queue_speed_terminal(runtime, alert, session, status):
+    """在转换前记下实际发送状态和本次速度，不扫描旧终态来猜测是否通知过。"""
+    alert.pop("confirmation_nonce", None)
+    sent = alert.get("status") in {"notified", "confirming"}
+    if status in {"recovered", "completed"} and (sent or _io_count(runtime, alert)):
+        alert["terminal_delivery"] = {"sent": sent, "sample": dict(session.decision), "retired": []}
+
+
+def settle_speed_alert(plugin, runtime, alert, generation):
+    """只认领一个周期的终态工作；所有渠道调用都位于锁外。"""
+    def stopped():
+        return _notification_stopped(plugin, generation) or getattr(plugin, "_speed_monitor_runtime", runtime) is not runtime
+
+    key = f"{alert['downloader_id']}:{alert['torrent_hash']}"
+    guard = runtime.session_lock(key)
+    with guard:
+        work = alert.get("terminal_delivery")
+        if not work or not work["sent"] or _io_count(runtime, alert):
+            return False
+        change_speed_io(runtime, alert, 1)
+        recovered = alert["status"] == "recovered"
+        identity = task_identity(alert["downloader_id"], alert.get("name") or alert["torrent_hash"])
+        refs = telegram_refs(*alert.get("telegram_messages", []), alert.get("confirmation_message"))
+        done = list(work["retired"])
+        sample = work["sample"]
+    try:
+        title = "✅ 下载中心 · 下载速度已恢复" if recovered else "✅ 下载中心 · 下载已完成"
+        lines = (identity,)
+        if recovered:
+            lines += (f"当前速度：{_human_bytes(sample.get('current_speed_bps'))}/s · 参考速度：{_human_bytes(sample.get('reference_speed_bps'))}/s",
+                      f"进度：{max(0, min(1, float(sample.get('progress') or 0))):.1%}")
+        card = Card(title, lines)
+        for ref in refs:
+            if stopped():
+                return False
+            if ref not in telegram_refs(*done):
+                result = retire_telegram(plugin, ref, card, marked="已标记恢复" if recovered else "已标记完成")
+                if result == "未能更新":
+                    with guard:
+                        work["delivery_error"] = "telegram_retract_failed"
+                    return True
+                done.append({**ref, "result": result})
+                with guard:
+                    work["retired"] = list(done)
+        if stopped():
+            return False
+        if recovered and getattr(plugin, "_speed_monitor_notify", True):
+            outcomes = [item["result"] for item in done]
+            summary = "、".join(f"{item} {outcomes.count(item)} 条" for item in dict.fromkeys(outcomes))
+            retract_status = summary or '无可撤回的消息引用'
+            send_card(plugin, Card(title, (*lines, "原异常告警" + retract_status), notice_type='speed_monitor',
+                                   fields=(('下载器', field(alert['downloader_id'], 48), False),
+                                           ('任务', field(alert.get('name') or alert['torrent_hash'], 96), True),
+                                           ('当前速度', _human_bytes(sample.get('current_speed_bps')) + '/s', False),
+                                           ('参考速度', _human_bytes(sample.get('reference_speed_bps')) + '/s', False),
+                                           ('原告警处置', retract_status, True)),
+                                   variables={"status": 'recovered', "downloader": field(alert['downloader_id'], 48),
+                                       "task_name": field(alert.get('name') or alert['torrent_hash'], 96),
+                                       "current_speed": _human_bytes(sample.get('current_speed_bps')) + '/s',
+                                       "reference_speed": _human_bytes(sample.get('reference_speed_bps')) + '/s',
+                                       "progress": f"{max(0, min(1, float(sample.get('progress') or 0))):.1%}",
+                                       "duration": _human_duration(sample.get('effective_seconds')), "retract_status": retract_status}), stopped=stopped)
+        if stopped():
+            return False
+        with guard:
+            alert.pop("terminal_delivery", None)
+        return True
+    except DeliveryError as error:
+        with guard:
+            work["delivery_error"] = str(error)
+        return True
+    finally:
+        with guard:
+            change_speed_io(runtime, alert, -1)
 
 
 def dispatch_pending_speed_alerts(
@@ -331,13 +403,15 @@ def dispatch_pending_speed_alerts(
     notification_type: Any = None,
 ) -> int:
     """派发全部 pending 告警，失败项保留以便下轮重试。"""
+    if not getattr(plugin, "_speed_monitor_notify", True):
+        return 0
     sent = 0
     generation = int(getattr(plugin, "_transfer_stop_generation", 0) or 0)
-    for alert in runtime.alerts.values():
+    for alert in list(runtime.alerts.values()):
         if (_notification_stopped(plugin, generation)
                 or getattr(plugin, "_speed_monitor_runtime", runtime) is not runtime):
             break
-        if not isinstance(alert, dict) or alert.get("status") != "pending":
+        if not isinstance(alert, dict) or alert.get("status") != "pending" or alert.get("notification_uncertain"):
             continue
         session_key = (
             f"{alert.get('downloader_id')}:{alert.get('torrent_hash')}"
@@ -353,26 +427,15 @@ def dispatch_pending_speed_alerts(
                 now=now,
                 token_factory=token_factory,
                 notification_type=notification_type,
+                runtime=runtime,
             ):
                 sent += 1
-        except Exception as error:
+        except DeliveryError as error:
+            alert["notification_error"] = str(error)
+            if error.uncertain:
+                alert["notification_uncertain"] = True
+            alert["updated_at"] = float(now)
+        except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError) as error:
             alert["notification_error"] = str(error)
             alert["updated_at"] = float(now)
     return sent
-
-
-def handle_speed_message_action_event(plugin: Any, event: Any) -> bool:
-    """识别当前插件 Telegram 回调并转交后续速度监控处理器。"""
-    event_data = getattr(event, "event_data", None) or {}
-    if event_data.get("plugin_id") != plugin.__class__.__name__:
-        return False
-    if not is_telegram_channel(event_data.get("channel")):
-        return False
-    if not parse_speed_monitor_callback(event_data.get("text")):
-        return False
-    handler = getattr(plugin, "_speed_monitor_callback_handler", None)
-    if callable(handler):
-        return bool(handler(event_data))
-    from .speed_actions import process_speed_message_action
-
-    return process_speed_message_action(plugin, event_data)

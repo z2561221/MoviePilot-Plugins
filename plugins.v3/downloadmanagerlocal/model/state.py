@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import date
+from collections.abc import Iterable
+from datetime import datetime
 from threading import RLock
-from typing import Any, Iterable
+from typing import Any
 
 RENAME_RECORDS_KEY = "rename_records"
 RENAME_RETRY_STATE_KEY = "rename_retry_state"
@@ -75,17 +76,6 @@ def iyuu_source_key(seed_hash: str) -> str:
     return f"{IYUU_SOURCE_KEY_PREFIX}{seed_hash}"
 
 
-def load_dict_data(plugin: Any, key: str) -> dict:
-    """读取 dict 类型持久化数据，非 dict 或空值按旧逻辑回退为空字典。"""
-    value = plugin.get_data(key)
-    return value if isinstance(value, dict) else {}
-
-
-def save_dict_data(plugin: Any, key: str, value: dict | None) -> None:
-    """保存 dict 类型持久化数据，空值按旧逻辑持久化为空字典。"""
-    plugin.save_data(key, value or {})
-
-
 def _non_negative_int(value: Any) -> int:
     """把不可信计数规范为非负整数。"""
     try:
@@ -96,7 +86,7 @@ def _non_negative_int(value: Any) -> int:
 
 def today_stamp() -> str:
     """返回本地时区当天日期戳，用于今日计数按天归零。"""
-    return date.today().isoformat()
+    return datetime.now().astimezone().date().isoformat()
 
 
 def _normalize_daily_counters(

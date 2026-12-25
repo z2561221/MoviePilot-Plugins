@@ -12,6 +12,8 @@ from ..adapter.moviepilot import get_downloader_service
 from ..model.state import IYUU_PENDING_KEY, SEED_RECHECK_QUEUE_KEY
 from ..storage.reseed_history import record_receipt
 from ..utils.official_tag import official_label
+from ..utils.operation_errors import OPERATION_ERRORS
+from ..utils.sensitive import sanitize_error
 from ..utils.torrent_adapter import get_hash, get_label
 from .coordination import coordinated, operation_stopped, task_blocked
 from .tag_history import (
@@ -116,7 +118,7 @@ def record_verification(plugin, downloader, torrent_hash, state, message, item=N
     with _queue_lock(plugin):
         records = plugin.get_data("reseed_verification") or {}
         if not isinstance(records, dict):
-            raise ValueError("辅种校验回执格式错误")
+            raise TypeError("辅种校验回执格式错误")
         key = _queue_key(downloader, torrent_hash)
         records.pop(key, None)
         records[key] = {"state": state, "message": message, "updated_at": time.time()}
@@ -132,9 +134,9 @@ def ensure_seed_recheck_worker(plugin):
         if event is not None and event.is_set():
             return
         if plugin._seed_recheck_running:
-            stop_event = getattr(plugin, "_seed_recheck_stop_event", None)
-            if stop_event is not None and stop_event.is_set():
-                plugin._seed_recheck_restart_pending = True
+            # Registration can race the worker's final empty snapshot even
+            # when its stop event is not set. The exit path must recheck it.
+            plugin._seed_recheck_restart_pending = True
             return
         plugin._seed_recheck_running = True
         plugin._seed_recheck_restart_pending = False
@@ -190,8 +192,8 @@ def seed_recheck_loop(plugin, stop_event=None):
             before = {key: dict(item) for key, item in queue.items()}
             try:
                 changed = process_seed_recheck_once(plugin, queue, stop_event=stop_event)
-            except Exception as exc:
-                logger.error(f"做种校验：处理队列失败: {exc}")
+            except OPERATION_ERRORS as exc:
+                logger.error(f"做种校验：处理队列失败: {sanitize_error(exc)}")
                 changed = False
             if changed:
                 _merge_processed_queue(plugin, before, queue)
@@ -204,7 +206,9 @@ def seed_recheck_loop(plugin, stop_event=None):
                 plugin._seed_recheck_thread = None
             if getattr(plugin, "_seed_recheck_stop_event", None) is stop_event:
                 plugin._seed_recheck_stop_event = None
-            restart = bool(getattr(plugin, "_seed_recheck_restart_pending", False) and plugin._enabled)
+            pending = bool(getattr(plugin, "_seed_recheck_restart_pending", False))
+            restart = bool(pending and plugin._enabled
+                           and (stop_event.is_set() or load_seed_recheck_queue(plugin)))
             plugin._seed_recheck_restart_pending = False
         if restart:
             ensure_seed_recheck_worker(plugin)
@@ -249,8 +253,8 @@ def process_seed_recheck_once(plugin, queue, stop_event=None):
         try:
             response = downloader.get_torrents(ids=hashes)
             torrents, poll_error = response if isinstance(response, tuple) and len(response) == 2 else (response, None)
-        except Exception as exc:
-            logger.error(f"做种校验：查询下载器 {downloader_name} 失败: {exc}")
+        except OPERATION_ERRORS as exc:
+            logger.error(f"做种校验：查询下载器 {downloader_name} 失败: {sanitize_error(exc)}")
             continue
         if operation_stopped(plugin, generation) or (stop_event is not None and stop_event.is_set()):
             return changed
@@ -312,8 +316,8 @@ def process_seed_recheck_once(plugin, queue, stop_event=None):
                         record_verification(plugin, downloader_name, hash_text, "seeding", "校验已达 100%，已开始做种", item)
                     queue.pop(queue_key, None)
                     changed = True
-                except Exception as exc:
-                    logger.error(f"做种校验：{hash_text} 开始做种失败: {exc}")
+                except OPERATION_ERRORS as exc:
+                    logger.error(f"做种校验：{hash_text} 开始做种失败: {sanitize_error(exc)}")
                 continue
             if seed_is_error(state, downloader_type):
                 if item.get("source") == "pieces":
@@ -384,8 +388,8 @@ def run_recheck_cycle(plugin) -> None:
             _process_legacy_recheck_queue(plugin, check_services, generation)
 
         sweep_paused_seed_tasks(plugin, check_services, generation)
-    except Exception as exc:
-        logger.error(f"做种校验服务执行失败: {exc}")
+    except OPERATION_ERRORS as exc:
+        logger.error(f"做种校验服务执行失败: {sanitize_error(exc)}")
     finally:
         plugin._is_recheck_running = False
 
@@ -422,8 +426,8 @@ def sweep_paused_seed_tasks(plugin, check_services: list[Any], stop_generation=N
                 if downloader.start_torrents(ids=ready_hashes) is False:
                     raise RuntimeError("下载器未确认开始做种成功")
                 logger.info(f"做种校验服务：下载器 {service.name} 中 {source_text} 已开始做种")
-        except Exception as exc:
-            logger.error(f"做种校验服务：兜底扫描下载器 {service.name} 失败: {exc}")
+        except OPERATION_ERRORS as exc:
+            logger.error(f"做种校验服务：兜底扫描下载器 {service.name} 失败: {sanitize_error(exc)}")
 
 
 def can_seed_paused_torrent(torrent: Any, downloader_type: str) -> bool:
@@ -432,8 +436,8 @@ def can_seed_paused_torrent(torrent: Any, downloader_type: str) -> bool:
         if downloader_type == "qbittorrent":
             return torrent.get("state") in ["pausedUP", "stoppedUP"]
         return torrent.status.stopped and torrent.percent_done == 1
-    except Exception as exc:
-        logger.error(f"判断种子做种状态失败: {exc}")
+    except OPERATION_ERRORS as exc:
+        logger.error(f"判断种子做种状态失败: {sanitize_error(exc)}")
         return False
 
 
@@ -536,7 +540,7 @@ def _collect_ready_seed_hashes(
                 transfer_source = plugin.service_info(source_name) if source_name else None
             torrent_hash = get_hash(torrent, downloader_type)
             if has_iyuu_history(downloader_name, torrent_hash, {}, snapshot):
-                source = "IYUU铺种"
+                source = "IYUU 辅种"
             elif has_transfer_history(downloader_name, torrent_hash, transfer_source, {}, snapshot):
                 source = "转移做种"
             else:
@@ -575,7 +579,7 @@ def _resolve_seed_source(
             if label.strip()
         ]
         if any(label in labels for label in iyuu_labels):
-            return "IYUU铺种"
+            return "IYUU 辅种"
     if plugin._torrent_tags and any(label in labels for label in plugin._torrent_tags):
         return "转移做种"
     return None

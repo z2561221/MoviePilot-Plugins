@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-import math
-from typing import Any, Iterable
+from collections.abc import Iterable
+from typing import Any
+
+from qbittorrentapi import APIError
+from transmission_rpc import TransmissionError
 
 from ..model.upload_limit import (
     GlobalUploadSettings,
     TorrentUploadSettings,
     UploadTorrentSnapshot,
 )
-
 
 SUPPORTED_UPLOAD_LIMIT_TYPES = {"qbittorrent", "transmission"}
 TRANSMISSION_UPLOAD_ARGUMENTS = [
@@ -29,7 +31,10 @@ TRANSMISSION_UPLOAD_ARGUMENTS = [
     "peersGettingFromUs",
     "uploadLimit",
     "uploadLimited",
+    "honorsSessionLimits",
 ]
+_TR_BYTES_PER_KB = 1000
+_BYTES_PER_KIB = 1024
 
 
 def read_global_upload_settings(instance: Any, downloader_type: str) -> GlobalUploadSettings:
@@ -49,7 +54,7 @@ def read_global_upload_settings(instance: Any, downloader_type: str) -> GlobalUp
         )
     client = _require_attr(instance, "trc")
     session = client.get_session()
-    limit_kib = _nonnegative_int(_read(
+    limit_kb = _nonnegative_int(_read(
         session,
         "speed_limit_up",
         "speed-limit-up",
@@ -61,12 +66,29 @@ def read_global_upload_settings(instance: Any, downloader_type: str) -> GlobalUp
         "speed_limit_up_enabled",
         "speed-limit-up-enabled",
         "speedLimitUpEnabled",
-        default=limit_kib > 0,
+        default=limit_kb > 0,
+    ))
+    alternate_limit_kb = _nonnegative_int(_read(
+        session,
+        "alt_speed_up",
+        "alt-speed-up",
+        "altSpeedUp",
+        default=0,
+    ))
+    alternate_enabled = bool(_read(
+        session,
+        "alt_speed_enabled",
+        "alt-speed-enabled",
+        "altSpeedEnabled",
+        default=alternate_limit_kb > 0,
     ))
     return GlobalUploadSettings(
         downloader_type=normalized,
-        upload_limit_bps=limit_kib * 1024,
+        upload_limit_bps=limit_kb * _TR_BYTES_PER_KB,
         upload_enabled=enabled,
+        alternate_upload_limit_bps=alternate_limit_kb * _TR_BYTES_PER_KB,
+        alternate_upload_enabled=alternate_enabled,
+        bytes_per_unit=_TR_BYTES_PER_KB,
     )
 
 
@@ -78,8 +100,8 @@ def write_global_upload_limit(
     """写入插件总上传上限；qB 同时覆盖普通与备用上传上限。"""
     normalized = _normalize_type(downloader_type)
     normalized_limit = max(1, int(limit_kib or 0))
-    limit_bps = normalized_limit * 1024
     if normalized == "qbittorrent":
+        limit_bps = normalized_limit * _BYTES_PER_KIB
         client = _require_attr(instance, "qbc")
         client.transfer.upload_limit = limit_bps
         client.app_set_preferences({"alt_up_limit": limit_bps})
@@ -91,14 +113,20 @@ def write_global_upload_limit(
             alternate_upload_enabled=True,
         )
     client = _require_attr(instance, "trc")
+    daemon_limit = _kib_to_tr_kb(normalized_limit)
     client.set_session(
-        speed_limit_up=normalized_limit,
+        speed_limit_up=daemon_limit,
         speed_limit_up_enabled=True,
+        alt_speed_up=daemon_limit,
+        alt_speed_enabled=True,
     )
     return GlobalUploadSettings(
         downloader_type=normalized,
-        upload_limit_bps=limit_bps,
+        upload_limit_bps=daemon_limit * _TR_BYTES_PER_KB,
         upload_enabled=True,
+        alternate_upload_limit_bps=daemon_limit * _TR_BYTES_PER_KB,
+        alternate_upload_enabled=True,
+        bytes_per_unit=_TR_BYTES_PER_KB,
     )
 
 
@@ -109,13 +137,16 @@ def expected_global_upload_settings(
     """返回插件总上限对应的下载器全局设置快照。"""
     normalized = _normalize_type(downloader_type)
     normalized_limit = max(1, int(limit_kib or 0))
-    limit_bps = normalized_limit * 1024
+    limit_bps = normalized_limit * _BYTES_PER_KIB
+    if normalized == "transmission":
+        limit_bps = _kib_to_tr_kb(normalized_limit) * _TR_BYTES_PER_KB
     return GlobalUploadSettings(
         downloader_type=normalized,
         upload_limit_bps=limit_bps,
         upload_enabled=True,
-        alternate_upload_limit_bps=(limit_bps if normalized == "qbittorrent" else None),
-        alternate_upload_enabled=(True if normalized == "qbittorrent" else None),
+        alternate_upload_limit_bps=limit_bps,
+        alternate_upload_enabled=True,
+        bytes_per_unit=_TR_BYTES_PER_KB if normalized == "transmission" else None,
     )
 
 
@@ -140,15 +171,24 @@ def restore_global_upload_settings(
             alternate_upload_enabled=alternate_bps > 0,
         )
     client = _require_attr(instance, "trc")
-    limit_kib = _bps_to_kib(settings.upload_limit_bps)
+    bytes_per_unit = settings.bytes_per_unit or _BYTES_PER_KIB
+    limit_kb = _bps_to_tr_kb(settings.upload_limit_bps, bytes_per_unit)
     client.set_session(
-        speed_limit_up=limit_kib,
+        speed_limit_up=limit_kb,
         speed_limit_up_enabled=bool(settings.upload_enabled),
+        alt_speed_up=_bps_to_tr_kb(settings.alternate_upload_limit_bps, bytes_per_unit),
+        alt_speed_enabled=bool(settings.alternate_upload_enabled),
     )
     return GlobalUploadSettings(
         downloader_type=normalized,
-        upload_limit_bps=limit_kib * 1024,
+        upload_limit_bps=limit_kb * _TR_BYTES_PER_KB,
         upload_enabled=bool(settings.upload_enabled),
+        alternate_upload_limit_bps=(
+            _bps_to_tr_kb(settings.alternate_upload_limit_bps, bytes_per_unit)
+            * _TR_BYTES_PER_KB
+        ),
+        alternate_upload_enabled=bool(settings.alternate_upload_enabled),
+        bytes_per_unit=_TR_BYTES_PER_KB,
     )
 
 
@@ -172,7 +212,8 @@ def list_upload_torrents(
             normalize_upload_torrent(item, downloader_id, normalized)
             for item in raw_items or []
         ], ""
-    except Exception as error:
+    except (APIError, AttributeError, IndexError, KeyError, OSError, OverflowError,
+            RuntimeError, TransmissionError, TypeError, ValueError) as error:
         return [], str(error)
 
 
@@ -240,18 +281,27 @@ def normalize_upload_torrent(
             )),
             1 if upload_rate_bps > 0 else 0,
         )
-        limit_kib = _nonnegative_int(_read(
+        limit_kb = _nonnegative_int(_read(
             torrent, "uploadLimit", "upload_limit", default=0
         ))
         enabled = bool(_read(
             torrent,
             "uploadLimited",
             "upload_limited",
-            default=limit_kib > 0,
+            default=limit_kb > 0,
         ))
+        honors_session_limits = _read(
+            torrent,
+            "honorsSessionLimits",
+            "honors_session_limits",
+            default=None,
+        )
         upload_settings = TorrentUploadSettings(
-            limit_bps=limit_kib * 1024,
+            limit_bps=limit_kb * _TR_BYTES_PER_KB,
             enabled=enabled,
+            honors_session_limits=(None if honors_session_limits is None
+                                   else bool(honors_session_limits)),
+            bytes_per_unit=_TR_BYTES_PER_KB,
         )
     return UploadTorrentSnapshot(
         downloader_id=str(downloader_id or "").strip(),
@@ -287,11 +337,24 @@ def write_torrent_upload_limits(
     hashes = list(dict.fromkeys(str(value or "").strip() for value in torrent_hashes))
     if not hashes or any(not value for value in hashes):
         raise ValueError("torrent hash is required")
-    ids = hashes[0] if len(hashes) == 1 else hashes
     normalized_limit = max(0, int(limit_kib or 0))
+    expected = expected_torrent_upload_settings(normalized, normalized_limit)
+    return write_torrent_upload_settings(instance, normalized, hashes, expected)
+
+
+def write_torrent_upload_settings(
+    instance: Any, downloader_type: str, torrent_hashes: Iterable[str],
+    settings: TorrentUploadSettings,
+) -> TorrentUploadSettings:
+    """按实际 B/s 设置批量写入，TR 保留既有较小整数 KB 上限。"""
+    normalized = _normalize_type(downloader_type)
+    hashes = list(dict.fromkeys(str(value or "").strip() for value in torrent_hashes))
+    if not hashes or any(not value for value in hashes):
+        raise ValueError("torrent hash is required")
+    ids = hashes[0] if len(hashes) == 1 else hashes
     if normalized == "qbittorrent":
         client = _require_attr(instance, "qbc")
-        applied_bps = normalized_limit * 1024 if normalized_limit > 0 else 1
+        applied_bps = max(1, int(settings.limit_bps))
         result = client.torrents_set_upload_limit(
             limit=applied_bps,
             torrent_hashes=ids,
@@ -300,16 +363,20 @@ def write_torrent_upload_limits(
             raise RuntimeError("下载器未确认批量上传限速成功")
         return TorrentUploadSettings(limit_bps=applied_bps, enabled=True)
     client = _require_attr(instance, "trc")
+    daemon_limit = max(0, int(settings.limit_bps)) // _TR_BYTES_PER_KB
     result = client.change_torrent(
         ids=ids,
         uploadLimited=True,
-        uploadLimit=normalized_limit,
+        uploadLimit=daemon_limit,
+        honorsSessionLimits=True,
     )
     if result is False:
         raise RuntimeError("下载器未确认批量上传限速成功")
     return TorrentUploadSettings(
-        limit_bps=normalized_limit * 1024,
+        limit_bps=daemon_limit * _TR_BYTES_PER_KB,
         enabled=True,
+        honors_session_limits=True,
+        bytes_per_unit=_TR_BYTES_PER_KB,
     )
 
 
@@ -322,12 +389,14 @@ def expected_torrent_upload_settings(
     normalized_limit = max(0, int(limit_kib or 0))
     if normalized == "qbittorrent":
         return TorrentUploadSettings(
-            limit_bps=normalized_limit * 1024 if normalized_limit > 0 else 1,
+            limit_bps=normalized_limit * _BYTES_PER_KIB if normalized_limit > 0 else 1,
             enabled=True,
         )
     return TorrentUploadSettings(
-        limit_bps=normalized_limit * 1024,
+        limit_bps=_kib_to_tr_kb(normalized_limit) * _TR_BYTES_PER_KB,
         enabled=True,
+        honors_session_limits=True,
+        bytes_per_unit=_TR_BYTES_PER_KB,
     )
 
 
@@ -354,15 +423,23 @@ def restore_torrent_upload_settings(
             enabled=applied_bps > 0,
         )
     client = _require_attr(instance, "trc")
-    limit_kib = _bps_to_kib(settings.limit_bps)
+    bytes_per_unit = settings.bytes_per_unit or _BYTES_PER_KIB
+    limit_kb = _bps_to_tr_kb(settings.limit_bps, bytes_per_unit)
+    rpc_arguments = {
+        "ids": clean_hash,
+        "uploadLimited": bool(settings.enabled),
+        "uploadLimit": limit_kb,
+    }
+    if settings.honors_session_limits is not None:
+        rpc_arguments["honorsSessionLimits"] = settings.honors_session_limits
     client.change_torrent(
-        ids=clean_hash,
-        uploadLimited=bool(settings.enabled),
-        uploadLimit=limit_kib,
+        **rpc_arguments,
     )
     return TorrentUploadSettings(
-        limit_bps=limit_kib * 1024,
+        limit_bps=limit_kb * _TR_BYTES_PER_KB,
         enabled=bool(settings.enabled),
+        honors_session_limits=settings.honors_session_limits,
+        bytes_per_unit=_TR_BYTES_PER_KB,
     )
 
 
@@ -370,16 +447,24 @@ def global_settings_equal(left: GlobalUploadSettings, right: GlobalUploadSetting
     """比较两个下载器全局上传设置是否等价。"""
     return (
         left.downloader_type == right.downloader_type
-        and left.upload_limit_bps == right.upload_limit_bps
+        and _global_rate_equal(left, right, "upload_limit_bps")
         and left.upload_enabled == right.upload_enabled
-        and left.alternate_upload_limit_bps == right.alternate_upload_limit_bps
+        and _global_rate_equal(left, right, "alternate_upload_limit_bps")
         and left.alternate_upload_enabled == right.alternate_upload_enabled
     )
 
 
 def torrent_settings_equal(left: TorrentUploadSettings, right: TorrentUploadSettings) -> bool:
     """比较两个单种上传设置是否等价。"""
-    return left.limit_bps == right.limit_bps and left.enabled == right.enabled
+    return (
+        _torrent_rate_equal(left, right)
+        and left.enabled == right.enabled
+        and (
+            left.honors_session_limits is None
+            or right.honors_session_limits is None
+            or left.honors_session_limits == right.honors_session_limits
+        )
+    )
 
 
 def settings_from_dict(value: Any) -> TorrentUploadSettings:
@@ -388,6 +473,10 @@ def settings_from_dict(value: Any) -> TorrentUploadSettings:
     return TorrentUploadSettings(
         limit_bps=_nonnegative_int(source.get("limit_bps")),
         enabled=bool(source.get("enabled", False)),
+        honors_session_limits=(None if "honors_session_limits" not in source else
+                               bool(source.get("honors_session_limits"))),
+        bytes_per_unit=(None if "bytes_per_unit" not in source else
+                        _nonnegative_int(source.get("bytes_per_unit"))),
     )
 
 
@@ -396,6 +485,10 @@ def settings_to_dict(value: TorrentUploadSettings) -> dict:
     return {
         "limit_bps": max(0, int(value.limit_bps or 0)),
         "enabled": bool(value.enabled),
+        **({} if value.honors_session_limits is None else {
+            "honors_session_limits": bool(value.honors_session_limits),
+        }),
+        **({} if value.bytes_per_unit is None else {"bytes_per_unit": int(value.bytes_per_unit)}),
     }
 
 
@@ -414,6 +507,8 @@ def global_settings_from_dict(value: Any, downloader_type: str) -> GlobalUploadS
         alternate_upload_enabled=(
             None if alternate_enabled is None else bool(alternate_enabled)
         ),
+        bytes_per_unit=(None if "bytes_per_unit" not in source else
+                        _nonnegative_int(source.get("bytes_per_unit"))),
     )
 
 
@@ -427,6 +522,7 @@ def global_settings_to_dict(value: GlobalUploadSettings) -> dict:
             else max(0, int(value.alternate_upload_limit_bps or 0))
         ),
         "alternate_upload_enabled": value.alternate_upload_enabled,
+        **({} if value.bytes_per_unit is None else {"bytes_per_unit": int(value.bytes_per_unit)}),
     }
 
 
@@ -468,8 +564,10 @@ def _read(value: Any, *names: str, default: Any = None) -> Any:
                 candidate = None
             if candidate is not None:
                 return candidate
-        if hasattr(value, name):
+        try:
             return getattr(value, name)
+        except (AttributeError, KeyError, TypeError):
+            continue
     return default
 
 
@@ -517,6 +615,8 @@ def _number(value: Any) -> float:
 
 def _nonnegative_int(value: Any) -> int:
     """把任意数值安全转换为非负整数。"""
+    if isinstance(value, int):
+        return max(0, value)
     return max(0, int(_number(value)))
 
 
@@ -530,10 +630,38 @@ def _timestamp(value: Any) -> float:
     return _number(value)
 
 
-def _bps_to_kib(value: Any) -> int:
-    """把 B/s 向上换算为 KiB/s，零值保持为零。"""
+def _kib_to_tr_kb(value: Any) -> int:
+    """向下转换 KiB 额度，避免 daemon 实际获配超过共享硬上限。"""
+    return max(0, int(value or 0)) * _BYTES_PER_KIB // _TR_BYTES_PER_KB
+
+
+def _bps_to_tr_kb(value: Any, bytes_per_unit: int = _TR_BYTES_PER_KB) -> int:
+    """还原持久化整数限速单位；旧记录默认沿用历史 1024 基数。"""
     bps = _nonnegative_int(value)
-    return int(math.ceil(bps / 1024)) if bps > 0 else 0
+    unit = max(1, int(bytes_per_unit or _BYTES_PER_KIB))
+    return (bps + unit - 1) // unit if bps else 0
+
+
+def _global_rate_equal(left: GlobalUploadSettings, right: GlobalUploadSettings, field_name: str) -> bool:
+    """对比 TR daemon 单位，兼容旧记录以 1024 编码的限速。"""
+    left_value = getattr(left, field_name)
+    right_value = getattr(right, field_name)
+    if left_value is None or right_value is None:
+        return left_value is right_value
+    if left.downloader_type != "transmission":
+        return left_value == right_value
+    left_unit = left.bytes_per_unit or _BYTES_PER_KIB
+    right_unit = right.bytes_per_unit or _BYTES_PER_KIB
+    return _bps_to_tr_kb(left_value, left_unit) == _bps_to_tr_kb(right_value, right_unit)
+
+
+def _torrent_rate_equal(left: TorrentUploadSettings, right: TorrentUploadSettings) -> bool:
+    """有 TR 单位标记时按 daemon 数字比较，未标记的 qB 保留 B/s。"""
+    if left.bytes_per_unit is None and right.bytes_per_unit is None:
+        return left.limit_bps == right.limit_bps
+    left_unit = left.bytes_per_unit or _BYTES_PER_KIB
+    right_unit = right.bytes_per_unit or _BYTES_PER_KIB
+    return _bps_to_tr_kb(left.limit_bps, left_unit) == _bps_to_tr_kb(right.limit_bps, right_unit)
 
 
 __all__ = (

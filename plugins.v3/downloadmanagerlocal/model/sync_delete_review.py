@@ -14,7 +14,7 @@ def review_revision(job):
 
 def retry_rejection(job, config):
     """与执行队列共用的重试准入原因，不把旧错误正文当作当前事实。"""
-    if not job or job["state"] in {"queued", "running"} | TERMINAL_STATES:
+    if not job or job["state"] in {"queued", "running", "retry_wait"} | TERMINAL_STATES:
         return "该记录不能重试"
     plan = job.get("plan")
     if plan and plan.get("version") != PLAN_VERSION:
@@ -27,11 +27,28 @@ def retry_rejection(job, config):
     return ""
 
 
+def side_effect_rejection(job, blocks):
+    """实体已操作、外部写入结果未知或保护无法核验时，必须保留人工复核。"""
+    plan = job.get("plan") or {}
+    if job.get("side_effects_started") or any(job.get(key) for key in (
+            "records_done", "sources_marked", "download_records_done", "entities_complete")):
+        return "已有实体操作或外部写入记录，请人工核验执行明细"
+    if any(item.get("status") == "deleted" for key in ("cloud_files", "source_files")
+           for item in plan.get(key, [])) or any(
+            task.get("status") in {"paused", "removed"} for task in plan.get("tasks", [])):
+        return "已有文件删除或种子暂停/移除，请人工核验执行明细"
+    if not isinstance(blocks, dict) or any(not isinstance(value, dict) for value in blocks.values()):
+        return "任务保护无法核验，请人工核验执行明细"
+    if any(value.get("job_id") == job["id"] for value in blocks.values()):
+        return "仍有任务保护，请人工核验执行明细"
+    return ""
+
+
 def dismissal_rejection(job, blocks):
     """只允许忽略尚未形成执行计划且无保护引用的失败记录。"""
     if not job or job.get("state") != "failed":
         return "只有待处理的失败记录可以忽略"
-    if job.get("plan") is not None or any(job.get(key) for key in (
+    if job.get("plan") is not None or job.get("side_effects_started") or any(job.get(key) for key in (
             "records_done", "sources_marked", "download_records_done", "entities_complete")):
         return "已有执行计划或操作记录，请先核验执行明细，不能直接忽略"
     if not isinstance(blocks, dict) or any(not isinstance(value, dict) for value in blocks.values()):

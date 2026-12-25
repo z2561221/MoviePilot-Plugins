@@ -9,7 +9,6 @@ from time import monotonic, time
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from app.schemas.types import MessageType
 from app.sdk.logging import logger
 from app.sdk.scheduler import add_plugin_once_job, remove_plugin_once_job
 from apscheduler.triggers.cron import CronTrigger
@@ -34,28 +33,27 @@ from ..model.auto_delete import (
     digest,
     settings_from_config,
 )
+from ..model.auto_delete_policy import (
+    ApprovalInvalid,
+    condition_signature,
+    evidence_digest,
+    rule_fingerprint,
+)
 from ..model.upload_limit import torrent_state_key
 from ..storage.auto_delete_jobs import AutoDeleteStore, StorageError
-from .auto_delete_executor import create_job, execute_job
+from .auto_delete_executor import (
+    create_job,
+    execute_job,
+    refetch,
+    select_formal_delete_rule,
+)
 from .auto_delete_matcher import compile_rule, match_rule
 from .coordination import operation_stopped
+from .notification_format import Card, field, send_card
 
 TZ = ZoneInfo("Asia/Shanghai")
 KNOWN_FAILURES = (ValueError, RuntimeError, TypeError, OSError, KeyError, AttributeError)
 PREVIEW_MAX_ITEMS = 500
-
-
-class ApprovalInvalid(ValueError):
-    """正式确认与当前规则或下载器绑定不一致。"""
-
-
-def rule_fingerprint(settings, rule, bindings):
-    """规则、优先级、下载器地址与删除范围共同约束正式确认。"""
-    payload = rule.model_dump(exclude={"name", "mode", "enabled", "revision"})
-    return digest({"rule": payload, "order": [item.id for item in settings.rules],
-                   "bindings": {name: bindings[name] for name in rule.downloaders},
-                   "source_paths": settings.source_paths if rule.action == "data" else [],
-                   "exclude_paths": settings.exclude_paths if rule.action == "data" else []})
 
 
 def sample_requirement(rule):
@@ -346,6 +344,7 @@ class AutoDeleteRuntime:
         self.error = ""
         self.last_scan = started
         jobs, errors = [], []
+        returned_to_review = []
         entries = []
         summary = ScanSummary(run_id=self.run_id, state="running", stage=self.stage,
                               last_scan=started, next_run=self.next_due)
@@ -377,9 +376,20 @@ class AutoDeleteRuntime:
                     job.update(state="review", error="规则已停用或需要重新确认")
                     self.store.save(job)
                     self.store.protect(job)
+                    returned_to_review.append(job)
                     continue
                 self.check_rule(rule)
                 snapshot = snapshot_from_job(job)
+                related = [item for item in self.settings.rules
+                           if item.enabled and snapshot.downloader in item.downloaders]
+                current = refetch(self, snapshot, related)
+                selected, reason = select_formal_delete_rule(self, current, existing=True) if current else (None, "原任务已不存在")
+                if selected is None or selected.id != rule.id or selected.revision != rule.revision:
+                    job.update(state="review", error=reason or "当前规则优先级已变化")
+                    self.store.save(job)
+                    self.store.protect(job)
+                    returned_to_review.append(job)
+                    continue
                 jobs.append(execute_job(self, job, rule, snapshot, existing=True))
             for _, rule, snapshot, judgment, entry, observations in candidates:
                 if len(jobs) >= self.settings.max_tasks:
@@ -390,6 +400,10 @@ class AutoDeleteRuntime:
                         self.check_rule(rule)
                     except ApprovalInvalid as error:
                         errors.append(safe_error(error))
+                        continue
+                    selected, reason = select_formal_delete_rule(self, snapshot)
+                    if selected is None or selected.id != rule.id or selected.revision != rule.revision:
+                        errors.append(reason or "当前规则优先级已变化，跳过旧候选")
                         continue
                 job = create_job(rule, snapshot, judgment, started)
                 job["matches"] = [item.model_dump(mode="json") for item in entry.rules]
@@ -402,17 +416,18 @@ class AutoDeleteRuntime:
             self.check()
             self.save_debug_receipts(started, entries, jobs)
             self.store.prune(self.settings.history_days)
-            summary.state = "degraded" if errors or any(job["state"] == "review" for job in jobs) else "idle"
+            summary.reviewed = len(returned_to_review) + sum(job["state"] == "review" for job in jobs)
+            summary.state = "degraded" if errors or summary.reviewed else "idle"
             summary.stage = "finished"
             summary.finished_at = time()
             summary.paused = sum(job["state"] == "paused" for job in jobs)
             summary.removed = sum(job["state"] in {"removed", "deleted"} for job in jobs)
-            summary.reviewed = sum(job["state"] == "review" for job in jobs)
-            summary.errors = errors + [job["error"] for job in jobs if job.get("error")]
+            settled = returned_to_review + jobs
+            summary.errors = errors + [job["error"] for job in settled if job.get("error")]
             self.store.write(STATUS_KEY, summary.model_dump(mode="json"))
-            if self.settings.notify and jobs:
-                send_notification(self.plugin, summary)
-            return Result(state=summary.state, run_id=self.run_id, items=jobs, errors=summary.errors,
+            if self.settings.notify and settled:
+                send_notification(self.plugin, summary, settled)
+            return Result(state=summary.state, run_id=self.run_id, items=settled, errors=summary.errors,
                           summary=summary)
         except KNOWN_FAILURES as error:
             self.error = safe_error(error)
@@ -455,38 +470,38 @@ def snapshot_from_job(job):
     return Snapshot.model_validate(job["snapshot"])
 
 
-def evidence_digest(job):
-    """命中前证据单独固定，UI 确认时不得用旧响应替代新证据。"""
-    from ..model.auto_delete import Job
-
-    payload = Job.model_validate(job).model_dump(mode="json")
-    return digest({key: payload[key] for key in ("identity", "snapshot", "evidence", "rule_fingerprint",
-                                           "revision", "sample_evidence", "matches", "debug_rule_ids")})
-
-
-def send_notification(plugin, summary):
+def send_notification(plugin, summary, jobs):
     """结果通知失败不改变已经核验完成的种子处置结果。"""
     try:
-        plugin.post_message(mtype=MessageType.Plugin, title="下载中心 · 自动删除结果",
-                            text=f"暂停 {summary.paused}，移除 {summary.removed}，待复核 {summary.reviewed}。命中依据已留在执行记录，呐，先核对再调整规则。")
+        title = "⚠️ 下载中心 · 自动删除待复核" if summary.reviewed else "✅ 下载中心 · 自动删除完成"
+        rules = dict.fromkeys(field(name, 48) for job in jobs for name in (
+            job.get("rule_name"), *(match.get("rule_name") for match in job.get("matches", [])
+                                    if match.get("status") == "match")) if name)
+        details = []
+        labels = {"review": "待复核", "paused": "已暂停", "deleted": "已删除", "removed": "已移除",
+                  "absent": "已不存在", "released": "已释放"}
+        for job in sorted(jobs, key=lambda item: item["state"] != "review")[:5]:
+            name = field(job.get("name") or job.get("torrent_hash"), 80)
+            reason = field(job.get("error") or labels.get(job["state"], "已记录"), 144)
+            details.append(f"{name}：{reason}")
+        if len(jobs) > 5:
+            details.append(f"另有 {len(jobs) - 5} 条任务未展开")
+        review_blocks = (('待复核提示', f'{summary.reviewed} 个任务需复核，未继续删除其数据。', False),) if summary.reviewed else ()
+        send_card(plugin, Card(title, (f"待复核 {summary.reviewed} · 暂停 {summary.paused} · 移除 {summary.removed}",
+                                       "命中规则：" + "、".join(rules) if rules else ""),
+                               tuple(details), notice_type='auto_delete', details_title='任务明细',
+                               fields=(('待复核', summary.reviewed, False), ('暂停', summary.paused, False),
+                                       ('移除', summary.removed, False), ('命中规则', '、'.join(rules) or '无', True)),
+                               blocks=review_blocks, variables={"status": 'review' if summary.reviewed else 'completed',
+                                   "reviewed": summary.reviewed, "paused": summary.paused, "removed": summary.removed, "rule_count": len(rules)}))
     except KNOWN_FAILURES as error:
         logger.error("自动删除结果已保存，通知失败（" + type(error).__name__ + "）")
-
-
-def runtime_of(plugin):
-    """缺少可核验运行状态时拒绝管理操作。"""
-    runtime = getattr(plugin, "_auto_delete_runtime", None)
-    if runtime is None:
-        raise ValueError("自动删除未初始化：" + getattr(plugin, "_auto_delete_error", ""))
-    return runtime
 
 
 def preview(plugin, settings):
     """检查完整规则草稿，既不写配置、计数，也不改变任务。"""
     current = runtime_of(plugin)
     transient = AutoDeleteRuntime(plugin, settings, adapter=current.adapter)
-    from .auto_delete_config import condition_signature
-
     same_rules = {rule.id for rule in settings.rules if any(
         other.id == rule.id and condition_signature(settings, rule) == condition_signature(current.settings, other)
         for other in current.settings.rules)}
@@ -586,9 +601,17 @@ from .auto_delete_config import (
     activate_rule,
     apply_settings,
     config_result,
-    initialize_runtime,
+    runtime_of,
     save_settings,
     stop_module,
 )
+from .auto_delete_config import (
+    initialize_runtime as _initialize_runtime,
+)
 
 __all__ = ["activate_rule", "apply_settings", "config_result", "initialize_runtime", "save_settings", "stop_module"]
+
+
+def initialize_runtime(plugin, config, *, retained_samples=None):
+    """配置服务通过显式工厂创建扫描运行态，不反向依赖扫描模块。"""
+    return _initialize_runtime(plugin, config, retained_samples=retained_samples, runtime_factory=AutoDeleteRuntime)

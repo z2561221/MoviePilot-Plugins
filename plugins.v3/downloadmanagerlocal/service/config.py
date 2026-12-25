@@ -15,6 +15,7 @@ from ..model.state import (
 from ..model.sync_delete import DEFAULTS as SYNC_DELETE_DEFAULTS
 from ..utils.config import (
     PLUGIN_CONFIG_DEFAULTS,
+    normalize_bool,
     normalize_pieces_site_keys,
     normalize_speed_monitor_config,
     normalize_upload_limit_config,
@@ -39,9 +40,12 @@ DEFAULT_TRACKER_MAPPINGS = (
 )
 
 
-def initialize_runtime_config(plugin, config: dict = None) -> dict:
+def initialize_runtime_config(plugin, config: dict | None = None) -> dict:
     """根据插件配置初始化运行时字段并返回可继续持久化的配置。"""
     config = deepcopy(config) if isinstance(config, dict) else {}
+    for key, default in {**SYNC_DELETE_DEFAULTS, **PLUGIN_CONFIG_DEFAULTS}.items():
+        if isinstance(default, bool):
+            config[key] = normalize_bool(config.get(key, default), default)
     for key, default in SYNC_DELETE_DEFAULTS.items():
         setattr(plugin, "_" + key, deepcopy(config.get(key, default)))
     plugin.downloader_helper = create_downloader_helper()
@@ -56,9 +60,14 @@ def initialize_runtime_config(plugin, config: dict = None) -> dict:
     for key, value in upload_limit_config.items():
         setattr(plugin, f"_{key}", value)
 
+    config.pop("speed_monitor_notification_type", None)
+    config.pop("speed_monitor_notify_type", None)
     config.update(monitor_config)
     config.update(upload_limit_config)
     defaults = PLUGIN_CONFIG_DEFAULTS
+    for key, default in {**SYNC_DELETE_DEFAULTS, **defaults}.items():
+        if isinstance(default, bool):
+            config[key] = normalize_bool(config.get(key, default), default)
 
     plugin._enabled = config.get("enabled", defaults["enabled"])
     plugin._transfer_enabled = config.get("transfer_enabled", defaults["transfer_enabled"])
@@ -87,7 +96,7 @@ def initialize_runtime_config(plugin, config: dict = None) -> dict:
     plugin._fromtorrentpath = config.get("fromtorrentpath", defaults["fromtorrentpath"])
     plugin._nopaths = config.get("nopaths", defaults["nopaths"])
     plugin._transferemptylabel = config.get("transferemptylabel", defaults["transferemptylabel"])
-    plugin._add_torrent_tags = config.get("add_torrent_tags") or ""
+    plugin._add_torrent_tags = config.get("add_torrent_tags", defaults["add_torrent_tags"])
     plugin._torrent_tags = (
         plugin._add_torrent_tags.strip().split(",")
         if plugin._add_torrent_tags
@@ -120,6 +129,7 @@ def initialize_runtime_config(plugin, config: dict = None) -> dict:
     plugin._custom_tracker_mappings = normalized_aliases(parse_tracker_mappings(plugin._tag_tracker_mappings_str))
 
     plugin._iyuu_enabled = config.get("iyuu_enabled", defaults["iyuu_enabled"])
+    plugin._iyuu_notify = config.get("iyuu_notify", defaults["iyuu_notify"]) is not False
     plugin._iyuu_cron = config.get("iyuu_cron", defaults["iyuu_cron"])
     plugin._iyuu_onlyonce = config.get("iyuu_onlyonce", defaults["iyuu_onlyonce"])
     plugin._iyuu_token = config.get("iyuu_token", defaults["iyuu_token"])
@@ -145,33 +155,38 @@ def initialize_runtime_config(plugin, config: dict = None) -> dict:
     plugin._iyuu_categoryafterseed = config.get("iyuu_categoryafterseed", defaults["iyuu_categoryafterseed"])
     plugin._iyuu_retry_failed = bool(config.get("iyuu_retry_failed", defaults["iyuu_retry_failed"]))
     plugin._iyuu_retry_hours = safe_int(config.get("iyuu_retry_hours"), 24, 1, 8760)
-    plugin._iyuu_permanent_retry_days = safe_int(config.get("iyuu_permanent_retry_days"), 7, 1, 365)
+    plugin._iyuu_second_retry_days = max((plugin._iyuu_retry_hours + 23) // 24,
+                                         safe_int(config.get("iyuu_second_retry_days"), 3, 1, 365))
+    plugin._iyuu_permanent_retry_days = max(plugin._iyuu_second_retry_days,
+                                            safe_int(config.get("iyuu_permanent_retry_days"), 7, 1, 365))
+    plugin._iyuu_fourth_retry_days = max(plugin._iyuu_permanent_retry_days,
+                                         safe_int(config.get("iyuu_fourth_retry_days"), 30, 1, 365))
     config.update({
         "iyuu_retry_failed": plugin._iyuu_retry_failed,
         "iyuu_retry_hours": plugin._iyuu_retry_hours,
+        "iyuu_second_retry_days": plugin._iyuu_second_retry_days,
         "iyuu_permanent_retry_days": plugin._iyuu_permanent_retry_days,
+        "iyuu_fourth_retry_days": plugin._iyuu_fourth_retry_days,
     })
     plugin._iyuu_failure_cache_times = deepcopy(config.get(IYUU_FAILURE_CACHE_TIMES_KEY) or {})
     plugin._iyuu_clearcache = config.get(IYUU_CLEAR_CACHE_KEY, defaults["iyuu_clearcache"])
-    plugin._iyuu_permanent_error_caches = (
-        [] if plugin._iyuu_clearcache else list(config.get(IYUU_PERMANENT_ERROR_CACHES_KEY) or [])
-    )
-    plugin._iyuu_error_caches = (
-        [] if plugin._iyuu_clearcache else list(config.get(IYUU_ERROR_CACHES_KEY) or [])
-    )
-    plugin._iyuu_success_caches = (
-        [] if plugin._iyuu_clearcache else list(config.get(IYUU_SUCCESS_CACHES_KEY) or [])
-    )
-    if plugin._iyuu_clearcache:
-        plugin._iyuu_failure_cache_times = {}
+    if plugin._iyuu_clearcache or config["iyuu_clear_failures"]:
+        clear_all = plugin._iyuu_clearcache
         config[IYUU_FAILURE_CACHE_TIMES_KEY] = {}
         config[IYUU_PERMANENT_ERROR_CACHES_KEY] = []
         config[IYUU_ERROR_CACHES_KEY] = []
-        config[IYUU_SUCCESS_CACHES_KEY] = []
-        plugin._iyuu_clearcache = False
+        if clear_all:
+            config[IYUU_SUCCESS_CACHES_KEY] = []
+        config["iyuu_clear_failures"] = False
         config[IYUU_CLEAR_CACHE_KEY] = False
-        plugin.update_config(config=config)
-        logger.info("IYUU辅种：已清除所有辅种缓存")
+        if plugin.update_config(config=config) is False:
+            raise RuntimeError("辅种缓存清除失败，请重新保存")
+        plugin._iyuu_failure_cache_times = {}
+        plugin._iyuu_clearcache = False
+        logger.info("辅种：已清除全部缓存" if clear_all else "辅种：已清除失败缓存")
+    plugin._iyuu_permanent_error_caches = list(config.get(IYUU_PERMANENT_ERROR_CACHES_KEY) or [])
+    plugin._iyuu_error_caches = list(config.get(IYUU_ERROR_CACHES_KEY) or [])
+    plugin._iyuu_success_caches = list(config.get(IYUU_SUCCESS_CACHES_KEY) or [])
     plugin._trim_seed_cache(plugin._iyuu_permanent_error_caches)
     plugin._trim_seed_cache(plugin._iyuu_error_caches)
     plugin._trim_seed_cache(plugin._iyuu_success_caches)

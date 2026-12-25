@@ -5,11 +5,19 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
-
 from app.plugins.downloadmanagerlocal.controller import handlers
-from app.plugins.downloadmanagerlocal.model.state import RENAME_RECORDS_KEY, RENAME_RETRY_STATE_KEY
+from app.plugins.downloadmanagerlocal.model.state import (
+    RENAME_RECORDS_KEY,
+    RENAME_RETRY_STATE_KEY,
+)
 from app.plugins.downloadmanagerlocal.model.sync_delete import BLOCKS_KEY
-from app.plugins.downloadmanagerlocal.service import archive, diagnostics, rename, speed_monitor, sync_delete
+from app.plugins.downloadmanagerlocal.service import (
+    archive,
+    diagnostics,
+    rename,
+    speed_monitor,
+    sync_delete,
+)
 from app.plugins.downloadmanagerlocal.utils import torrent_adapter
 
 

@@ -6,9 +6,12 @@ from queue import Empty
 from types import SimpleNamespace
 
 import pytest
-from app.plugins.downloadmanagerlocal.model.sync_delete import JOBS_KEY, DeleteRejected
+from app.plugins.downloadmanagerlocal.model.sync_delete import DeleteRejected
 from app.plugins.downloadmanagerlocal.service import sync_delete as service
-from app.plugins.downloadmanagerlocal.storage.sync_delete_jobs import DeleteJobStore, job_record_key
+from app.plugins.downloadmanagerlocal.storage.sync_delete_jobs import (
+    DeleteJobStore,
+    job_record_key,
+)
 
 _fixtures = runpy.run_path(str(Path(__file__).with_name("test_sync_delete_local_bridge.py")))
 Plugin, Adapter, event, queued, bridge_case = (

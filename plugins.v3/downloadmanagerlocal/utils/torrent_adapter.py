@@ -1,8 +1,13 @@
 """下载器种子字段适配工具（qBittorrent / Transmission 兼容）。"""
 
 from dataclasses import dataclass
-from typing import Any, List
+from typing import Any
 
+from qbittorrentapi import APIError
+from transmission_rpc import TransmissionError
+
+DOWNLOADER_ERRORS = (APIError, TransmissionError, OSError, RuntimeError, ValueError, TypeError,
+                     LookupError, AttributeError, OverflowError)
 
 TORRENT_ACTIVE = "active"
 TORRENT_PAUSED = "paused"
@@ -39,7 +44,7 @@ class DownloaderPollResult:
     error: str = ""
 
 
-def poll_success(items: List[TorrentSnapshot] | tuple[TorrentSnapshot, ...]) -> DownloaderPollResult:
+def poll_success(items: list[TorrentSnapshot] | tuple[TorrentSnapshot, ...]) -> DownloaderPollResult:
     """构造成功轮询结果，允许显式表示成功空列表。"""
     return DownloaderPollResult(success=True, items=tuple(items), error="")
 
@@ -54,8 +59,18 @@ def _read(torrent: Any, *names: str, default: Any = None) -> Any:
     for name in names:
         if isinstance(torrent, dict) and name in torrent:
             return torrent.get(name)
-        if hasattr(torrent, name):
+        getter = getattr(torrent, "get", None)
+        if callable(getter):
+            try:
+                value = getter(name)
+            except (KeyError, TypeError):
+                value = None
+            if value is not None:
+                return value
+        try:
             return getattr(torrent, name)
+        except (AttributeError, KeyError):
+            continue
     return default
 
 
@@ -116,6 +131,26 @@ def normalize_torrent(torrent: Any, downloader_id: str, downloader_type: str) ->
     downloaded_bytes = int(_number(_read(
         torrent, "downloaded", "downloaded_ever", "downloadedEver", default=0,
     )))
+    normalized_type = str(downloader_type or "").lower()
+    wanted_remaining = None
+    wanted_size = None
+    if normalized_type == "qbittorrent":
+        wanted_size = _read(torrent, "size", default=None)
+        wanted_remaining = _read(torrent, "amount_left", default=None)
+    elif normalized_type == "transmission":
+        wanted_size = _read(torrent, "sizeWhenDone", "size_when_done", default=None)
+        wanted_remaining = _read(torrent, "leftUntilDone", "left_until_done", default=None)
+    if wanted_size is not None:
+        total_bytes = int(_number(wanted_size))
+    if wanted_remaining is not None:
+        if wanted_size is None:
+            total_bytes = max(total_bytes, int(_number(wanted_remaining)))
+        remaining = min(total_bytes, int(_number(wanted_remaining)))
+        downloaded_bytes = max(0, total_bytes - remaining)
+    elif wanted_size is not None:
+        progress = _read(torrent, "progress", "percentDone", "percent_done", default=None)
+        if progress is not None:
+            downloaded_bytes = round(total_bytes * min(1.0, _number(progress)))
     added_at = _timestamp(_read(
         torrent, "added_on", "added_date", "date_added", "addedDate", "dateAdded", default=0,
     ))
@@ -127,7 +162,7 @@ def normalize_torrent(torrent: Any, downloader_id: str, downloader_type: str) ->
     ))
     return TorrentSnapshot(
         downloader_id=str(downloader_id or ""),
-        downloader_type=str(downloader_type or "").lower(),
+        downloader_type=normalized_type,
         torrent_hash=str(torrent_hash or "").lower(),
         name=str(name or ""),
         category=str(category or ""),
@@ -150,7 +185,7 @@ def poll_downloader(
         return poll_success([])
     try:
         response = instance.get_torrents(ids=ids) if ids is not None else instance.get_torrents()
-    except Exception as error:
+    except DOWNLOADER_ERRORS as error:
         return poll_error(error)
 
     items = response
@@ -194,7 +229,7 @@ def get_hash(torrent: Any, dl_type: str) -> str:
     return _read(torrent, "hashString", "hash_string", default="")
 
 
-def _split_labels(labels: Any) -> List[str]:
+def _split_labels(labels: Any) -> list[str]:
     """将下载器返回的标签字段统一拆分为字符串列表。"""
     if not labels:
         return []
@@ -205,7 +240,7 @@ def _split_labels(labels: Any) -> List[str]:
     return []
 
 
-def get_label(torrent: Any, dl_type: str) -> List[str]:
+def get_label(torrent: Any, dl_type: str) -> list[str]:
     """获取种子标签/分类。"""
     if dl_type == "qbittorrent":
         return _split_labels(torrent.get("tags"))
@@ -233,14 +268,14 @@ def get_torrent_size(torrent: Any, dl_type: str) -> int:
     return int(_number(_read(torrent, "total_size", "totalSize", default=0)))
 
 
-def get_tracker_urls(torrent: Any, dl_type: str) -> List[str]:
+def get_tracker_urls(torrent: Any, dl_type: str) -> list[str]:
     """获取有效 tracker URL，兼容 qB 字段、对象属性和缺失字段。"""
     if dl_type == "qbittorrent":
         trackers = torrent.get("trackers") if isinstance(torrent, dict) else None
         if trackers is None:
             try:
                 trackers = getattr(torrent, "trackers", None)
-            except Exception:
+            except DOWNLOADER_ERRORS:
                 trackers = []
         urls = []
         for tracker in trackers or []:

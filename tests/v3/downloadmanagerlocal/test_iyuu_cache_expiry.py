@@ -151,6 +151,57 @@ def test_cancelled_generation_cannot_expire_or_record_failure():
     plugin.update_config.assert_not_called()
 
 
+@pytest.mark.parametrize("key", ["candidate", "pieces::1::source::candidate"])
+def test_retry_tiers_survive_reload_and_only_stop_for_missing_resources(monkeypatch, key):
+    plugin, _ = owner({})
+    site = {"id": 1}
+    now = NOW
+    monkeypatch.setattr(iyuu_cache, "time", lambda: now)
+    for code, intervals in [("site_unavailable", [1, 3, 7, 30, 30, 30]),
+                            ("torrent_unavailable", [1, 3, 7, 30, None])]:
+        for count, days in enumerate(intervals, 1):
+            result = iyuu_cache.remember_failure(plugin, key, site=site, diagnostics={
+                "reason_code": code, "http_status": 404 if code == "torrent_unavailable" else 503,
+            })
+            assert result["failure_count"] == count
+            plugin, _ = owner({"iyuu_error_caches": list(plugin._iyuu_error_caches),
+                               "iyuu_permanent_error_caches": list(plugin._iyuu_permanent_error_caches),
+                               TIMES: iyuu_cache.cache_times(plugin)})
+            if days is None:
+                assert result["retry_state"] == "stopped" and result["retry_at"] is None
+                now += 365 * 86400
+                assert iyuu_cache.expire_failures(plugin) == 0
+                assert iyuu_cache.failure_entry(plugin, key, site)["retry_state"] == "stopped"
+                continue
+            assert result["retry_state"] == "scheduled" and result["retry_at"] == now + days * 86400
+            now = result["retry_at"] - 1
+            assert iyuu_cache.failure_entry(plugin, key, site)["failure_count"] == count
+            now += 1
+            assert iyuu_cache.expire_failures(plugin) == 1
+            assert iyuu_cache.failure_entry(plugin, key, site) is None
+            now += 180
+
+
+def test_authentication_waits_for_changed_site_and_manual_reset_keeps_success(monkeypatch):
+    plugin, stored = owner({"iyuu_success_caches": ["seeded"]})
+    site = {"id": 1, "interval": 5}
+    entry = iyuu_cache.remember_failure(plugin, "auth", site=site, diagnostics={"reason_code": "site_credentials"})
+    assert entry["retry_state"] == "configuration" and entry["retry_at"] is None
+    monkeypatch.setattr(iyuu_cache, "time", lambda: NOW + 400 * 86400)
+    assert iyuu_cache.expire_failures(plugin) == 0
+    assert iyuu_cache.failure_entry(plugin, "auth", site)["retry_state"] == "configuration"
+    assert iyuu_cache.failure_entry(plugin, "auth", {**site, "interval": 6}) is None
+    plugin._trim_seed_cache = iyuu.trim_seed_cache
+    monkeypatch.setattr(config_service, "create_downloader_helper", lambda: None)
+    config_service.initialize_runtime_config(plugin, {
+        "iyuu_clear_failures": True, "iyuu_success_caches": ["seeded"], "iyuu_error_caches": ["a"],
+        "iyuu_permanent_error_caches": ["b"], TIMES: {"details": {"b": {"streak": 5}}},
+    })
+    assert stored["iyuu_clear_failures"] is False and stored[TIMES] == {}
+    assert stored["iyuu_success_caches"] == ["seeded"]
+    assert not plugin._iyuu_error_caches and not plugin._iyuu_permanent_error_caches
+
+
 def test_initialization_defaults_and_manual_clear(monkeypatch):
     """初始化不清到期项；手动全清同时清理时间，避免影响后续失败。"""
     monkeypatch.setattr(config_service, "create_downloader_helper", lambda: None)
@@ -171,6 +222,26 @@ def test_initialization_defaults_and_manual_clear(monkeypatch):
     assert plugin._iyuu_failure_cache_times["transient"]["x"] == NOW
 
 
+def test_ordinary_cache_churn_cannot_restart_stopped_or_configuration_items():
+    plugin, _ = owner({})
+    site = {"id": 1}
+    for _ in range(5):
+        iyuu_cache.remember_failure(plugin, "gone", site=site, diagnostics={
+            "reason_code": "torrent_unavailable", "http_status": 410,
+        })
+    iyuu_cache.remember_failure(plugin, "login", site=site, diagnostics={"reason_code": "site_credentials"})
+    for index in range(10001):
+        iyuu_cache.remember_failure(plugin, str(index), diagnostics={"reason_code": "site_unavailable"})
+    restored, _ = owner({"iyuu_error_caches": list(plugin._iyuu_error_caches),
+                         "iyuu_permanent_error_caches": list(plugin._iyuu_permanent_error_caches),
+                         TIMES: iyuu_cache.cache_times(plugin)})
+    assert iyuu_cache.failure_entry(restored, "gone", site)["retry_state"] == "stopped"
+    assert iyuu_cache.failure_entry(restored, "login", site)["retry_state"] == "configuration"
+    assert iyuu_cache.failure_entry(restored, "login", {"id": 2}) is None
+    iyuu_cache.forget_failure(restored, "gone")
+    assert iyuu_cache.failure_entry(restored, "gone", site) is None
+
+
 def test_cache_trim_also_bounds_timestamps():
     """数量裁剪不留下无限增长的孤立时间索引。"""
     plugin, _ = owner({"iyuu_error_caches": [str(i) for i in range(10000)]})
@@ -184,3 +255,54 @@ def test_cache_trim_also_bounds_timestamps():
         == 10000
     )
     assert "0" not in plugin._iyuu_failure_cache_times["transient"]
+
+
+def test_new_failure_updates_large_cache_without_deepcopy(monkeypatch):
+    """新增失败只改有界索引，不深拷贝一万条既有详情。"""
+    keys = [f"cached-{index}" for index in range(10000)]
+    plugin, _ = owner({
+        "iyuu_error_caches": keys,
+        TIMES: {
+            "transient": {key: NOW for key in keys},
+            "permanent": {},
+            "details": {key: {"reason_code": "torrent_fetch_failed"} for key in keys},
+        },
+    })
+    original_times = plugin._iyuu_failure_cache_times
+
+    def reject_copy(_value, _memo=None):
+        raise AssertionError("remember_failure must not deep-copy the full cache")
+
+    monkeypatch.setattr(iyuu_cache, "deepcopy", reject_copy)
+    iyuu_cache.remember_failure(plugin, "new-failure")
+
+    assert plugin._iyuu_failure_cache_times is original_times
+    assert len(plugin._iyuu_error_caches) == 10000
+    assert len(plugin._iyuu_failure_cache_times["transient"]) == 10000
+    assert "cached-0" not in plugin._iyuu_failure_cache_times["transient"]
+    assert plugin._iyuu_failure_cache_times["transient"]["new-failure"] == NOW
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("query_path", "/api/v2/pieces"),
+    ("interval", 5),
+    ("passkey", "synthetic-passkey-two"),
+])
+def test_pieces_failure_cache_invalidates_when_query_contract_changes(field, value):
+    """查询路径、间隔或凭据变更后，旧 Pieces 失败冷却不再生效。"""
+    site = {"id": 7, "url": "https://tracker.invalid/", "query_path": "/api/v1/pieces",
+            "passkey": "fixture-passkey-one", "interval": 3, "is_active": True}
+    plugin, _ = owner({})
+    key = "pieces::7::source::candidate"
+    failure = iyuu_cache.remember_failure(
+        plugin,
+        key,
+        site=site,
+        diagnostics={"cause_category": "transient", "reason_code": "site_rate_limited", "http_status": 429},
+    )
+    assert failure and failure["retry_at"]
+
+    changed_site = {**site, field: value}
+    assert iyuu_cache.failure_entry(plugin, key, changed_site) is None
+    assert key not in plugin._iyuu_error_caches
+    assert key not in plugin._iyuu_failure_cache_times["transient"]

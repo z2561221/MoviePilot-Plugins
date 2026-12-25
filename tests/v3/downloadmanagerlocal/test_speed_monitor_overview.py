@@ -1,51 +1,10 @@
 from __future__ import annotations
 
-import importlib
-import os
-import sys
-import types
-from pathlib import Path
 from types import SimpleNamespace
 
-
-PLUGIN_DIR = Path(
-    os.environ.get("DOWNLOADMANAGERLOCAL_PLUGIN_DIR")
-    or Path(__file__).resolve().parents[1]
-)
-
-
-def _prepare_imports() -> None:
-    """安装不执行插件入口和宿主依赖的 downloadmanagerlocal 包壳。"""
-    for name in list(sys.modules):
-        if name == "downloadmanagerlocal" or name.startswith("downloadmanagerlocal."):
-            sys.modules.pop(name)
-    package = types.ModuleType("downloadmanagerlocal")
-    package.__path__ = [str(PLUGIN_DIR)]
-    sys.modules["downloadmanagerlocal"] = package
-
-    app = types.ModuleType("app")
-    app_sdk = types.ModuleType("app.sdk")
-    app_sdk_logging = types.ModuleType("app.sdk.logging")
-    app_sdk_logging.logger = types.SimpleNamespace(error=lambda *_args, **_kwargs: None)
-    sys.modules.update(
-        {
-            "app": app,
-            "app.sdk": app_sdk,
-            "app.sdk.logging": app_sdk_logging,
-        }
-    )
-
-    adapter = types.ModuleType("downloadmanagerlocal.adapter.moviepilot")
-    adapter.get_downloader_service = lambda *_args, **_kwargs: None
-    adapter.list_builtin_sites = lambda *_args, **_kwargs: []
-    sys.modules[adapter.__name__] = adapter
-
-    site_tag = types.ModuleType("downloadmanagerlocal.service.site_tag")
-    site_tag.execute_tag_cleanup = lambda *_args, **_kwargs: None
-    site_tag.scan_and_clean_tags = lambda *_args, **_kwargs: None
-    site_tag.execute_tag_completion = lambda *_args, **_kwargs: None
-    site_tag.scan_tag_completion = lambda *_args, **_kwargs: None
-    sys.modules[site_tag.__name__] = site_tag
+from app.plugins.downloadmanagerlocal.controller import handlers
+from app.plugins.downloadmanagerlocal.service import speed_baseline as baseline_service
+from app.plugins.downloadmanagerlocal.service import speed_monitor as monitor
 
 
 class SharedDataPlugin:
@@ -58,16 +17,16 @@ class SharedDataPlugin:
     _fromtorrentpath = ""
     _iyuu_enabled = False
     _iyuu_token = ""
-    _iyuu_downloaders = []
     _speed_monitor_enabled = True
-    _speed_monitor_downloaders = ["qb-main"]
     _speed_monitor_mode = "auto"
-    _speed_monitor_manual_speed_bps = {}
-    _speed_monitor_floor_speed_bps = {}
     _speed_monitor_min_samples = 5
 
     def __init__(self, shared_data: dict) -> None:
         """绑定共享数据仓并初始化当前 worker 的空运行态。"""
+        self._iyuu_downloaders = []
+        self._speed_monitor_downloaders = ["qb-main"]
+        self._speed_monitor_manual_speed_bps = {}
+        self._speed_monitor_floor_speed_bps = {}
         self.shared_data = shared_data
         self._speed_monitor_runtime = None
         self._speed_monitor_state_error = ""
@@ -114,12 +73,6 @@ def _active_session(monitor):
 
 def test_overview_reloads_persisted_state_without_overwriting_worker_runtime():
     """总览应看到其他 worker 新样本，且不得覆盖本 worker 的可写缓存。"""
-    _prepare_imports()
-    monitor = importlib.import_module("downloadmanagerlocal.service.speed_monitor")
-    baseline_service = importlib.import_module(
-        "downloadmanagerlocal.service.speed_baseline"
-    )
-    handlers = importlib.import_module("downloadmanagerlocal.controller.handlers")
     shared_data = {}
     viewer = SharedDataPlugin(shared_data)
     writer = SharedDataPlugin(shared_data)
@@ -152,9 +105,6 @@ def test_overview_reloads_persisted_state_without_overwriting_worker_runtime():
 
 def test_overview_reports_running_only_while_an_active_session_exists():
     """总览只在持久化活跃会话存在时显示监控中。"""
-    _prepare_imports()
-    monitor = importlib.import_module("downloadmanagerlocal.service.speed_monitor")
-    handlers = importlib.import_module("downloadmanagerlocal.controller.handlers")
     shared_data = {}
     writer = SharedDataPlugin(shared_data)
     runtime = monitor.ensure_speed_monitor_runtime(writer)
@@ -170,8 +120,6 @@ def test_overview_reports_running_only_while_an_active_session_exists():
 
 def test_overview_distinguishes_disabled_and_state_error():
     """总览应分别暴露未启用和持久化状态异常。"""
-    _prepare_imports()
-    handlers = importlib.import_module("downloadmanagerlocal.controller.handlers")
     disabled = SharedDataPlugin({})
     disabled._speed_monitor_enabled = False
 
@@ -192,9 +140,6 @@ def test_overview_distinguishes_disabled_and_state_error():
 
 def test_overview_drops_active_session_completed_by_another_worker():
     """其他 worker 已完成会话后，总览不得继续显示缓存中的活跃会话。"""
-    _prepare_imports()
-    monitor = importlib.import_module("downloadmanagerlocal.service.speed_monitor")
-    handlers = importlib.import_module("downloadmanagerlocal.controller.handlers")
     shared_data = {}
     seed = SharedDataPlugin(shared_data)
     seed_runtime = monitor.ensure_speed_monitor_runtime(seed)
@@ -220,8 +165,6 @@ def test_overview_drops_active_session_completed_by_another_worker():
 
 def test_site_scan_persists_current_draft_rules_and_new_sites(monkeypatch):
     """扫描站点应保留页面草稿并把新增站点立即持久化。"""
-    _prepare_imports()
-    handlers = importlib.import_module("downloadmanagerlocal.controller.handlers")
     persisted = []
     plugin = SimpleNamespace(_upload_limit_site_rules={})
     monkeypatch.setattr(
@@ -255,8 +198,6 @@ def test_site_scan_persists_current_draft_rules_and_new_sites(monkeypatch):
 
 def test_clear_site_rules_persists_without_reallocation(monkeypatch):
     """清空站点策略应立即持久化，但不得顺带执行额度分配。"""
-    _prepare_imports()
-    handlers = importlib.import_module("downloadmanagerlocal.controller.handlers")
     calls = []
     plugin = SimpleNamespace()
     monkeypatch.setattr(

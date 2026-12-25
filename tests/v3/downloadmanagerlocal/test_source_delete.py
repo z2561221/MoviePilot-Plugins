@@ -6,7 +6,6 @@ from types import SimpleNamespace
 
 import pytest
 from app.plugins.downloadmanagerlocal.model.sync_delete import (
-    JOBS_KEY,
     DeleteRejected,
     event_key,
 )
@@ -86,15 +85,23 @@ def test_saved_plan_rejects_replacement_or_new_references_before_actions(change)
         adapter.tasks[("QB2", "target")]["identity"][1] = 200
     elif change == "changed-files":
         adapter.tasks[("QB2", "target")]["files"].append("/downloads/C.mkv")
+        adapter.put("local", "/downloads/C.mkv")
     elif change == "new-file":
         adapter.put("local", "/downloads/A.mkv")
     elif change == "new-history":
         adapter.records.append({"id": 2, "src": "/downloads/A.mkv", "dest": "/new/A.mkv"})
     else:
         plugin.data["QB1-source"]["to_download_id"] = "new-target"
-    with pytest.raises(DeleteRejected):
+    if change == "changed-files":
         runtime.execute(job, adapter)
-    assert not adapter.calls and len(adapter.tasks) == 2
+        assert adapter.items[("local", "/downloads/C.mkv")]
+        target_plan = next(task for task in job["plan"]["tasks"] if task["id"] == "target")
+        assert target_plan["status"] == "paused" and target_plan["action"] == "pause"
+        assert not any(call[0] == "remove" and call[1:] == ("QB2", "target") for call in adapter.calls)
+    else:
+        with pytest.raises(DeleteRejected):
+            runtime.execute(job, adapter)
+        assert not adapter.calls and len(adapter.tasks) == 2
 
 
 def test_file_reappearing_after_pause_still_prevents_task_removal():
@@ -147,6 +154,58 @@ def test_unrelated_source_event_does_not_fill_failure_queue(monkeypatch):
 def test_duplicate_path_with_different_hash_is_not_deduplicated():
     _, _, event = case()
     assert event_key(event) != event_key(dict(event, source_hash="replacement"))
+
+
+def test_inactive_cross_downloader_history_does_not_select_source_chain():
+    """同路径的 state=0 跨下载器旧行不能抢占当前源任务身份。"""
+    plugin, adapter, event = case()
+    original = adapter.download_files
+
+    def with_inactive_foreign_record(torrent_hash="", path=""):
+        return original(torrent_hash, path) + [{
+            "id": 99, "downloader": "QB9", "download_hash": "source",
+            "fullpath": path, "savepath": "/", "state": 0,
+        }]
+
+    adapter.download_files = with_inactive_foreign_record
+
+    plan = source_delete.build_source_plan(plugin, event, service.config_for(plugin), adapter)
+
+    assert {tuple(node) for node in plan["related_nodes"]} == {
+        ("QB1", "source"), ("QB2", "target"), ("QB2", "seed"),
+    }
+    assert all(node[0] != "QB9" for node in plan["related_nodes"])
+
+
+def test_active_file_reference_without_downloader_identity_blocks_deletion():
+    """state=1 的共用记录缺下载器时不能按 hash 猜作当前链。"""
+    plugin, adapter, event = case()
+    adapter.put("local", "/seed", "dir")
+    adapter.put("local", "/seed/A.mkv")
+    adapter.source_root = lambda path: "/seed" if path.startswith("/seed/") else "/downloads"
+    for task in adapter.tasks.values():
+        task.update(save_path="/seed", files=["/seed/A.mkv"], identity=[task["id"], 100, "/seed"])
+    original = adapter.download_files
+
+    def missing_owner(torrent_hash="", path=""):
+        return original(torrent_hash, path) + [{
+            "id": 99, "downloader": "", "download_hash": "source",
+            "fullpath": path, "savepath": "/seed", "state": 1,
+        }]
+
+    adapter.download_files = missing_owner
+
+    with pytest.raises(DeleteRejected, match="其它下载"):
+        source_delete.build_source_plan(plugin, event, service.config_for(plugin), adapter)
+    assert not adapter.calls
+
+
+def test_auto_delete_retired_transfer_is_ignored_when_snapshotting_relations():
+    """自动删种已标记退役的转种关系不再进入同步删除图。"""
+    plugin, _, _ = case()
+    plugin.data["QB1-source"]["auto_delete_retired"] = {"job_id": "retired"}
+
+    assert "QB1-source" not in source_delete.relation_records(plugin)
 
 
 def test_source_plan_enforces_shared_file_limit_before_actions(monkeypatch):
@@ -249,3 +308,25 @@ def test_disabled_cleanup_option_preserves_task_or_target_file(flag):
     runtime, job = queued(plugin, adapter, event)
     runtime.execute(job, adapter)
     assert len(adapter.tasks) == 2 and not any(call[0] == "remove" for call in adapter.calls)
+
+
+@pytest.mark.parametrize(("delete_source", "delete_torrents"), [(False, False), (False, True), (True, False), (True, True)])
+def test_source_and_torrent_deletion_switches_control_separate_effects(delete_source, delete_torrents):
+    """两个开关分别控制本地文件与下载任务，不因另一个打开而串联生效。"""
+    plugin, adapter, event = case()
+    adapter.put("local", "/seed", "dir")
+    adapter.put("local", "/seed/A.mkv")
+    adapter.source_root = lambda path: "/seed" if path.startswith("/seed/") else "/downloads"
+    for task in adapter.tasks.values():
+        task.update(save_path="/seed", files=["/seed/A.mkv"], identity=[task["id"], 100, "/seed"])
+    plugin._sync_delete_source = delete_source
+    plugin._sync_delete_torrents = delete_torrents
+
+    runtime, job = queued(plugin, adapter, event)
+    runtime.execute(job, adapter)
+
+    assert (("local", "/seed/A.mkv") not in adapter.items) is delete_source
+    removed = delete_source and delete_torrents
+    assert bool(adapter.tasks) is not removed
+    if not removed:
+        assert all(task["status"] == "paused" for task in job["plan"]["tasks"])

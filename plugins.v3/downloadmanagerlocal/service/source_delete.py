@@ -12,13 +12,15 @@ from ..model.sync_delete import (
     MEDIA_EXTENSIONS,
     PLAN_VERSION,
     DeleteRejected,
+    DeleteSkipped,
     config_for,
     fingerprint,
     path_text,
     text,
     within,
 )
-from .sync_delete_planner import _snapshot_file, related_nodes, relation_records
+from .sync_delete_relations import related_nodes, relation_records
+from .sync_delete_relations import snapshot_file as _snapshot_file
 
 
 def source_record_snapshot(adapter, source, source_hash, downloader="", config=None):
@@ -54,9 +56,8 @@ def check_download_references(adapter, path, nodes):
             continue
         torrent_hash = text(row.get("download_hash"))
         downloader = text(row.get("downloader"))
-        if (torrent_hash not in hashes or
-                (downloader and (downloader, torrent_hash) not in nodes)):
-            raise DeleteRejected("关联文件已被其它下载引用，保留新下载")
+        if torrent_hash not in hashes or not downloader or (downloader, torrent_hash) not in nodes:
+            raise DeleteSkipped("关联文件已被其它下载引用，保留新下载")
 
 
 def build_source_plan(plugin, event, config, adapter=None):
@@ -68,18 +69,20 @@ def build_source_plan(plugin, event, config, adapter=None):
     source = paths.checked(event["paths"][0])
     root = adapter.source_root(source)
     if PurePosixPath(source).suffix.lower() not in MEDIA_EXTENSIONS:
-        raise DeleteRejected("源删除事件必须指向具体媒体文件")
+        raise DeleteSkipped("源删除事件必须指向具体媒体文件")
     if adapter.lookup("local", source, root) is not None:
-        raise DeleteRejected("源文件仍存在或已被新下载重新创建")
+        raise DeleteSkipped("源文件仍存在或已被新下载重新创建")
     relationships = relation_records(plugin)
     source_hash = text(event.get("source_hash"))
+    requested = text(event.get("source_downloader"))
     entries = [row for row in adapter.download_files(path=source)
-               if text(row.get("download_hash")) == source_hash]
+               if row.get("state") == 1 and text(row.get("download_hash")) == source_hash
+               and (not requested or text(row.get("downloader")) == requested)]
     owners = {text(row.get("downloader")) for row in entries if row.get("downloader")}
     relation_owners = {key[:-(len(source_hash) + 1)] for key, value in relationships.items()
                        if isinstance(value, dict) and value.get("to_download")
-                       and key.endswith("-" + source_hash)}
-    requested = text(event.get("source_downloader"))
+                       and key.endswith("-" + source_hash)
+                       and (not requested or key[:-(len(source_hash) + 1)] == requested)}
     if requested:
         if owners and requested not in owners:
             raise DeleteRejected("源删除事件下载器与下载记录不一致")
@@ -91,7 +94,7 @@ def build_source_plan(plugin, event, config, adapter=None):
     initial = {(next(iter(owners)), source_hash)}
     nodes = related_nodes(relationships, initial)
     if nodes == initial:
-        raise DeleteRejected("没有可核验的转种或辅种关联")
+        raise DeleteSkipped("没有可核验的转种或辅种关联")
     hashes = {node[1] for node in nodes}
     relations = {key: value for key, value in relationships.items()
                  if (key.startswith("iyuu_") and key[5:] in hashes)
@@ -122,7 +125,7 @@ def build_source_plan(plugin, event, config, adapter=None):
             continue
         # 秒级创建时间与事件同秒时不能证明是旧对象，宁可保留。
         if task["identity"][1] >= int(event["observed_at"]):
-            raise DeleteRejected("关联任务在删除事件后创建，不能清理新任务")
+            raise DeleteSkipped("关联任务在删除事件后创建，不能清理新任务")
         matching = {path for path in task["files"] if path == source or
                     str(PurePosixPath(path).relative_to(task["save_path"])) in relative}
         if not matching:
@@ -133,7 +136,7 @@ def build_source_plan(plugin, event, config, adapter=None):
             current = adapter.lookup("local", path, allowed_root)
             if path in matching:
                 if adapter.histories(source=path):
-                    raise DeleteRejected("关联文件仍被整理记录引用，保留新版本")
+                    raise DeleteSkipped("关联文件仍被整理记录引用，保留新版本")
                 check_download_references(adapter, path, nodes)
                 if config["sync_delete_source"]:
                     targets[path] = _snapshot_file(adapter, "local", path, allowed_root)
@@ -157,26 +160,27 @@ def build_source_plan(plugin, event, config, adapter=None):
     return plan
 
 
-def check_source_plan(plugin, plan, adapter):
+def check_source_plan(plugin, plan, adapter, *, target=None):
     """每次删种前复核消失路径、任务文件清单与尚未退休的关系。"""
     current_relations = relation_records(plugin)
     if any(current_relations.get(key) != value for key, value in plan["relations"].items()):
-        raise DeleteRejected("转种或辅种关系已变化，停止旧删除任务")
+        raise DeleteSkipped("转种或辅种关系已变化，停止旧删除任务")
     for item in plan["source_guards"]:
         if adapter.lookup("local", item["path"], item["root"]) is not None:
-            raise DeleteRejected("已删除路径出现新文件，保留新下载")
-    for item in plan["source_files"]:
-        check_download_references(adapter, item["path"], {tuple(node) for node in plan["related_nodes"]})
+            raise DeleteSkipped("已删除路径出现新文件，保留新下载")
+    nodes = {tuple(node) for node in plan["related_nodes"]}
+    for item in ([target] if target else plan["source_files"]):
+        check_download_references(adapter, item["path"], nodes)
         if adapter.histories(source=item["path"]):
-            raise DeleteRejected("源文件出现新整理记录，停止旧删除任务")
+            raise DeleteSkipped("源文件出现新整理记录，停止旧删除任务")
         if item["status"] in {"absent", "deleted"} and adapter.lookup(
                 "local", item["path"], item["root"]) is not None:
-            raise DeleteRejected("已删除路径出现新文件，保留新下载")
+            raise DeleteSkipped("已删除路径出现新文件，保留新下载")
     for task in plan["tasks"]:
         current = adapter.torrent(task["downloader"], task["id"])
         if current is not None and (current["identity"] != task["identity"] or
                                     current["files"] != task["files"]):
-            raise DeleteRejected("关联任务已重建或文件清单变化")
+            raise DeleteSkipped("关联任务已重建或文件清单变化")
 
 
 def receive_source_deleted(plugin, event, trigger=""):

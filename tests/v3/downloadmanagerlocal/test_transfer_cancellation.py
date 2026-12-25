@@ -40,7 +40,7 @@ def transfer_case(monkeypatch, tmp_path):
             """允许在只读查询完成前注入停止请求。"""
             if hooks["probe"]:
                 hooks["probe"]()
-            return ([{"hash": ids[0]}] if ids[0] in existing else []), None
+            return ([SimpleNamespace(hashString=ids[0])] if ids[0] in existing else []), None
 
     source = SimpleNamespace(name="source", type="transmission", instance=Source())
     target = SimpleNamespace(name="target", type="transmission", instance=Target())

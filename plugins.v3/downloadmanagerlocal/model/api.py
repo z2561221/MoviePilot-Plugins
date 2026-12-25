@@ -30,6 +30,13 @@ class SelectionItem(ApiBusinessModel):
     type: str | None = None
 
 
+class DownloaderScanError(ApiBusinessModel):
+    """保留站点/下载器扫描失败的归属，允许同时展示部分成功结果。"""
+
+    downloader: str
+    message: str
+
+
 class RenameRecord(ApiBusinessModel):
     """种子重命名或归档记录。"""
 
@@ -76,6 +83,7 @@ class ModuleRuntime(BaseModel):
     metrics: dict[str, JsonData] = Field(default_factory=dict)
     pending: int = 0
     error: str = ""
+    blockers: list[dict[str, str]] = Field(default_factory=list)
 
 
 class OverviewResult(ApiBusinessModel):
@@ -144,7 +152,7 @@ class UploadLimitSiteTagsResult(ActionResult):
     """站点标签扫描结果。"""
 
     items: list[dict[str, JsonData]] = Field(default_factory=list)
-    errors: list[str] = Field(default_factory=list)
+    errors: list[DownloaderScanError] = Field(default_factory=list)
     rules: dict[str, JsonData] = Field(default_factory=dict)
 
 
@@ -166,7 +174,7 @@ class TagCleanupScanResult(ActionResult):
     downloaders: list[dict[str, JsonData]] = Field(default_factory=list)
     auto_removed: list[dict[str, JsonData]] = Field(default_factory=list)
     skipped: list[dict[str, JsonData]] = Field(default_factory=list)
-    errors: list[str] = Field(default_factory=list)
+    errors: list[DownloaderScanError] = Field(default_factory=list)
 
 
 class TagCleanupExecuteResult(ActionResult):
