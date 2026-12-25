@@ -1,4 +1,4 @@
-"""Agent榜单中心插件生命周期与硬依赖门禁服务。"""
+"""榜单中心插件生命周期与硬依赖门禁服务。"""
 
 from typing import Any, Callable, Dict, List, Mapping
 

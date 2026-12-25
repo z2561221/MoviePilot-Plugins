@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import re
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, TypeVar
+from typing import Any, ClassVar, TypeVar
 
 from app.sdk.logging import logger
-
 
 ResultT = TypeVar("ResultT")
 
@@ -20,16 +21,25 @@ class OperationLogService:
 
     _data_key = "operation_logs"
     _limit = 200
-    _operation_labels = {
+    _operation_labels: ClassVar[dict[str, str]] = {
         "automatic_backup": "自动备份",
         "manual_backup": "手动备份",
         "verify_backup": "备份校验",
         "delete_backup": "删除备份",
         "restore_logical": "在线恢复",
     }
-    _secret_pattern = re.compile(
-        r"(?i)\b(password|token|secret|api[_-]?key|credential|pgpassword)\b\s*[:=]\s*[^\s,，;；]+"
+    _secret_names = (
+        r"password|passwd|token|access[_-]?token|refresh[_-]?token|secret|"
+        r"api[_-]?key|credential|pgpassword|authorization|cookie|set-cookie"
     )
+    _secret_key = re.compile(rf"^(?:{_secret_names})$", re.IGNORECASE)
+    _secret_pattern = re.compile(
+        rf"""(?ix)["']?\b({_secret_names})\b["']?\s*[:=]\s*
+        (?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:Bearer|Basic)\s+[^\s,，;；&]+|[^\s,，;；&]+)"""
+    )
+    _header_pattern = re.compile(r"(?im)\b(cookie|set-cookie|authorization)\s*:\s*[^\r\n]+")
+    _url_credentials = re.compile(r"(?i)([a-z][a-z0-9+.-]*://)[^/\s@]+@")
+
     _path_pattern = re.compile(
         r"(?i)(?:[a-z]:[\\/]|\\\\|/(?:app|config|data|docker|home|mnt|opt|root|tmp|var|vol\d*)/)"
         r"[^\s,，;；]*"
@@ -41,12 +51,40 @@ class OperationLogService:
         self._lock = threading.RLock()
 
     @classmethod
+    def _sanitize_text(cls, value: str) -> str:
+        """清理非结构化异常、URL 凭据和带引号的敏感字段。"""
+        value = cls._header_pattern.sub(lambda match: f"{match.group(1)}=<已隐藏>", value)
+        value = cls._url_credentials.sub(r"\1<已隐藏>@", value)
+        value = cls._secret_pattern.sub(lambda match: f"{match.group(1)}=<已隐藏>", value)
+        return cls._path_pattern.sub("<路径>", value)
+
+    @classmethod
+    def _sanitize_value(cls, value: Any) -> Any:
+        """递归清理 JSON 和嵌套结构中的敏感字段。"""
+        if isinstance(value, dict):
+            return {
+                str(key): "<已隐藏>" if cls._secret_key.fullmatch(str(key))
+                else cls._sanitize_value(item)
+                for key, item in value.items()
+            }
+        if isinstance(value, (list, tuple)):
+            return [cls._sanitize_value(item) for item in value]
+        if isinstance(value, str):
+            return cls._sanitize_text(value)
+        return value
+
+    @classmethod
     def sanitize_message(cls, value: Any) -> str:
-        """移除错误消息中的秘密、绝对路径和多余空白。"""
-        message = " ".join(str(value or "").split())
-        message = cls._secret_pattern.sub(lambda match: f"{match.group(1)}=<已隐藏>", message)
-        message = cls._path_pattern.sub("<路径>", message)
-        return (message or "未提供错误说明")[:240]
+        """先脱敏结构化内容，再压缩空白和长度，兼容历史日志。"""
+        if not isinstance(value, (dict, list, tuple)):
+            value = str(value or "")
+            try:
+                value = json.loads(value)
+            except (ValueError, TypeError):
+                pass
+        cleaned = cls._sanitize_value(value)
+        message = json.dumps(cleaned, ensure_ascii=False) if isinstance(cleaned, (dict, list)) else str(cleaned)
+        return (" ".join(message.split()) or "未提供错误说明")[:240]
 
     @classmethod
     def _operation_label(cls, operation: str) -> str:
@@ -72,7 +110,7 @@ class OperationLogService:
 
     @classmethod
     def _extract_input_backup_id(
-        cls, args: tuple[Any, ...], kwargs: Dict[str, Any]
+        cls, args: tuple[Any, ...], kwargs: dict[str, Any]
     ) -> str | None:
         """从操作参数或请求模型中提取关联备份 ID。"""
         candidates = [*args, *kwargs.values()]
@@ -87,7 +125,7 @@ class OperationLogService:
         return None
 
     @classmethod
-    def _normalize_record(cls, item: Any) -> Dict[str, Any] | None:
+    def _normalize_record(cls, item: Any) -> dict[str, Any] | None:
         """清洗一条持久化记录并跳过结构损坏的数据。"""
         if not isinstance(item, dict):
             return None
@@ -114,7 +152,7 @@ class OperationLogService:
             "message": cls.sanitize_message(item.get("message")),
         }
 
-    def list_logs(self) -> List[Dict[str, Any]]:
+    def list_logs(self) -> list[dict[str, Any]]:
         """返回按完成时间倒序排列的最近运行日志。"""
         with self._lock:
             raw = self.plugin.get_data(self._data_key) or []
@@ -127,7 +165,7 @@ class OperationLogService:
             )
             return valid_records[: self._limit]
 
-    def _save_record(self, record: Dict[str, Any]) -> None:
+    def _save_record(self, record: dict[str, Any]) -> None:
         """保存单条运行记录且不让日志写入失败中断业务操作。"""
         try:
             with self._lock:
@@ -140,7 +178,7 @@ class OperationLogService:
             )
 
     @staticmethod
-    def _write_host_log(record: Dict[str, Any]) -> None:
+    def _write_host_log(record: dict[str, Any]) -> None:
         """将结构化摘要同步写入 MoviePilot 主日志。"""
         line = (
             "备份中心运行记录："
@@ -163,7 +201,7 @@ class OperationLogService:
         duration_ms: int,
         message: Any,
         backup_id: Any = None,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """生成、持久化并输出一条脱敏运行记录。"""
         finished_at = datetime.now(timezone.utc)
         record = {

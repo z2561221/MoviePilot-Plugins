@@ -185,6 +185,14 @@ class FeedbackUnderstandingParser:
 
         sensitive_values: List[Any] = [restatement, *uncertainties]
         sensitive_values.extend(signal.value for signal in signals)
+        if parsed_clarification is not None:
+            sensitive_values.extend(
+                [
+                    parsed_clarification["question"],
+                    *parsed_clarification["options"],
+                    parsed_clarification["preference_dimension"],
+                ]
+            )
         if self._contains_sensitive_text(sensitive_values):
             return {
                 "outcome": "ambiguous",
@@ -441,6 +449,29 @@ class FeedbackUnderstandingService:
             raise FeedbackUnderstandingError("反馈事实状态不允许理解")
         return event
 
+    def _persist_if_job_current(
+        self, job: FeedbackQueueJob, event: FeedbackEvent, action: Any
+    ) -> Any:
+        """在 profile 写入锁内复核事件与租约，阻止重置后的迟到写入。"""
+        with self._repository.feedback_action_guard(job.profile_id):
+            current_event = self._event_for_job(job)
+            if current_event != event:
+                raise FeedbackUnderstandingError("反馈任务在处理期间已被重置")
+            current_job = next(
+                (
+                    item
+                    for item in self._repository.load_feedback_queue(job.profile_id)
+                    if item.job_id == job.job_id
+                ),
+                None,
+            )
+            if current_job is not None and (
+                current_job.status != "running"
+                or current_job.lease_id != job.lease_id
+            ):
+                raise FeedbackUnderstandingError("反馈任务租约已失效")
+            return action()
+
     @staticmethod
     def _event_context(event: FeedbackEvent) -> Dict[str, Any]:
         """返回不含操作者和幂等键的最小事件切片。"""
@@ -690,9 +721,16 @@ class FeedbackUnderstandingService:
             actions = FeedbackActionService(
                 self._repository, analysis_limit=self._analysis_limit
             )
-            if not actions.is_current_polarity(event):
+            def finalize_current_polarity() -> bool:
+                if not actions.is_current_polarity(event):
+                    return False
+                actions.finalize_deferred_polarity(event)
+                return True
+
+            if not self._persist_if_job_current(
+                job, event, finalize_current_polarity
+            ):
                 return None
-            actions.finalize_deferred_polarity(event)
         candidate = self._candidate_context(event)
         memory_model = self._repository.load_preference_memory(event.profile_id)
         memory = memory_model.to_dict()
@@ -700,19 +738,22 @@ class FeedbackUnderstandingService:
             job.profile_id, job.event_id
         )
         if existing is not None:
-            if (
-                existing.action == ANALYSIS_COMMENT_KIND
-                and existing.outcome == "understood"
-            ):
-                self._analysis_comment_service.apply_revision(event, existing)
-            else:
-                self._proposal_service.materialize(
-                    existing,
-                    event=event,
-                    candidate=candidate,
-                    memory=memory_model,
-                )
-            return existing
+            def materialize_existing() -> FeedbackUnderstandingRecord:
+                if (
+                    existing.action == ANALYSIS_COMMENT_KIND
+                    and existing.outcome == "understood"
+                ):
+                    self._analysis_comment_service.apply_revision(event, existing)
+                else:
+                    self._proposal_service.materialize(
+                        existing,
+                        event=event,
+                        candidate=candidate,
+                        memory=memory_model,
+                    )
+                return existing
+
+            return self._persist_if_job_current(job, event, materialize_existing)
         analysis = self._analysis_context(event)
         evidence = summarize_evidence(
             self._event_context(event), candidate, memory
@@ -743,51 +784,57 @@ class FeedbackUnderstandingService:
         if interview is not None and int(interview["round"]) > int(
             interview["total"]
         ):
-            record = self._record(
-                event=event,
-                outcome="exclusion_only",
-                restatement=(
-                    f"待办中心动态问询验收已完成，共 {interview['total']} 题"
-                ),
-                uncertainties=(),
-                prompt_fingerprint=fingerprint,
-                memory_revision=int(memory.get("memory_revision") or 0),
-                provenance={
-                    "provider": "",
-                    "model": "",
-                    "model_source": "deterministic",
-                    "model_call_count": 0,
-                },
-            )
-            self._proposal_service.materialize(
-                record,
-                event=event,
-                candidate=candidate,
-                memory=memory_model,
-            )
-            return record
+            def finish_interview() -> FeedbackUnderstandingRecord:
+                record = self._record(
+                    event=event,
+                    outcome="exclusion_only",
+                    restatement=(
+                        f"待办中心动态问询验收已完成，共 {interview['total']} 题"
+                    ),
+                    uncertainties=(),
+                    prompt_fingerprint=fingerprint,
+                    memory_revision=int(memory.get("memory_revision") or 0),
+                    provenance={
+                        "provider": "",
+                        "model": "",
+                        "model_source": "deterministic",
+                        "model_call_count": 0,
+                    },
+                )
+                self._proposal_service.materialize(
+                    record,
+                    event=event,
+                    candidate=candidate,
+                    memory=memory_model,
+                )
+                return record
+
+            return self._persist_if_job_current(job, event, finish_interview)
         if guard["required_outcome"] == "exclusion_only":
-            record = self._record(
-                event=event,
-                outcome="exclusion_only",
-                restatement="仅排除这部作品，不改变长期口味判断",
-                uncertainties=(),
-                prompt_fingerprint=fingerprint,
-                memory_revision=int(memory.get("memory_revision") or 0),
-                provenance={
-                    "provider": "",
-                    "model": "",
-                    "model_source": "deterministic",
-                    "model_call_count": 0,
-                },
-            )
-            self._proposal_service.materialize(
-                record,
-                event=event,
-                candidate=candidate,
-                memory=memory_model,
-            )
-            return record
+            def materialize_exclusion() -> FeedbackUnderstandingRecord:
+                record = self._record(
+                    event=event,
+                    outcome="exclusion_only",
+                    restatement="仅排除这部作品，不改变长期口味判断",
+                    uncertainties=(),
+                    prompt_fingerprint=fingerprint,
+                    memory_revision=int(memory.get("memory_revision") or 0),
+                    provenance={
+                        "provider": "",
+                        "model": "",
+                        "model_source": "deterministic",
+                        "model_call_count": 0,
+                    },
+                )
+                self._proposal_service.materialize(
+                    record,
+                    event=event,
+                    candidate=candidate,
+                    memory=memory_model,
+                )
+                return record
+
+            return self._persist_if_job_current(job, event, materialize_exclusion)
 
         context = build_trusted_context(
             username=(
@@ -828,32 +875,35 @@ class FeedbackUnderstandingService:
                 if parsed["outcome"] == "understood"
                 else ""
             )
-            record = self._record(
-                event=event,
-                outcome=parsed["outcome"],
-                restatement=parsed["restatement"],
-                uncertainties=tuple(parsed["uncertainties"]),
-                prompt_fingerprint=fingerprint,
-                memory_revision=int(memory.get("memory_revision") or 0),
-                provenance=self._safe_provenance(raw),
-                analysis_revision_id=revision_id,
-                analysis_revision_reason=parsed["revised_reason"],
-                analysis_revision_note=(
-                    parsed["restatement"]
-                    if parsed["outcome"] == "understood"
-                    else ""
-                ),
-            )
-            if record.outcome == "understood":
-                self._analysis_comment_service.apply_revision(event, record)
-            else:
-                self._proposal_service.materialize(
-                    record,
+            def persist_analysis_comment() -> FeedbackUnderstandingRecord:
+                record = self._record(
                     event=event,
-                    candidate=candidate,
-                    memory=memory_model,
+                    outcome=parsed["outcome"],
+                    restatement=parsed["restatement"],
+                    uncertainties=tuple(parsed["uncertainties"]),
+                    prompt_fingerprint=fingerprint,
+                    memory_revision=int(memory.get("memory_revision") or 0),
+                    provenance=self._safe_provenance(raw),
+                    analysis_revision_id=revision_id,
+                    analysis_revision_reason=parsed["revised_reason"],
+                    analysis_revision_note=(
+                        parsed["restatement"]
+                        if parsed["outcome"] == "understood"
+                        else ""
+                    ),
                 )
-            return record
+                if record.outcome == "understood":
+                    self._analysis_comment_service.apply_revision(event, record)
+                else:
+                    self._proposal_service.materialize(
+                        record,
+                        event=event,
+                        candidate=candidate,
+                        memory=memory_model,
+                    )
+                return record
+
+            return self._persist_if_job_current(job, event, persist_analysis_comment)
 
         allowed_evidence_refs = self._allowed_evidence_refs(
             event, candidate, memory
@@ -902,23 +952,26 @@ class FeedbackUnderstandingService:
             [signal.to_dict() for signal in signals],
             memory,
         )
-        record = self._record(
-            event=event,
-            outcome=parsed["outcome"],
-            restatement=parsed["restatement"],
-            signals=signals,
-            conflicts=conflicts,
-            uncertainties=tuple(parsed["uncertainties"]),
-            prompt_fingerprint=fingerprint,
-            memory_revision=int(memory.get("memory_revision") or 0),
-            provenance=self._combined_provenance(raw_attempts),
-            clarification=parsed.get("clarification"),
-        )
-        self._proposal_service.materialize(
-            record,
-            event=event,
-            candidate=candidate,
-            memory=memory_model,
-            question_draft=parsed.get("clarification"),
-        )
-        return record
+        def persist_understanding() -> FeedbackUnderstandingRecord:
+            record = self._record(
+                event=event,
+                outcome=parsed["outcome"],
+                restatement=parsed["restatement"],
+                signals=signals,
+                conflicts=conflicts,
+                uncertainties=tuple(parsed["uncertainties"]),
+                prompt_fingerprint=fingerprint,
+                memory_revision=int(memory.get("memory_revision") or 0),
+                provenance=self._combined_provenance(raw_attempts),
+                clarification=parsed.get("clarification"),
+            )
+            self._proposal_service.materialize(
+                record,
+                event=event,
+                candidate=candidate,
+                memory=memory_model,
+                question_draft=parsed.get("clarification"),
+            )
+            return record
+
+        return self._persist_if_job_current(job, event, persist_understanding)

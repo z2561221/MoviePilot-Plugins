@@ -2,6 +2,7 @@
 
 import inspect
 import json
+import logging
 import re
 from typing import Any, Callable, Dict, List, Mapping, Type
 
@@ -40,32 +41,34 @@ from ..agent_tools.registry import (
     tool_names_for_role,
 )
 
+logger = logging.getLogger(__name__)
+
 
 AGENTRANK_SYSTEM_PROMPTS = {
     PROFILE_AGENT_ROLE: (
-        "你是 Agent榜单中心的受限用户画像执行器。先调用一次画像上下文工具，"
+        "你是 榜单中心的受限用户画像执行器。先调用一次画像上下文工具，"
         "再调用一次画像提交工具；提交工具是唯一输出通道。"
     ),
     RETRIEVAL_AGENT_ROLE: (
-        "你是 Agent榜单中心的受限检索策划执行器。先调用一次检索上下文工具，"
+        "你是 榜单中心的受限检索策划执行器。先调用一次检索上下文工具，"
         "再调用一次检索计划提交工具；提交工具是唯一输出通道。"
     ),
     PRELIMINARY_AGENT_ROLE: (
-        "你是 Agent榜单中心的受限初赛执行器。先调用一次批次上下文工具，"
+        "你是 榜单中心的受限初赛执行器。先调用一次批次上下文工具，"
         "再为每条候选提交判断；提交工具是唯一输出通道。"
     ),
     FINAL_AGENT_ROLE: (
-        "你是 Agent榜单中心的受限决赛执行器。先调用一次决赛上下文工具，"
+        "你是 榜单中心的受限决赛执行器。先调用一次决赛上下文工具，"
         "再提交有序 Top 5；提交工具是唯一输出通道。"
     ),
     RANKING_AGENT_ROLE: (
-        "你是 Agent榜单中心的受限排序执行器，只能使用四个只读工具。"
+        "你是 榜单中心的受限排序执行器，只能使用四个只读工具。"
         "每个工具最多调用一次，全部读取完成后必须立即返回单个 JSON 对象。"
     ),
-    FEEDBACK_AGENT_ROLE: "你是 Agent榜单中心谨慎、具体、尊重纠正的 CinePilot Agent，只能读取当前反馈和最小证据。",
-    CONVERSATION_AGENT_ROLE: "你是 Agent榜单中心谨慎、具体、尊重纠正的 CinePilot Agent，只能读取当前对话和最小证据。",
+    FEEDBACK_AGENT_ROLE: "你是 榜单中心谨慎、具体、尊重纠正的 CinePilot Agent，只能读取当前反馈和最小证据。",
+    CONVERSATION_AGENT_ROLE: "你是 榜单中心谨慎、具体、尊重纠正的 CinePilot Agent，只能读取当前对话和最小证据。",
 }
-AGENTRANK_SYSTEM_PROMPT = "你是 Agent榜单中心的受限执行器。"
+AGENTRANK_SYSTEM_PROMPT = "你是 榜单中心的受限执行器。"
 
 
 class AgentTextUnavailableError(RuntimeError):
@@ -717,7 +720,10 @@ class AgentRankAgentAdapter:
                 except Exception:
                     pass
             for target_session_id in dict.fromkeys(cleanup_session_ids):
-                await self._clear_memory(target_session_id)
+                try:
+                    await self._clear_memory(target_session_id)
+                except Exception:
+                    logger.exception("AgentRank Agent 会话记忆清理失败")
 
     async def run_profile(
         self, prompt: str, trusted_context: AgentRankTrustedContext

@@ -1,8 +1,9 @@
 """备份范围与恢复范围的数据模型。"""
 
 import re
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
-from typing import Any, Dict, Iterable, List
+from typing import Any
 
 
 class ScopeError(ValueError):
@@ -35,7 +36,7 @@ class BackupScope:
     database: bool = False
 
     @classmethod
-    def from_payload(cls, payload: Dict[str, Any] | None) -> "BackupScope":
+    def from_payload(cls, payload: dict[str, Any] | None) -> "BackupScope":
         """从 API 请求体构造经过默认值归一化的备份范围。"""
         raw = payload or {}
         scope = cls(
@@ -53,7 +54,7 @@ class BackupScope:
             raise ScopeError("至少选择一项备份内容")
         return scope
 
-    def to_dict(self) -> Dict[str, bool]:
+    def to_dict(self) -> dict[str, bool]:
         """返回可安全写入 manifest 的范围字典。"""
         return {
             key: value
@@ -79,7 +80,7 @@ class ManualBackupSelection:
 
     @classmethod
     def from_payload(
-        cls, payload: Dict[str, Any] | None, target: Any = "plugin"
+        cls, payload: dict[str, Any] | None, target: Any = "plugin"
     ) -> "ManualBackupSelection":
         """从请求构造默认全空的手动备份选择。"""
         raw = payload or {}
@@ -150,7 +151,7 @@ class RestoreSelection:
     plugin_files: bool = False
 
     @classmethod
-    def from_payload(cls, payload: Dict[str, Any] | None) -> "RestoreSelection":
+    def from_payload(cls, payload: dict[str, Any] | None) -> "RestoreSelection":
         """从 API 请求体构造选择性恢复范围。"""
         raw = payload or {}
         selection = cls(
@@ -163,16 +164,16 @@ class RestoreSelection:
             raise ScopeError("至少选择一项可在线恢复的数据")
         return selection
 
-    def to_dict(self) -> Dict[str, bool]:
+    def to_dict(self) -> dict[str, bool]:
         """返回可安全写入恢复日志的范围字典。"""
         return asdict(self)
 
 
-def normalize_plugin_ids(values: Iterable[Any] | None) -> List[str]:
+def normalize_plugin_ids(values: Iterable[Any] | None) -> list[str]:
     """返回去重且符合 MoviePilot 类名格式的插件 ID 列表。"""
     if isinstance(values, (str, bytes)):
         values = [values]
-    result: List[str] = []
+    result: list[str] = []
     for value in values or []:
         plugin_id = str(value or "").strip()
         if not plugin_id:

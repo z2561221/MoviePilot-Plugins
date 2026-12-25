@@ -2,12 +2,31 @@
 
 from pathlib import Path
 
-
 COMPONENT_DIR = Path(__file__).resolve().parents[3] / "plugins.v3" / "agentrank" / "frontend" / "src" / "components"
 
 
+_DOMAINS = {
+    "Page.vue": (
+        "rankDisplay.js", "ProfilePanel.vue", "ArchivePanel.vue", "RunHistoryPanel.vue",
+        "BoardHistoryPanel.vue", "historyDisplay.js",
+    ),
+    "Dashboard.vue": ("rankDisplay.js", "rankCache.js"),
+    "Config.vue": (
+        "configModel.js", "ConfigOverview.vue", "ConfigBasic.vue", "ConfigPlayback.vue",
+        "ConfigAgent.vue", "ConfigAdvanced.vue",
+    ),
+    "useAgentRankState.js": ("rankCache.js", "rankFeedback.js", "rankConversation.js", "rankData.js"),
+}
+
+
 def _read(name: str) -> str:
-    return (COMPONENT_DIR / name).read_text(encoding="utf-8")
+    parts = [name, *_DOMAINS.get(name, ())]
+    source = "\n".join((COMPONENT_DIR / part).read_text(encoding="utf-8") for part in parts)
+    for part in parts[1:]:
+        assert f"from './{part}'" in source
+        if part.endswith(".vue"):
+            assert f"<{Path(part).stem}" in source
+    return source
 
 
 def test_advanced_options_and_agent_settings_expose_prompt_subtabs():
@@ -89,7 +108,7 @@ def test_runtime_settings_exposes_discovery_page_switch_and_current_defaults():
     config = _read("Config.vue")
     assert 'discovery_page_enabled: true' in config
     assert 'v-model="form.discovery_page_enabled"' in config
-    assert 'label="开启发现页"' in config
+    assert '开启发现页</span>' in config
     assert 'schedule_enabled: true' in config
     assert "cron: '5 18 * * *'" in config
     assert "interaction_mode: 'auto'" in config
@@ -137,7 +156,7 @@ def test_basic_settings_selects_stable_emby_identities_for_run_once():
     assert 'v-model="selectedLibraryIds"' in config
     assert 'label="内容库筛选"' in config
     assert 'v-model="form.onlyonce"' in config
-    assert 'label="立即运行"' in config
+    assert '立即运行</span>' in config
     assert "!form.emby_identities.length" in config
     assert "只同步所选用户在所选内容库" in config
     for legacy in ("form.users", "form.default_user", "playback_user_map"):
@@ -208,11 +227,9 @@ def test_discovery_page_is_a_thin_host_shell_over_the_shared_page():
     assert "PendingConfirmations" not in app_page
 
 
-def test_all_ranking_surfaces_use_feedback_icons_and_three_labeled_actions():
-    """三处榜单共享赞踩图标及订阅、TMDB、忽略文字动作。"""
+def test_ranking_surfaces_share_native_subscribe_and_tmdb_actions():
+    """仪表盘与详情页共用原生订阅入口和 TMDB 外链。"""
     actions = _read("RecommendationActions.vue")
-    for label in ("订阅", "TMDB", "忽略"):
-        assert label in actions
     for forbidden in ("豆瓣", "Bgm", "doubanSearchText", "sourceLabel", "搜索豆瓣"):
         assert forbidden not in actions
     assert "nativeSubscribe" in actions
@@ -243,20 +260,19 @@ def test_like_and_dislike_controls_are_shape_first_accessible_and_persistent():
     """赞踩使用形状状态，并在移出补位后刷新共享榜单。"""
     actions = _read("RecommendationActions.vue")
     state = _read("useAgentRankState.js")
-    for icon in (
-        "mdi-thumb-up-outline",
-        "mdi-thumb-up",
-        "mdi-thumb-down-outline",
-        "mdi-thumb-down",
-    ):
-        assert icon in actions
-    assert ":aria-pressed=" in actions
-    assert actions.count('variant="tonal"') >= 5
-    assert '<span class="ar-actions__label">点赞</span>' in actions
-    assert '<span class="ar-actions__label">点踩</span>' in actions
-    assert "likePressed ? '已点赞' : '点赞'" in actions
-    assert "dislikePressed ? '已点踩' : '点踩'" in actions
-    assert actions.count('class="ar-actions__button text-none"') >= 4
+    group = actions.split('<div class="ar-actions__feedback-group"', 1)[1].split("</div>", 1)[0]
+    assert 'role="group" aria-label="推荐反馈"' in group
+    assert group.count("<VBtn") == group.count("<VTooltip") == 2
+    for kind, direction, label in (("like", "up", "点赞"), ("dislike", "down", "点踩")):
+        pressed = f"{kind}Pressed"
+        description = f"{pressed} ? '已{label}' : '{label}'"
+        assert f'<VTooltip :text="{description}"' in group
+        assert f':aria-label="{description}"' in group
+        assert f''':aria-pressed="{pressed} ? 'true' : 'false'"''' in group
+        assert f''':icon="{pressed} ? 'mdi-thumb-{direction}' : 'mdi-thumb-{direction}-outline'"''' in group
+        assert f':loading="{kind}Loading"' in group
+        assert f':disabled="actionBusy && !{kind}Loading"' in group
+        assert f"emit('{kind}', item.candidate_id)" in group
     assert "reactToRecommendation" in state
     assert "idempotency_key" in state
     assert "board_revision" in state
@@ -376,9 +392,12 @@ def test_profile_rebuild_only_lives_in_playback_profile_settings():
         assert "profile/clear" not in page
         assert "mdi-account-remove-outline" not in page
     assert "重建画像" in config
-    assert '@click="requestClearProfile"' in config
+    assert "@click=\"emit('rebuild')\"" in config
+    assert '@rebuild="requestClearProfile"' in config
     assert "postApi('profile/clear'" in config
-    assert "profile_id: selectedProfileId.value, confirm: true" in config
+    rebuild = config.split("async function confirmClearProfile()", 1)[1].split("onMounted(loadRuntime)", 1)[0]
+    assert "const profileId = selectedProfileId.value" in rebuild
+    assert "postApi('profile/clear', { profile_id: profileId, confirm: true })" in rebuild
     assert 'v-model="clearProfileDialog"' in config
     assert "确认重建" in config
 
@@ -426,8 +445,10 @@ def test_detail_page_uses_transparent_root_and_data_surfaces():
     assert "v-theme-surface" not in root_style
     assert "flex: 0 0 auto;" in summary_style
     assert "background: transparent;" in summary_style
-    assert ".ar-page__toolbar { flex: 0 0 auto; background: transparent; }" in page
-    assert ".ar-page :deep(.v-tabs), .ar-page :deep(.v-table)" in page
+    assert '.ar-page .ar-page__toolbar.ar-page__toolbar { flex: 0 0 56px;' in page
+    assert '<VToolbar density="comfortable" height="64"' in page
+    assert ".ar-page .ar-page__empty.ar-page__empty, .ar-page .ar-page__skeleton.ar-page__skeleton { background: transparent; }" in page
+    assert ":deep(.v-" not in page
     assert ".ar-page__content" in page and "background: transparent;" in page
 
 
@@ -511,7 +532,7 @@ def test_mobile_detail_tabs_scroll_in_one_row_without_visible_scrollbar():
     assert "show-arrows" not in page
     assert '<VList density="compact" nav class="ar-page__tab-list">' in page
     assert '<template #prepend><VIcon :icon="tab.icon"' in page
-    assert ".ar-page__tabs { min-height: 40px; overflow-x: auto; }" in page
+    assert ".ar-page__tabs { min-height: 40px; overflow-x: auto;" in page
     assert "width: max-content; min-width: max-content; flex-wrap: nowrap" in page
     assert "flex: 0 0 auto; min-width: 112px" in page
     assert ".ar-page__tabs::-webkit-scrollbar { display: none; }" in page
@@ -529,7 +550,7 @@ def test_mobile_detail_hides_idle_runtime_and_wraps_copy_without_toggles():
     assert "克里斯蒂娜" in page
     assert "state.runProgress.value?.message" in page
     assert "state.runProgress.value?.stage_index" in page
-    assert ".ar-page__progress { grid-column: 1 / -1;" in page
+    assert ".ar-page__progress { flex-basis: 100%; }" in page
     assert ".ar-page__runtime-chip { display: none; }" in page
     assert ".ar-page__rank-copy { grid-template-columns: 34px minmax(0, 1fr); }" in page
     assert ".ar-page__copy-toggle" not in page
@@ -538,13 +559,13 @@ def test_mobile_detail_hides_idle_runtime_and_wraps_copy_without_toggles():
 
 
 def test_desktop_detail_fits_five_compact_rows_and_dashboard_copy_wraps():
-    """桌面详情页压缩至完整五条，仪表盘推荐文案不再单行省略。"""
+    """桌面详情页采用双栏工作台（5 部紧凑选片 + 右侧焦点证据），仪表盘焦点文案完整换行。"""
     page = _read("Page.vue")
     dashboard = _read("Dashboard.vue")
     assert "height: min(900px, calc(100dvh - 16px))" in page
-    assert "min-height: 88px" in page
+    assert ".ar-master-detail { display: grid; grid-template-columns: minmax(0, .38fr) minmax(0, .62fr);" in page
     assert "width: 50px; height: 75px" in page
-    assert "gap: 6px" in next(
+    assert "gap: 8px" in next(
         line for line in page.splitlines() if line.startswith(".ar-page__ranking,")
     )
     assert 'class="ar-dashboard__copy text-caption"' in dashboard
@@ -552,29 +573,52 @@ def test_desktop_detail_fits_five_compact_rows_and_dashboard_copy_wraps():
     assert 'class="text-caption text-truncate">推荐：' not in dashboard
 
 
-def test_ranking_actions_keep_three_labels_and_wrap_without_container_collapse():
-    """三项动作始终保留文字，并通过换行适配狭窄容器。"""
+def test_ranking_actions_use_two_labeled_pills_grouped_feedback_and_quiet_archive():
+    """主次胶囊保留文字，赞踩连体，独立忽略图标排在最后。"""
     actions = _read("RecommendationActions.vue")
-    assert "mdi-bookmark-plus-outline" in actions
-    assert 'prepend-icon="mdi-eye-off-outline"' in actions
-    assert '<VTooltip text="打开 TMDB"' in actions
-    assert 'prepend-icon="mdi-movie-open-outline"' in actions
-    assert 'class="ar-actions__button ar-actions__button--tmdb text-none"' in actions
+    template, style = actions.split("<style scoped>")
+    buttons = template.split("<VBtn")[1:]
+    assert len(buttons) == template.count("<VTooltip") == template.count('v-bind="tooltipProps"') == 5
+    subscribe, tmdb, like, dislike, archive = [part.split("</template>", 1)[0] for part in buttons]
+    assert all(':size="size"' in button for button in buttons)
+    assert 'variant="flat"' in subscribe
+    assert '''<VTooltip :text="alreadySubscribed ? '已订阅' : '订阅'"''' in template
+    assert ''':aria-label="alreadySubscribed ? '已订阅' : '订阅'"''' in subscribe
+    assert "{{ alreadySubscribed ? '已订阅' : '订阅' }}" in subscribe
+    assert "alreadySubscribed ? 'mdi-bookmark-check-outline' : 'mdi-bookmark-plus-outline'" in subscribe
+    assert '@click="handleSubscribe"' in subscribe
+    assert '<VTooltip text="打开 TMDB"' in template
+    assert 'aria-label="打开 TMDB"' in tmdb
+    assert 'prepend-icon="mdi-movie-open-outline"' in tmdb
+    assert '>TMDB</VBtn>' in tmdb
+    assert 'aria-label="likePressed' in like
+    assert 'aria-label="dislikePressed' in dislike
+    assert '<VTooltip text="忽略"' in template
+    assert 'aria-label="忽略"' in archive
+    assert 'icon="mdi-eye-off-outline"' in archive
+    assert "emit('archive', item.candidate_id)" in archive
+    for button in (like, dislike, archive):
+        assert 'variant="text"' in button
+        assert button.rstrip().endswith("/>")
+    assert 'v-if="nativeSubscribeError"' in template and 'role="alert"' in template
     assert 'color="info"' not in actions
-    assert "color: #0288d1 !important;" in actions
-    assert "color: color-mix(in srgb, #0288d1 78%, rgb(var(--v-theme-on-surface)) 22%) !important;" in actions
     assert 'prepend-icon="mdi-open-in-new"' not in actions
     assert 'https://search.douban.com/movie/subject_search?search_text=' not in actions
     assert "sourceAvailable" not in actions
-    assert "container: actions / inline-size" not in actions
-    assert "@container actions" not in actions
-    assert "flex-wrap: wrap" in actions
-    for label in ("订阅", "TMDB", "忽略"):
-        if label == "订阅":
-            assert "alreadySubscribed ? '已订阅' : '订阅'" in actions
-        else:
-            assert f'<span class="ar-actions__label">{label}</span>' in actions
-            assert actions.count(f'<span class="ar-actions__label">{label}</span>') == 1
+    assert "!important" not in style
+    assert ".v-" not in style and ".mdi-" not in style
+    assert ".ar-actions .ar-actions__button.ar-actions__button" in style
+    assert "border-radius: 999px" in style
+    assert "min-height: 38px" in style
+    assert "backdrop-filter: blur(12px)" in style
+    assert ":is(.ar-dashboard__hero, .ar-page__hero) .ar-actions" in style
+    assert "container: actions / inline-size" not in style
+    assert "@container actions" not in style
+    assert "flex-wrap: wrap" in style
+
+
+def test_ranking_surfaces_place_fit_score_before_recommendation_actions():
+    """评分与分析入口置于推荐操作栏之前。"""
     for name, fit_score_class in (
         ("Dashboard.vue", "ar-dashboard__fit-score"),
         ("Page.vue", "ar-page__fit-score"),
@@ -591,10 +635,7 @@ def test_ranking_actions_keep_three_labels_and_wrap_without_container_collapse()
             line for line in component.splitlines()
             if line.startswith(f".{fit_score_class} {{")
         )
-        if name == "Dashboard.vue":
-            assert "margin-left: auto" in fit_score_rule
-        else:
-            assert "margin-left: auto" not in fit_score_rule
+        assert "margin-left: auto" not in fit_score_rule
     app_page = _read("AppPage.vue")
     page = _read("Page.vue")
     assert "<Page" in app_page
@@ -603,11 +644,9 @@ def test_ranking_actions_keep_three_labels_and_wrap_without_container_collapse()
     assert ">未观看</VChip>" in page
     assert ".ar-page__analysis-score { display: flex;" in page
     assert ".ar-page__analysis-score { order: 1; }" in page
-    assert ".ar-page__rank-actions :deep(.ar-actions) { order: 2; flex: 1 0 100%; justify-content: flex-end; }" in page
+    assert ".ar-page__rank-actions :deep(.ar-actions) { order: 2; flex: 1 0 100%; justify-content: flex-start; }" in page
     assert "ar-page__evidence-summary" not in page
     assert "净支持" not in page
-    assert actions.index(":aria-label=\"alreadySubscribed ? '已订阅' : '订阅'\"") < actions.index('aria-label="打开 TMDB"') < actions.index('aria-label="忽略"')
-    assert actions.index('aria-label="忽略"') < actions.index("likePressed ? '已点赞' : '点赞'") < actions.index("dislikePressed ? '已点踩' : '点踩'")
 
 
 def test_config_uses_four_main_sections_and_places_execution_controls_once():
@@ -635,11 +674,11 @@ def test_config_uses_four_main_sections_and_places_execution_controls_once():
     assert '<VSelect v-model="selectedLibraryIds"' in config
     assert 'item-title="title" item-value="value"' in config
     assert "selectedLibraryOverflowCount" in config
-    assert "index === 0" in config
-    assert "index === 1" in config
+    assert "index < librarySelectionLimit" in config
+    assert "index === librarySelectionLimit - 1" in config
     assert "ar-config__select-summary-primary" in config
     assert "ar-config__select-summary-count" in config
-    assert "selectedLibraryNames.slice(1).join('、')" in config
+    assert "selectedLibraryNames.slice(librarySelectionLimit).join('、')" in config
     assert "index < 2" not in config
     assert "index === 2" not in config
     assert 'v-model="form.media_types"' not in config
@@ -664,17 +703,18 @@ def test_mobile_page_and_config_keep_only_one_hidden_scroll_surface():
     assert "overflow-y: hidden !important;" in app_page
     assert ":global(.ar-app-page-host-lock .layout-footer)" in app_page
     assert "display: none !important;" in app_page
-    assert "height: min(876px, calc(100dvh - 48px))" in config
-    assert ".ar-config__card { width: 100%; height: 100%; min-height: 0;" in config
+    assert "height: min(860px, calc(100dvh - 48px))" in config
+    assert ".ar-config__card.ar-config__card { width: 100%; height: 100%; min-height: 0;" in config
     assert ".ar-config__window::-webkit-scrollbar { display: none; }" in config
     assert ".ar-config__subtabs::-webkit-scrollbar { display: none; }" in config
-    assert 'class="ar-config__header-brand"' in config
-    assert 'class="ar-config__header-copy"' in config
-    assert 'class="ar-config__enabled"' in config
+    assert 'class="ar-config__toolbar"' in config
+    assert 'class="ar-config__toolbar-title"' in config
+    assert 'class="ar-toolbar-switch"' in config
     assert '<VCardItem class="ar-config__header">' not in config
     assert "{ key: 'overview', title: '运行总览', icon: 'mdi-view-dashboard'" in config
     assert "{ key: 'agent', title: 'Agent设定', icon: 'mdi-account-voice'" in config
-    assert ".ar-config__mode-toggle { flex-direction: row; }" in config
+    assert ".ar-ui :deep(.ar-config__mode-toggle.ar-config__mode-toggle) { flex-direction: row; }" in config
+    assert ".ar-config__mode-toggle) { flex-direction: column; }" not in config
     assert ".ar-config__mode-toggle { flex-direction: column; }" not in config
 
 
@@ -764,14 +804,15 @@ def test_native_subscribe_payload_uses_v3_identity_without_source_buttons():
 
 
 def test_dashboard_assigns_an_explicit_fourth_action_column_and_mobile_row():
-    """仪表盘显式分配操作列，窄屏降级为整行，避免按钮叠加。"""
+    """仪表盘聚焦单部作品操作栏，并在窄屏提供横向 5 格速切轨，避免按钮挤压重叠。"""
     dashboard = _read("Dashboard.vue")
-    assert "minmax(0, max-content)" in dashboard
-    assert "grid-column: 4; grid-row: 1 / span 2" in dashboard
-    assert ".ar-dashboard__rank, .ar-dashboard__poster { grid-row: 1; }" in dashboard
-    assert "grid-column: 1 / -1; grid-row: 2" in dashboard
-    assert ".ar-dashboard__controls :deep(.ar-actions) { order: 1; }" in dashboard
-    assert ".ar-dashboard__fit-score { order: 2; margin-left: auto; }" in dashboard
+    assert ".ar-dashboard__hero-top, .ar-dashboard__controls { display: flex; flex-wrap: wrap;" in dashboard
+    assert ".ar-dashboard__controls :deep(.ar-actions) { max-width: 100%; justify-content: flex-start;" in dashboard
+    assert ".ar-dashboard__fit-score { flex: 0 0 auto; }" in dashboard
+    assert "@container ar-dashboard (max-width: 520px) or (max-height: 430px)" in dashboard
+    assert 'class="ar-dashboard__film-image" width="100%" height="100%" cover' in dashboard
+    assert ".ar-dashboard__rail { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));" in dashboard
+    assert ".ar-dashboard__rail { grid-template-columns: repeat(5, minmax(105px, 1fr)); }" in dashboard
 
 
 def test_runtime_history_uses_chinese_fallbacks_for_unknown_internal_codes():
@@ -834,7 +875,8 @@ def test_runtime_history_exposes_versioned_policy_in_chinese():
     assert "metrics.policy_memory_revision" in page
     assert "metrics.policy_evidence_count" in page
     assert "排序策略" in page
-    assert "repeat(7, minmax(90px, 1fr))" in page
+    assert "repeat(4, minmax(0, 1fr))" in page
+    assert ".ar-page__waterfall {" in page
 
 
 def test_runtime_history_explains_agent_and_safe_fallback_selection_sources():
@@ -998,6 +1040,16 @@ def test_config_uses_frozen_candidate_target_and_tournament_pipeline():
     assert "title: '池内排序'" not in config
 
 
+def test_preview_candidate_pool_uses_the_legal_config_default():
+    """预览配置使用与正式配置相同的 10-15 候选目标默认值。"""
+    config = _read("Config.vue")
+    preview = (COMPONENT_DIR.parent / "PreviewApp.vue").read_text(encoding="utf-8")
+
+    assert "candidate_pool_size: 15" in config
+    assert "candidate_pool_size: 15" in preview
+    assert "candidate_pool_size: 100" not in preview
+
+
 def test_profile_filter_aliases_are_removed_from_user_configuration():
     """长期画像不再在配置页展示固定检索过滤别名。"""
     config = _read("Config.vue")
@@ -1009,3 +1061,63 @@ def test_profile_filter_aliases_are_removed_from_user_configuration():
     ):
         assert marker not in config
     assert "retrieval_trace" in config
+
+
+def test_dashboard_fills_host_height_and_preserves_reachable_compact_content():
+    """全高链抵抗宿主后置样式；极窄矮容器仍可滚动触达全部内容。"""
+    dashboard = _read("Dashboard.vue")
+    root = dashboard.split(".ar-dashboard.ar-dashboard.ar-dashboard {", 1)[1].split("}", 1)[0]
+    for declaration in ("container: ar-dashboard / size", "display: flex", "flex-direction: column",
+                        "height: 100%", "max-height: 100%", "min-height: 0", "overflow: hidden"):
+        assert declaration in root
+    content = dashboard.split(".ar-dashboard .ar-dashboard__content.ar-dashboard__content {", 1)[1].split("}", 1)[0]
+    for declaration in ("flex: 1 1 auto", "min-height: 0", "display: flex", "overflow-y: auto", "scrollbar-width: none"):
+        assert declaration in content
+    assert "background: transparent" in root
+    hero = dashboard.split(".ar-dashboard__hero {", 1)[1].split("}", 1)[0]
+    assert "flex: 1 1 auto" in hero and "min-height: 220px" in hero
+    assert "justify-content: flex-end" in hero
+    assert ".ar-dashboard .ar-dashboard__footer.ar-dashboard__footer { flex: 0 0 auto" in dashboard
+    assert "@container ar-dashboard (max-width: 680px)" in dashboard
+    assert "@container ar-dashboard (max-width: 520px) or (max-height: 430px)" in dashboard
+
+
+def test_dashboard_forces_board_reload_when_completed_run_id_is_newer():
+    """Dashboard 缓存榜单落后于已结束运行时，初始化必须重新读取。"""
+    dashboard = _read("Dashboard.vue")
+
+    assert "boardNeedsRefreshAfterRun(state.board.value, progress)" in dashboard
+    assert "state.loadProfileData(profileId, { force: true })" in dashboard
+
+
+def test_discovery_document_flow_and_hero_never_clip_the_evidence_or_actions():
+    """仅桌面独立页解除定高；主舞台高度随完整正文生长，移动与弹窗契约保留。"""
+    page = _read("Page.vue")
+    cinema = page.split(".ar-cinema {", 1)[1].split("}", 1)[0]
+    assert "aspect-ratio" not in cinema
+    for declaration in ("grid-template-columns: minmax(0, 1.9fr) minmax(310px, 390px)",
+                        "background: transparent", "padding: 0", "height: auto", "align-items: stretch", "overflow: visible"):
+        assert declaration in cinema
+    stage = page.split(".ar-page__inspector--cinema .ar-page__hero {", 1)[1].split("}", 1)[0]
+    assert "min-height: clamp(430px, 50vh, 520px)" in stage
+    assert "align-items: flex-end" in stage
+    desktop = page.split("@media (min-width: 761px) {", 1)[1].split("@container", 1)[0]
+    assert ".ar-page.ar-page--app { height: auto; min-height: 0; overflow: visible; }" in desktop
+    assert ".ar-page--app .ar-page__content { overflow: visible; }" in desktop
+    assert "height: min(900px, calc(100dvh - 16px))" in page
+    assert "height: calc(100dvh - var(--layout-navbar-block-size, 4rem) - 5rem)" in page
+    app = _read("AppPage.vue")
+    dialog = app.split('<VDialog v-model="settingsDialog"', 1)[1].split("</VDialog>", 1)[0]
+    assert '<VCard class="ar-app-page__settings-card" rounded="lg" variant="flat">' in dialog
+    assert dialog.index("<VCard") < dialog.index("<Config") < dialog.index("</VCard>")
+    assert "background: rgb(var(--v-theme-surface))" in app
+    for name in ("Dashboard.vue", "Page.vue"):
+        source = _read(name)
+        assert "aspect-ratio: 2 / 3" in source
+        border_width = "2.5px" if name == "Page.vue" else "3px"
+        assert f"border-left: {border_width} solid rgb(var(--v-theme-primary))" in source
+        assert "border: 0;" in source and "background: transparent;" in source
+        assert "inset 0 1px 0 rgba(255, 255, 255, .16)" in source
+    assert "backdrop-filter: blur(12px)" in page
+    assert "rgba(var(--v-theme-surface), .72)" not in page
+    assert "prefers-reduced-motion: reduce" in page

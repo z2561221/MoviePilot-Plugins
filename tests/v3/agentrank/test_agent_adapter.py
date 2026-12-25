@@ -1073,6 +1073,39 @@ def test_final_candidate_error_rebuilds_submission_only_repair_session():
     assert json.loads(output)["recommendations"][0]["candidate_id"] == "tmdb:movie:1"
 
 
+def test_memory_clear_failure_does_not_skip_later_repair_session_cleanup():
+    FakeFinalRepairSessionRunner.instances.clear()
+    cleared = []
+
+    def clear_memory(session_id, user_id):
+        cleared.append(session_id)
+        if not session_id.endswith("_repair"):
+            raise RuntimeError("first memory cleanup failed")
+
+    adapter = AgentRankAgentAdapter(
+        agent_factory=FakeFinalRepairSessionRunner,
+        memory_clearer=clear_memory,
+    )
+    trusted = build_trusted_context(
+        "alice",
+        "run-final-repair-cleanup",
+        [{"candidate_id": f"tmdb:movie:{index}"} for index in range(1, 7)],
+        {"entries": []},
+        {},
+        agent_role="final",
+        submission_constraints={
+            "allowed_candidate_ids": [f"tmdb:movie:{index}" for index in range(1, 7)],
+            "candidate_refs": {f"tmdb:movie:{index}": f"c{index}" for index in range(1, 7)},
+        },
+    )
+
+    output = asyncio.run(adapter.run_final("final", trusted))
+
+    assert json.loads(output)["recommendations"][0]["candidate_id"] == "tmdb:movie:1"
+    first, repair = FakeFinalRepairSessionRunner.instances
+    assert cleared == [first.kwargs["session_id"], repair.kwargs["session_id"]]
+
+
 def test_adapter_preserves_field_from_host_schema_validation_error():
     """宿主参数预校验错误也只反馈明确字段，不退化为泛化未提交。"""
     FakeSchemaErrorResultRunner.instances.clear()

@@ -1,4 +1,4 @@
-"""Agent榜单中心 bearer API 控制器与稳定响应契约。"""
+"""榜单中心 bearer API 控制器与稳定响应契约。"""
 
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping
@@ -23,6 +23,7 @@ from ..model.feedback_decision import PendingQuestion
 from ..model.memory import PreferenceMemory
 from ..model.outcome import OutcomeAttribution
 from ..service.conversation import ConversationService
+from ..service.conversation_factory import build_conversation_service
 from ..service.data_lifecycle import DataLifecycleService
 from ..service.feedback_action import FeedbackActionService
 from ..service.feedback_queue import FeedbackQueueService
@@ -371,23 +372,7 @@ class AgentRankApiController(
         """返回运行时 CinePilot Agent 对话服务或创建等价门面。"""
         service = getattr(self.plugin, "_conversation", None)
         if service is None:
-            from ..adapter.agent import AgentRankAgentAdapter
-
-            service = ConversationService(
-                self._repository(),
-                AgentRankAgentAdapter(),
-                plugin=self.plugin,
-                message_limit=int(
-                    self.plugin._config.get("conversation_message_limit") or 200
-                ),
-                agent_name=configured_agent_display_name(
-                    self.plugin._config.get("agent_display_name")
-                ),
-                persona_prompt=effective_persona_prompt(
-                    self.plugin._config.get("persona_preset"),
-                    self.plugin._config.get("persona_prompt"),
-                ),
-            )
+            service = build_conversation_service(self.plugin, self._repository())
             self.plugin._conversation = service
         return service
 

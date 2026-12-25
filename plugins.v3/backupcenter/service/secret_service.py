@@ -2,11 +2,10 @@
 
 import base64
 import hashlib
-from typing import Any, Dict
-
-from cryptography.fernet import Fernet, InvalidToken
+from typing import Any
 
 from app.sdk.config import settings
+from cryptography.fernet import Fernet, InvalidToken
 
 from .crypto_service import BackupCryptoError, CryptoService
 
@@ -53,7 +52,7 @@ class SecretService:
 
     def get_password(self) -> str:
         """解密并返回备份口令，未配置时返回空字符串。"""
-        record: Dict[str, Any] | None = self.plugin.get_data(self._data_key)
+        record: dict[str, Any] | None = self.plugin.get_data(self._data_key)
         if not isinstance(record, dict) or not record.get("ciphertext"):
             return ""
         try:

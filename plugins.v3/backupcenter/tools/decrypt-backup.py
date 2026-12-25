@@ -11,7 +11,6 @@ from pathlib import Path
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-
 CHUNK_SIZE = 1024 * 1024
 
 

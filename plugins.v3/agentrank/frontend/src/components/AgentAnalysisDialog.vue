@@ -1,6 +1,7 @@
 <script setup>
 import { computed, watch } from 'vue'
 import { useDisplay } from 'vuetify'
+import { evidenceDimension, evidenceText, supportText } from './evidenceText.js'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -11,27 +12,22 @@ const emit = defineEmits(['update:modelValue', 'comment'])
 const { smAndDown } = useDisplay()
 
 const candidateId = computed(() => String(props.item?.candidate_id || ''))
-const analysis = computed(() => props.state.currentAnalysis(candidateId.value))
+const analysis = computed(() => {
+  const value = props.state.currentAnalysis(candidateId.value)
+  if (value?.analysis_id && value.analysis_id !== props.item?.analysis_id) return null
+  return value
+})
+const support = computed(() => supportText(analysis.value?.support_percentage))
 const operation = computed(() => props.state.operationState(`analysis:${candidateId.value}`))
 
-const dimensionLabels = {
-  type: '类型', theme: '题材', actor: '演员', director: '主创', region: '地区',
-  year: '年代', rating: '评分', heat: '热度', freshness: '新鲜感', similarity: '相似性',
-}
 const confidenceLabels = { high: '高置信', medium: '中置信', exploration: '探索推荐' }
 
 function close() {
   emit('update:modelValue', false)
 }
 
-function evidenceText(evidence) {
-  const dimension = dimensionLabels[evidence?.dimension] || evidence?.dimension || '内容特征'
-  const relation = evidence?.direction === 'counter' ? '存在冲突' : '具体匹配'
-  return `${dimension}：${evidence?.user_value || '偏好未注明'} 与 ${evidence?.candidate_value || '作品特征未注明'} ${relation}`
-}
-
 function dimensionText(values) {
-  return (values || []).map(value => dimensionLabels[value] || value).filter(Boolean).join('、') || '未记录'
+  return (values || []).map(evidenceDimension).join('、') || '未记录'
 }
 
 function selectionText(value) {
@@ -52,7 +48,7 @@ async function load() {
 }
 
 watch(
-  () => [props.modelValue, props.item?.analysis_id],
+  () => [props.modelValue, candidateId.value, props.item?.analysis_id],
   ([open]) => { if (open) load() },
   { immediate: true },
 )
@@ -86,9 +82,9 @@ watch(
               color="primary"
               variant="tonal"
               class="ar-analysis__support-chip me-1"
-              :aria-label="`净支持比例 ${analysis.support_percentage}%`"
+              :aria-label="`净支持比例 ${support}`"
             >
-              净支持比例 {{ analysis.support_percentage }}%
+              净支持比例 {{ support }}
             </VChip>
           </template>
         </VTooltip>
@@ -100,10 +96,10 @@ watch(
         <div v-if="operation.loading" class="ar-analysis__state">
           <VProgressCircular indeterminate color="primary" />
         </div>
-        <VAlert v-else-if="operation.error" type="error" variant="tonal">
+        <VAlert density="compact" v-else-if="operation.error" type="error" variant="tonal">
           {{ operation.error.message }}
           <template #append>
-            <VBtn variant="text" size="small" @click="props.state.retryOperation('analysis:' + candidateId)">重试</VBtn>
+            <VBtn variant="text" size="small" @click="load">重试</VBtn>
           </template>
         </VAlert>
         <VEmptyState v-else-if="!analysis" icon="mdi-text-box-remove-outline" title="分析暂不可用" />
@@ -115,7 +111,7 @@ watch(
             <div><strong>{{ confidenceLabels[analysis.confidence_level] || '探索推荐' }}</strong><span>置信等级</span></div>
           </div>
           <div class="ar-analysis__support-note" role="note">
-            <VIcon icon="mdi-information-outline" size="16" />
+            <VIcon class="ar-analysis__info-icon" icon="mdi-information-outline" size="16" />
             <span>净支持比例是正向贡献减去反向贡献后，占当前可用证据贡献的比例；不是绝对匹配概率。</span>
           </div>
           <section class="ar-analysis__summary" @click="requestComment('推荐判断', analysis.reason || analysis.summary)">
@@ -139,7 +135,7 @@ watch(
                 <VIcon icon="mdi-check-circle-outline" color="success" size="20" />
                 <div class="ar-analysis__row-main">
                   <div>{{ evidenceText(evidence) }}</div>
-                  <div class="ar-analysis__row-meta">贡献 {{ evidence.contribution_units }} · 证据 {{ evidence.user_refs?.length || 0 }} 项</div>
+                  <div class="ar-analysis__row-meta">贡献 {{ evidence?.contribution_units }} · 证据 {{ evidence?.user_refs?.length || 0 }} 项</div>
                 </div>
                 <VTooltip text="评论这条证据">
                   <template #activator="{ props: tooltipProps }">
@@ -154,12 +150,12 @@ watch(
           <section>
             <div class="ar-analysis__section-title">反向证据</div>
             <div v-if="analysis.counter_evidence?.length" class="ar-analysis__list">
-              <div v-for="(evidence, index) in analysis.counter_evidence" :key="`counter-${index}`" class="ar-analysis__row" @click="requestComment(`反向证据 ${index + 1}`, evidenceText(evidence))">
+              <div v-for="(evidence, index) in analysis.counter_evidence" :key="`counter-${index}`" class="ar-analysis__row" @click="requestComment(`反向证据 ${index + 1}`, evidenceText(evidence, true))">
                 <VIcon icon="mdi-alert-circle-outline" color="warning" size="20" />
-                <div class="ar-analysis__row-main">{{ evidenceText(evidence) }}</div>
+                <div class="ar-analysis__row-main">{{ evidenceText(evidence, true) }}</div>
                 <VTooltip text="评论这条证据">
                   <template #activator="{ props: tooltipProps }">
-                    <VBtn v-bind="tooltipProps" icon="mdi-comment-edit-outline" variant="text" size="small" :aria-label="`评论反向证据 ${index + 1}`" @click.stop="requestComment(`反向证据 ${index + 1}`, evidenceText(evidence))" />
+                    <VBtn v-bind="tooltipProps" icon="mdi-comment-edit-outline" variant="text" size="small" :aria-label="`评论反向证据 ${index + 1}`" @click.stop="requestComment(`反向证据 ${index + 1}`, evidenceText(evidence, true))" />
                   </template>
                 </VTooltip>
               </div>
@@ -208,7 +204,7 @@ watch(
 .ar-analysis__sections { display: grid; gap: 16px; }
 .ar-analysis__support-chip { flex: 0 0 auto; }
 .ar-analysis__support-note { display: flex; align-items: flex-start; gap: 6px; color: rgba(var(--v-theme-on-surface), .58); font-size: 11px; line-height: 1.45; }
-.ar-analysis__support-note .v-icon { flex: 0 0 auto; margin-top: 1px; }
+.ar-analysis__support-note .ar-analysis__info-icon { flex: 0 0 auto; margin-top: 1px; }
 .ar-analysis__evidence-overview { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .ar-analysis__evidence-overview > div { min-width: 0; display: grid; gap: 2px; padding: 9px 10px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 8px; background: rgba(var(--v-theme-primary), .025); }
 .ar-analysis__evidence-overview strong { overflow-wrap: anywhere; color: rgb(var(--v-theme-primary)); font-size: 14px; }
@@ -232,5 +228,8 @@ watch(
   .ar-analysis__subtitle { max-width: min(54vw, 320px); }
   .ar-analysis__support-chip { max-width: 44vw; }
   .ar-analysis__evidence-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ar-analysis__summary, .ar-analysis__row { transition: none; }
 }
 </style>

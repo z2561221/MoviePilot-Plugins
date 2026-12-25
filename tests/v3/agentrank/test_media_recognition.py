@@ -414,6 +414,28 @@ def test_enrich_cross_source_ids_adds_douban_id_for_tmdb_item():
     ]
 
 
+def test_enrich_cross_source_ids_uses_recognized_base_type_for_anime_movie():
+    calls = []
+
+    class FakeChain:
+        def convert_media_identity(self, **kwargs):
+            calls.append(kwargs)
+            return {"media_id": "douban-anime-movie"}
+
+    candidate = Candidate(
+        candidate_id="tmdb:movie:903",
+        title="动画电影",
+        media_type="anime",
+        source_ids={"tmdb": "903"},
+        metadata={"mp_media_type": "电影"},
+    )
+
+    MediaRecognitionAdapter(FakeChain, FakeMeta, FakeMediaType).enrich_cross_source_ids(candidate)
+
+    assert candidate.source_ids["douban"] == "douban-anime-movie"
+    assert calls[0]["mtype"] == FakeMediaType.MOVIE
+
+
 def test_enrich_cross_source_ids_relaxes_year_when_exact_tmdb_match_is_empty():
     """严格 TMDB 映射为空时按标题执行一次无年份豆瓣匹配。"""
     calls = []

@@ -80,6 +80,21 @@ class MediaRecognitionAdapter:
             return media_type_cls.MOVIE
         return media_type_cls.TV
 
+    @classmethod
+    def _recognized_media_type(cls, candidate: Candidate, media_type_cls: Any) -> Any:
+        """优先沿用 MoviePilot 识别出的基础类型，避免 anime 丢失电影身份。"""
+        metadata = getattr(candidate, "metadata", None)
+        base_type = (
+            str(metadata.get("mp_media_type") or "").strip()
+            if isinstance(metadata, Mapping)
+            else ""
+        )
+        if base_type == "电影":
+            return media_type_cls.MOVIE
+        if base_type == "电视剧":
+            return media_type_cls.TV
+        return cls._media_type(candidate, media_type_cls)
+
     @staticmethod
     def _strings(value: Any) -> List[str]:
         """把 MoviePilot 的字典、对象或字符串列表规范化为名称列表。"""
@@ -539,7 +554,7 @@ class MediaRecognitionAdapter:
             return candidate
         chain_factory, _, media_type_cls = self._dependencies()
         chain = chain_factory()
-        media_type = self._media_type(candidate, media_type_cls)
+        media_type = self._recognized_media_type(candidate, media_type_cls)
         try:
             douban_info = chain.convert_media_identity(
                 target_source=MediaSource.Douban,

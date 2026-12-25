@@ -3,12 +3,13 @@
 import re
 from pathlib import Path
 from threading import RLock
-from typing import Any, Dict, List, Tuple
+from typing import Any, ClassVar
 
 from app.plugins import _PluginBase
 
+from .adapter.frontend_assets import federation_assets_path
 from .controller.api import build_api_routes
-from .model.frontend_assets import federation_assets_path
+from .service.application_service import BackupApplicationService
 from .service.backup_service import BackupService
 from .service.operation_log_service import OperationLogService
 from .service.restore_service import RestoreService
@@ -21,9 +22,9 @@ class BackupCenter(_PluginBase):
 
     plugin_name = "备份中心"
     plugin_desc = "「未来道具研究所」出品 · EL PSY CONGROO！"
-    plugin_icon = "backup.png"
-    plugin_color = "#00897B"
-    plugin_version = "3.0.11"
+    plugin_icon = "https://raw.githubusercontent.com/z2561221/MoviePilot-Plugins/main/icons/backupcenter.png?v=5"
+    plugin_color = "#DC2626"
+    plugin_version = "3.1.0"
     plugin_label = "系统工具,数据安全"
     plugin_author = "Kurisu"
     author_url = "https://github.com/z2561221"
@@ -32,7 +33,7 @@ class BackupCenter(_PluginBase):
     auth_level = 1
 
     _enabled = True
-    _default_config = {
+    _default_config: ClassVar[dict[str, Any]] = {
         "enabled": True,
         "auto_backup_enabled": False,
         "auto_backup_cron": "0 3 * * 6",
@@ -46,13 +47,13 @@ class BackupCenter(_PluginBase):
             "cookies": False,
         },
     }
-    _config: Dict[str, Any] = {}
+    _config: ClassVar[dict[str, Any]] = {}
     _backup_service: BackupService
     _operation_log_service: OperationLogService
     _restore_service: RestoreService
     _secret_service: SecretService
 
-    def init_plugin(self, config: dict = None) -> None:
+    def init_plugin(self, config: dict | None = None) -> None:
         """初始化备份服务和当前配置。"""
         if not hasattr(self, "_operation_lock"):
             self._operation_lock = RLock()
@@ -62,9 +63,10 @@ class BackupCenter(_PluginBase):
         self._backup_service = BackupService(self)
         self._operation_log_service = OperationLogService(self)
         self._restore_service = RestoreService(self, self._backup_service)
+        self._application_service = BackupApplicationService(self)
 
     @classmethod
-    def _normalize_config(cls, config: dict | None) -> Dict[str, Any]:
+    def _normalize_config(cls, config: dict | None) -> dict[str, Any]:
         """归一化备份中心配置并限制自动清理范围。"""
         supplied = dict(config or {})
         raw = {**cls._default_config, **supplied}
@@ -111,57 +113,36 @@ class BackupCenter(_PluginBase):
         return self._enabled
 
     @staticmethod
-    def get_command() -> List[Dict[str, Any]]:
+    def get_command() -> list[dict[str, Any]]:
         """返回插件远程命令列表。"""
         return []
 
     @staticmethod
-    def get_render_mode() -> Tuple[str, str]:
+    def get_render_mode() -> tuple[str, str]:
         """声明插件使用 Vue 联邦组件渲染。"""
         return "vue", federation_assets_path(Path(__file__).resolve().parent)
 
-    def get_api(self) -> List[Dict[str, Any]]:
+    def get_api(self) -> list[dict[str, Any]]:
         """返回供联邦界面调用的 Bearer API 路由。"""
         return build_api_routes(self)
 
-    def get_form(self) -> Tuple[List[dict], Dict[str, Any]]:
+    def get_form(self) -> tuple[list[dict], dict[str, Any]]:
         """返回 Vue 配置组件的初始配置。"""
         model = dict(self._config or self._default_config)
         model["encryption_configured"] = self._secret_service.has_password()
         return [], model
 
-    def get_page(self) -> List[dict]:
+    def get_page(self) -> list[dict]:
         """返回 Vue 详情组件占位页面。"""
         return []
 
-    def get_service(self) -> List[Dict[str, Any]]:
+    def get_service(self) -> list[dict[str, Any]]:
         """返回每周自动备份服务。"""
         return build_services(self)
 
-    def run_automatic_backup(self) -> Dict[str, Any]:
+    def run_automatic_backup(self) -> dict[str, Any]:
         """按配置范围执行一次自动备份并按数量清理旧自动备份。"""
-        return self._operation_log_service.execute(
-            "automatic_backup",
-            self._run_automatic_backup,
-        )
-
-    def _run_automatic_backup(self) -> Dict[str, Any]:
-        """执行一次不重复记录日志的自动备份核心流程。"""
-        from .controller.api import BackupCenterApiController
-        from .model.backup import BackupScope
-
-        with self._operation_lock:
-            manifest = self._backup_service.create_backup(
-                BackupScope.from_payload(self._config.get("auto_backup_scope")),
-                backup_kind="automatic",
-                password=self.get_backup_password(),
-                plugin_names=BackupCenterApiController._plugin_name_map,
-            )
-            deleted = self._backup_service.prune_automatic_backups(
-                self._config["retention_count"],
-                preserve_backup_ids=[manifest["backup_id"]],
-            )
-            return {"backup": manifest, "deleted_backup_ids": deleted}
+        return self._application_service.run_automatic_backup()
 
     def get_backup_password(self) -> str:
         """返回当前已保存的备份口令，未设置时生成明文备份。"""
@@ -173,4 +154,3 @@ class BackupCenter(_PluginBase):
 
     def stop_service(self) -> None:
         """停止插件后台服务。"""
-        return None
