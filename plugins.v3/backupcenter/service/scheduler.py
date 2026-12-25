@@ -1,11 +1,10 @@
 """备份中心自动任务服务。"""
 
 import re
-from typing import Any, Dict, List
+from typing import Any
 
-from apscheduler.triggers.cron import CronTrigger
 from app.sdk.logging import logger
-
+from apscheduler.triggers.cron import CronTrigger
 
 _WEEKDAY_ALIASES = {
     "sun": 0,
@@ -29,7 +28,7 @@ def _weekday_number(value: str) -> int:
     return 0 if number == 7 else number
 
 
-def _standard_weekday_values(field: str) -> List[int]:
+def _standard_weekday_values(field: str) -> list[int]:
     """展开标准 Cron 星期字段，支持列表、范围与步长。"""
     selected = set()
     for segment in str(field).split(","):
@@ -49,7 +48,7 @@ def _standard_weekday_values(field: str) -> List[int]:
             values = (
                 list(range(start, end + 1))
                 if start <= end
-                else list(range(start, 7)) + list(range(0, end + 1))
+                else list(range(start, 7)) + list(range(end + 1))
             )
         else:
             if separator:
@@ -75,14 +74,14 @@ def _to_apscheduler_crontab(expression: str) -> str:
     return " ".join(fields)
 
 
-def build_services(plugin) -> List[Dict[str, Any]]:
+def build_services(plugin) -> list[dict[str, Any]]:
     """返回按标准五段 Cron 配置执行的自动备份服务。"""
     if not plugin.get_state() or not plugin._config.get("auto_backup_enabled"):
         return []
     cron = str(plugin._config.get("auto_backup_cron") or "0 3 * * 6").strip()
     try:
         trigger = CronTrigger.from_crontab(_to_apscheduler_crontab(cron))
-    except Exception as error:
+    except (ValueError, TypeError) as error:
         logger.warning(
             f"备份中心：自动备份 Cron 配置无效，已跳过定时服务：{cron}，错误：{error}"
         )

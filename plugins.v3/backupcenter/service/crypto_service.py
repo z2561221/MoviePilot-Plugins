@@ -4,7 +4,7 @@ import base64
 import hashlib
 import os
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -59,7 +59,7 @@ class CryptoService:
         )
 
     @classmethod
-    def encrypt_file(cls, source: Path, destination: Path, password: Any) -> Dict[str, Any]:
+    def encrypt_file(cls, source: Path, destination: Path, password: Any) -> dict[str, Any]:
         """将源文件加密写入目标路径并返回公开加密参数。"""
         normalized = cls.validate_password(password, allow_empty=False)
         salt = os.urandom(16)
@@ -92,7 +92,7 @@ class CryptoService:
 
     @classmethod
     def decrypt_file(
-        cls, source: Path, destination: Path, password: Any, encryption: Dict[str, Any]
+        cls, source: Path, destination: Path, password: Any, encryption: dict[str, Any]
     ) -> None:
         """依据公开参数解密负载到目标路径。"""
         normalized = cls.validate_password(password, allow_empty=False)

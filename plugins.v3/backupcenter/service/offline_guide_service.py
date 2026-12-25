@@ -2,7 +2,7 @@
 
 import shutil
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 
 class OfflineGuideService:
@@ -16,10 +16,10 @@ class OfflineGuideService:
         return Path(__file__).resolve().parent.parent / "tools"
 
     @classmethod
-    def copy_tools(cls, destination: Path) -> List[Path]:
+    def copy_tools(cls, destination: Path) -> list[Path]:
         """复制校验与解密辅助工具到备份外层。"""
         destination.mkdir(parents=True, exist_ok=True)
-        copied: List[Path] = []
+        copied: list[Path] = []
         for tool_name in cls._tool_names:
             source = cls._tools_source() / tool_name
             if not source.is_file():
@@ -30,13 +30,13 @@ class OfflineGuideService:
         return copied
 
     @staticmethod
-    def _value(payload: Dict[str, Any], key: str, fallback: str = "未知") -> str:
+    def _value(payload: dict[str, Any], key: str, fallback: str = "未知") -> str:
         """读取公开字段并在缺失时提供不泄密的占位文本。"""
         value = str(payload.get(key) or "").strip()
         return value or fallback
 
     @classmethod
-    def build_guide(cls, public_manifest: Dict[str, Any]) -> str:
+    def build_guide(cls, public_manifest: dict[str, Any]) -> str:
         """生成包外明文恢复教程，不写入口令、令牌或绝对路径。"""
         backup_id = cls._value(public_manifest, "backup_id")
         source_version = cls._value(public_manifest, "source_mp_version")
@@ -89,7 +89,7 @@ class OfflineGuideService:
 """
 
     @classmethod
-    def build_checklist(cls, public_manifest: Dict[str, Any]) -> str:
+    def build_checklist(cls, public_manifest: dict[str, Any]) -> str:
         """生成可在终端或纸面逐项核对的恢复清单。"""
         backup_id = cls._value(public_manifest, "backup_id")
         encrypted = bool((public_manifest.get("encryption") or {}).get("enabled"))
