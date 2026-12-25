@@ -40,15 +40,15 @@ def test_waiting_thread_keeps_same_session_lock_alive():
     waiting, done = threading.Event(), threading.Event()
     owner.acquire()
 
-    def wait_for_lock():
+    def wait_for_lock(expected):
         """持有等待锁的强引用，直到临界区结束。"""
         lock = runtime.session_lock("same")
-        assert lock is owner
+        assert lock is expected
         waiting.set()
         with lock:
             done.set()
 
-    thread = threading.Thread(target=wait_for_lock)
+    thread = threading.Thread(target=wait_for_lock, args=(owner,))
     thread.start()
     try:
         assert waiting.wait(2)

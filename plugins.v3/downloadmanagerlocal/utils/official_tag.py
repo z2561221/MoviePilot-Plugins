@@ -14,7 +14,7 @@ DEFAULT_OFFICIAL_MAPPINGS = """观众:Audies|ADE|ADWeb|ADAudio|ADeBook|ADMusic
 猪猪:PigoWeb|PigoHD|PigoNF|PigoAD
 Sunny:Sunny
 馒头:MTeam|MWEB"""
-_ROLE_TAG = re.compile(r"[^\w,]*(?:IYUU[\s_-]*)?(?:转种|铺种|辅种|转移做种)", re.IGNORECASE)
+_ROLE_TAG = re.compile(r"(?:⏩|🌱|🌀)?(?:IYUU[\s_-]*)?(?:转种|铺种|辅种|转移做种)", re.IGNORECASE)
 
 
 def parse_official_mappings(text):
@@ -81,9 +81,9 @@ def role_tags(tags):
     return {tag for tag in tags if _ROLE_TAG.fullmatch(tag.strip())}
 
 
-def apply_official(tags, label):
+def apply_official(tags, label, *, protected=()):
     """命中时以官种标签替换角色标签，保留其余标签与顺序。"""
     if not label:
         return tags
-    replaced = role_tags(tags)
+    replaced = role_tags(tags).difference(protected)
     return list(dict.fromkeys([*(tag for tag in tags if tag not in replaced), label]))

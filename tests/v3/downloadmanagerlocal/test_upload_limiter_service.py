@@ -7,7 +7,6 @@ import types
 from pathlib import Path
 from types import SimpleNamespace
 
-
 PLUGIN_DIR = Path(
     os.environ.get("DOWNLOADMANAGERLOCAL_PLUGIN_DIR")
     or Path(__file__).resolve().parents[1]
@@ -239,6 +238,35 @@ def test_scanned_empty_site_limits_only_apply_qb_global_cap():
     assert all(torrent["up_limit"] == 0 for torrent in torrents)
 
 
+def test_failure_streak_survives_cycle_reload_and_recovers_in_both_modes(monkeypatch):
+    """纯下载器与站点策略两条循环都应保留告警引用，恢复后只结算一次。"""
+    from app.schemas.message import MessageResponse
+    from app.sdk.services import ServiceConfigHelper
+
+    monkeypatch.setattr(ServiceConfigHelper, "get_notification_configs", lambda: [
+        SimpleNamespace(enabled=True, switchs=["插件"], name="bot", type="telegram")])
+    for rules in ({}, {"A": {"limit_kib": 10}}):
+        limiter = _load("service.upload_limiter")
+        notification_format = importlib.import_module("downloadmanagerlocal.service.notification_format")
+        monkeypatch.setattr(notification_format, "supports_rich_plugin_notice", lambda: False)
+        services = {}
+        plugin = FakePlugin(services, ["QB"], {"QB": 32}, rules)
+        removed = []
+        plugin.chain = SimpleNamespace(
+            send_direct_message=lambda message: MessageResponse(success=True, source=message.source, chat_id=7, message_id=8),
+            delete_message=lambda calls=removed, **address: calls.append(address) or True)
+        for timestamp in range(1, limiter.UPLOAD_LIMIT_FAILURE_NOTIFY_THRESHOLD + 1):
+            limiter.run_upload_limit_cycle(plugin, now=timestamp)
+            plugin._upload_limit_state = None
+        item = plugin.data[limiter.UPLOAD_LIMIT_STATE_KEY]["failures"]["QB"]
+        assert item["first_failed_at"] == 1 and item["tg_refs"] == [{"source": "bot", "chat_id": 7, "message_id": 8}]
+        services["QB"] = SimpleNamespace(type="qbittorrent", instance=FakeQbInstance([]))
+        limiter.run_upload_limit_cycle(plugin, now=3 * 86400)
+        assert not plugin.data[limiter.UPLOAD_LIMIT_STATE_KEY]["failures"] and len(removed) == 1
+        assert [msg["parse_mode"] for msg in plugin.messages] == ["plain", "HTML", "plain"]
+        assert "已撤回 1 条" in plugin.messages[-1]["text"]
+
+
 def test_positive_site_limit_manages_stock_without_priority_or_grace():
     """正数站点上限应立即接管存量任务并限制该站点合计速度。"""
     limiter = _load("service.upload_limiter")
@@ -390,8 +418,13 @@ def test_site_limit_is_shared_between_qb_and_transmission():
 
     assert result["sites"][0]["limit_kib"] == 20
     assert result["sites"][0]["allocated_kib"] == 20
-    assert qb_items[0]["up_limit"] + tr_items[0].uploadLimit * 1024 == 20 * 1024
-    assert tr.trc.session["speed_limit_up"] == 100
+    qb_allocated_bps = qb_items[0]["up_limit"]
+    tr_allocated_bps = tr_items[0].uploadLimit * 1000
+    assert qb_allocated_bps == 10 * 1024
+    assert tr_allocated_bps == (10 * 1024 // 1000) * 1000
+    # TR 整数 KB/s 向下量化，实际合计与逻辑上限的差小于 1 KB/s。
+    assert 0 <= 20 * 1024 - (qb_allocated_bps + tr_allocated_bps) < 1000
+    assert tr.trc.session["speed_limit_up"] == 100 * 1024 // 1000
     assert tr.trc.session["speed_limit_down"] == 777
 
 

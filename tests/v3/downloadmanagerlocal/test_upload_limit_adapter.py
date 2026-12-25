@@ -7,7 +7,6 @@ import types
 from pathlib import Path
 from types import SimpleNamespace
 
-
 PLUGIN_DIR = Path(
     os.environ.get("DOWNLOADMANAGERLOCAL_PLUGIN_DIR")
     or Path(__file__).resolve().parents[1]
@@ -57,6 +56,8 @@ class FakeTransmissionClient:
         self.session = {
             "speed_limit_up": 55,
             "speed_limit_up_enabled": False,
+            "alt_speed_up": 80,
+            "alt_speed_enabled": True,
             "speed_limit_down": 999,
             "speed_limit_down_enabled": False,
         }
@@ -115,11 +116,16 @@ def test_transmission_global_limit_updates_only_upload_session_fields():
     original = adapter.read_global_upload_settings(instance, "transmission")
     adapter.write_global_upload_limit(instance, "transmission", 100)
 
-    assert original.upload_limit_bps == 55 * 1024
+    assert original.upload_limit_bps == 55 * 1000
     assert original.upload_enabled is False
+    assert original.alternate_upload_limit_bps == 80 * 1000
+    assert original.alternate_upload_enabled is True
+    assert original.bytes_per_unit == 1000
     assert client.session_calls[-1] == {
-        "speed_limit_up": 100,
+        "speed_limit_up": 100 * 1024 // 1000,
         "speed_limit_up_enabled": True,
+        "alt_speed_up": 100 * 1024 // 1000,
+        "alt_speed_enabled": True,
     }
     assert client.session["speed_limit_down"] == 999
     assert client.session["speed_limit_down_enabled"] is False
@@ -128,7 +134,11 @@ def test_transmission_global_limit_updates_only_upload_session_fields():
     assert client.session_calls[-1] == {
         "speed_limit_up": 55,
         "speed_limit_up_enabled": False,
+        "alt_speed_up": 80,
+        "alt_speed_enabled": True,
     }
+    assert client.session["speed_limit_down"] == 999
+    assert client.session["speed_limit_down_enabled"] is False
 
 
 def test_qb_zero_task_allocation_uses_one_byte_instead_of_unlimited_zero():
@@ -154,10 +164,13 @@ def test_transmission_zero_task_allocation_keeps_upload_limited_true():
 
     assert applied.limit_bps == 0
     assert applied.enabled is True
+    assert applied.honors_session_limits is True
+    assert applied.bytes_per_unit == 1000
     assert client.torrent_calls == [{
         "ids": "def",
         "uploadLimited": True,
         "uploadLimit": 0,
+        "honorsSessionLimits": True,
     }]
 
 
@@ -180,6 +193,7 @@ def test_transmission_extra_fields_are_requested_and_normalized():
         peersGettingFromUs=2,
         uploadLimit=8,
         uploadLimited=True,
+        honorsSessionLimits=False,
     )]
     instance = SimpleNamespace(trc=client)
 
@@ -188,6 +202,7 @@ def test_transmission_extra_fields_are_requested_and_normalized():
     assert error == ""
     assert "uploadLimit" in client.arguments
     assert "uploadLimited" in client.arguments
+    assert "honorsSessionLimits" in client.arguments
     assert "peersConnected" in client.arguments
     assert "peersGettingFromUs" in client.arguments
     assert len(items) == 1
@@ -199,8 +214,10 @@ def test_transmission_extra_fields_are_requested_and_normalized():
     assert item.completed_at == 120
     assert item.upload_rate_bps == 4096
     assert item.upload_demand_peers == 3
-    assert item.upload_settings.limit_bps == 8 * 1024
+    assert item.upload_settings.limit_bps == 8 * 1000
     assert item.upload_settings.enabled is True
+    assert item.upload_settings.honors_session_limits is False
+    assert item.upload_settings.bytes_per_unit == 1000
 
 
 def test_qb_connected_leechers_are_normalized_as_upload_demand():
@@ -236,11 +253,14 @@ def test_restore_transmission_torrent_preserves_original_enable_state():
         instance,
         "transmission",
         "def",
+        # 无单位标记的旧记录仍按历史 1024 编码解码为 daemon 的 25 KB/s。
         model.TorrentUploadSettings(limit_bps=25 * 1024, enabled=False),
     )
 
-    assert restored.limit_bps == 25 * 1024
+    assert restored.limit_bps == 25 * 1000
     assert restored.enabled is False
+    assert restored.bytes_per_unit == 1000
+    assert restored.honors_session_limits is None
     assert client.torrent_calls[-1] == {
         "ids": "def",
         "uploadLimited": False,

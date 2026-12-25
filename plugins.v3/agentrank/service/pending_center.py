@@ -448,7 +448,7 @@ class PendingCenterService:
         item = self.item(target, target_type, target_id)
         if decision == "reopen" and changed and callable(self._pending_handler):
             try:
-                self._pending_handler(PendingNotice(item, actor))
+                self._pending_handler(PendingNotice(item, actor, reopened=True))
             except Exception:
                 logger.exception(
                     "AgentRank 待办重新通知失败 type=%s item_id=%s",

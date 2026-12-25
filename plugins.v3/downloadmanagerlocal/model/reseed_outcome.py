@@ -3,6 +3,8 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+from ..utils.reseed_diagnostics import fields
+
 _RESULT = ContextVar("downloadcenter_reseed_outcome", default=None)
 
 
@@ -17,9 +19,10 @@ def capture():
         _RESULT.reset(token)
 
 
-def rejected(state, message, stage, code):
+def rejected(state, message, stage, code, **diagnostics):
     """附带明确原因并维持 False 返回值。"""
     result = _RESULT.get()
     if result is not None:
-        result.update(state=state, message=message, stage=stage, reason_code=code)
+        result.update(state=state, message=message, stage=stage, reason_code=code, **diagnostics)
+        result.update(fields(result))
     return False

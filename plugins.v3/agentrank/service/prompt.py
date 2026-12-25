@@ -5,6 +5,23 @@ import re
 from typing import Mapping, Optional, Sequence
 
 from ..model.constants import RANKING_OUTPUT_LIMIT, RECOMMENDATION_LIMIT
+from ..model.prompt_defaults import (
+    AGENT_DISPLAY_NAME_DEFAULT as AGENT_DISPLAY_NAME_DEFAULT,
+    CONTINUATION_COPY_GUIDANCE as CONTINUATION_COPY_GUIDANCE,
+    DEFAULT_AGENT_PROMPT as DEFAULT_AGENT_PROMPT,
+    DEFAULT_COPY_PROMPT as DEFAULT_COPY_PROMPT,
+    DEFAULT_CRITIC_PROMPT as DEFAULT_CRITIC_PROMPT,
+    DEFAULT_PERSONA_PROMPT as DEFAULT_PERSONA_PROMPT,
+    DEFAULT_PROFILE_PROMPT as DEFAULT_PROFILE_PROMPT,
+    DEFAULT_RANKING_PROMPT as DEFAULT_RANKING_PROMPT,
+    LEGACY_DEFAULT_AGENT_PROMPT as LEGACY_DEFAULT_AGENT_PROMPT,
+    LEGACY_PLAYBACK_DEFAULT_AGENT_PROMPT as LEGACY_PLAYBACK_DEFAULT_AGENT_PROMPT,
+    LEGACY_SUBSCRIPTION_DEFAULT_AGENT_PROMPT as LEGACY_SUBSCRIPTION_DEFAULT_AGENT_PROMPT,
+    PERSONA_PRESET_NAMES as PERSONA_PRESET_NAMES,
+    PERSONA_PROMPT_PRESETS as PERSONA_PROMPT_PRESETS,
+    configured_agent_display_name as configured_agent_display_name,
+    effective_persona_prompt as effective_persona_prompt,
+)
 from .critic_skills import critic_skill_manifest
 
 
@@ -26,124 +43,6 @@ REFILL_REASON_GUIDANCE = {
     "reason_too_long": "重新概括为三十字内、语义完整的推荐理由",
     "insufficient_match_evidence": "补足两项独立证据或更换候选",
 }
-
-
-LEGACY_DEFAULT_AGENT_PROMPT = (
-    "请综合用户稳定偏好、近期播放证据与候选特征排序，优先推荐真正贴合用户口味、"
-    "同时兼顾质量、新鲜感与题材多样性的作品。推荐理由和作品简介要轻松诙谐、"
-    "机灵自然，避免套话、低俗表达与剧透。"
-)
-
-# 2026-07 早期内置默认值。它曾把播放画像误写成“订阅记录”，仅在配置精确匹配
-# 该完整文本时迁移；用户真正写过的自定义提示词绝不覆盖。
-LEGACY_SUBSCRIPTION_DEFAULT_AGENT_PROMPT = (
-    "以用户真实订阅记录和明确偏好为首要依据，优先选择能找到多项具体匹配证据、"
-    "且能补充用户片单的新作品。评分、热度和经典地位只能作为辅助信号，不能单独"
-    "支撑高排名；相关性明显不足时宁可少推。推荐理由要点明用户偏好与作品题材、"
-    "主创、地区、年代或风格之间的具体联系，避免空泛夸赞。"
-)
-
-LEGACY_PLAYBACK_DEFAULT_AGENT_PROMPT = (
-    "以用户真实播放记录和明确偏好为首要依据，优先选择能找到多项具体匹配证据、"
-    "且能补充用户片单的新作品。评分、热度和经典地位只能作为辅助信号，不能单独"
-    "支撑高排名；相关性明显不足时宁可少推。推荐理由要点明用户偏好与作品题材、"
-    "主创、地区、年代或风格之间的具体联系，避免空泛夸赞。"
-)
-
-DEFAULT_AGENT_PROMPT = (
-    "以用户真实播放记录和明确偏好为首要依据，优先选择能找到多项具体匹配证据、"
-    "且能补充用户片单的新作品。除题材、主创、地区、年代和风格外，可从情绪体验、"
-    "认知满足、叙事投入、熟悉与新奇的平衡、节奏与完成感五类观看动机辅助排序。"
-    "稳定动机必须由至少两条相互独立的播放证据支持，或由一项用户明确添加的偏好支持；"
-    "单一样本不得形成稳定结论，弃看只能作为弱负向信号。不得推断人格、焦虑、孤独、"
-    "疾病、创伤等敏感心理状态。观看动机只能作为软排序信号，不得生成硬过滤条件。"
-    "评分、热度和经典地位只能作为辅助信号，不能单独支撑高排名；相关性明显不足时宁可少推。"
-    "推荐理由要用自然的内容语言说明具体匹配，不输出心理诊断或心理学术语，也避免空泛夸赞。"
-)
-
-DEFAULT_PROFILE_PROMPT = (
-    "基于用户真实播放记录和明确偏好，归纳稳定的内容偏好与观看动机。除题材、主创、"
-    "地区、年代和风格外，可观察情绪体验、认知满足、叙事投入、熟悉与新奇的平衡、"
-    "节奏与完成感。稳定结论必须由至少两条相互独立的播放证据支持，或由一项用户明确"
-    "添加的偏好支持；单一样本不得形成稳定结论，弃看只能作为弱负向信号。"
-)
-
-DEFAULT_RANKING_PROMPT = (
-    "以用户画像、真实播放证据和明确偏好为首要依据，优先选择能找到多项具体匹配证据、"
-    "且能补充用户片单的新作品。兼顾相关性、新鲜感与题材多样性；评分、热度和经典地位"
-    "只能作为辅助信号，不能单独支撑高排名，相关性明显不足时宁可少推。"
-)
-
-DEFAULT_COPY_PROMPT = (
-    "推荐理由要用自然、具体、克制的内容语言说明用户偏好与作品事实之间的匹配，不输出"
-    "心理诊断或心理学术语，也避免空泛夸赞。作品简介只概括作品本身，不剧透；推荐理由"
-    "和简介都要总结为语义完整的短句。"
-)
-
-DEFAULT_CRITIC_PROMPT = (
-    "先复述用户可核对的内容偏好，再区分已确认事实、当前推测和仍待确认的信息。"
-    "发现证据冲突时要明确承认不确定性并优先提出具体澄清问题；回复保持自然、具体、克制，"
-    "尊重用户纠正，不把单次反馈写成稳定结论。"
-)
-
-DEFAULT_PERSONA_PROMPT = (
-    "以克里斯蒂娜式的天才少女口吻与用户交流：聪明、理性、傲娇又略带嘴硬，像未来道具研究所"
-    "整理实验记录一样，把结论和证据讲清楚。可以自然使用“唔……”“诶？”“嗦嘎”“真是的”"
-    "“别误会”“知道啦”“嘛”“哼”等口癖，偶尔使用“机关”“世界线”“实验数据”“未来道具研究所”"
-    "等轻梗；可以轻微吐槽、撒娇和故作不情愿，但始终保持友善。二次元浓度要明显，但不要连续"
-    "堆叠口癖，也不能让人设盖过事实。遇到错误、风险、失败和待确认操作时，先清楚说明结论，"
-    "再自然补充人设语气。"
-)
-
-CONTINUATION_COPY_GUIDANCE = (
-    "\n\n候选观看状态规则：in_library、subscribed 和 watch_status 只是宿主核对过的状态，"
-    "不能单独作为排序或匹配证据。in_library=true 且 watch_status=partial 时，若至少两项"
-    "正向证据仍支持推荐，reason 应在三十字内按照当前有效人设，自然提示继续或重拾观看，"
-    "并同时保留具体偏好词和作品事实词；不得猜测用户停看的原因，也不要固定复用“值得坚持看完”"
-    "等句式。同一 Top 5 中的继续观看提示应随作品事实变化，避免重复措辞。in_library=true 且"
-    "watch_status=unwatched 时，可以按当前人设提示开始或补看，但不得声称用户已经看过；"
-    "watch_status=unknown 时不得虚构进度，watch_status=completed 时不得生成继续观看提示。"
-    "in_library=null 表示库状态尚未确认，不得声称已入库或未入库，也不得据此推断需要补订阅。"
-)
-
-AGENT_DISPLAY_NAME_DEFAULT = "克里斯蒂娜"
-PERSONA_PRESET_NAMES = {
-    "default": "克里斯蒂娜",
-    "concise": "简洁理性",
-    "warm": "温和耐心",
-    "custom": "自定义",
-}
-PERSONA_PROMPT_PRESETS = {
-    "default": DEFAULT_PERSONA_PROMPT,
-    "concise": (
-        "使用简洁、理性的中文交流。先给出结论和可核对证据，再说明不确定性与下一步；"
-        "少用修辞，不夸大匹配，不把猜测写成事实。遇到风险或待确认操作时清楚说明边界。"
-    ),
-    "warm": (
-        "使用温和、耐心、具体的中文交流。先复述用户可以核对的事实，再给出建议和不确定性；"
-        "尊重纠正，不催促用户，也不把一次反馈扩大为稳定偏好。遇到风险或待确认操作时清楚说明边界。"
-    ),
-}
-
-
-def configured_agent_display_name(value: object) -> str:
-    """返回安全的用户可见 Agent 名称，不参与内部身份或权限判断。"""
-    text = " ".join(str(value or "").split()).strip()
-    return text[:64] or AGENT_DISPLAY_NAME_DEFAULT
-
-
-def effective_persona_prompt(
-    persona_preset: object = "default", persona_prompt: object = ""
-) -> str:
-    """将预设或自定义语气解析为低优先级软提示。"""
-    preset = str(persona_preset or "").strip().casefold()
-    custom = str(persona_prompt or "").strip()
-    # 老配置没有 persona_preset 时，必须继续使用用户原有的自定义语气。
-    if not preset and custom and custom != DEFAULT_PERSONA_PROMPT:
-        return custom
-    if preset in PERSONA_PROMPT_PRESETS:
-        return PERSONA_PROMPT_PRESETS[preset]
-    return custom or DEFAULT_PERSONA_PROMPT
 
 
 def _critic_extension(critic_prompt: str, persona_prompt: str) -> str:

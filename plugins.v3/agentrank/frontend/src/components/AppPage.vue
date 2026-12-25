@@ -1,6 +1,7 @@
 <script setup>
 import { isApiRequestCancellation } from './api'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { clearRankCache } from './rankCache.js'
 import Config from './HostConfig.vue'
 import Page from './HostPage.vue'
 import { savePluginConfig } from './api'
@@ -15,12 +16,19 @@ const props = defineProps({
 })
 
 const settingsDialog = ref(false)
+const configDialogMaxWidth = ref('76rem')
+function handleConfigLayout(payload) {
+  configDialogMaxWidth.value = typeof payload?.maxWidth === 'string' && payload.maxWidth.trim()
+    ? payload.maxWidth.trim() : '76rem'
+}
 const savingSettings = ref(false)
 const settingsConfig = ref({})
 const pageKey = ref(0)
 const snackbar = ref({ show: false, message: '', color: 'success' })
 const hostScrollLockClass = 'ar-app-page-host-lock'
 let hostScrollLocked = false
+let disposed = false
+onBeforeUnmount(() => { disposed = true })
 
 function lockHostScroll() {
   if (typeof document === 'undefined' || hostScrollLocked) return
@@ -56,26 +64,32 @@ function openSettings(config = {}) {
 }
 
 async function saveSettings(config) {
+  if (disposed || savingSettings.value) return
+  const owner = { api: props.api, pluginId: props.pluginId, sdk: props.hostSdk }
+  const current = () => !disposed && owner.api === props.api && owner.pluginId === props.pluginId && owner.sdk === props.hostSdk
   savingSettings.value = true
   try {
     await savePluginConfig(props.api, props.pluginId, config)
+    if (!current()) return
+    clearRankCache(props.api, props.pluginId)
     settingsConfig.value = { ...(config || {}) }
     settingsDialog.value = false
     pageKey.value += 1
     snackbar.value = { show: true, message: '设置已保存', color: 'success' }
   } catch (error) {
-    if (isApiRequestCancellation(error)) return
+    if (!current() || isApiRequestCancellation(error)) return
     snackbar.value = {
       show: true,
       message: error?.message || '设置保存失败',
       color: 'error',
     }
   } finally {
-    savingSettings.value = false
+    if (!disposed) savingSettings.value = false
   }
 }
 function handleBack() {
-  if (settingsDialog.value && !savingSettings.value) {
+  if (savingSettings.value) return true
+  if (settingsDialog.value) {
     settingsDialog.value = false
     return true
   }
@@ -88,6 +102,7 @@ defineExpose({ handleBack })
   <div class="ar-app-page" :data-nav-key="navKey" :data-plugin-id="pluginId">
     <Page
       :key="pageKey"
+      :surface="'discovery'"
       :host-sdk="hostSdk"
       :api="api"
       :native-subscribe="nativeSubscribe"
@@ -97,16 +112,21 @@ defineExpose({ handleBack })
       @switch="openSettings"
     />
 
-    <VDialog v-model="settingsDialog" max-width="1160" :persistent="savingSettings">
-      <Config
-        :host-sdk="hostSdk"
-        :api="api"
-        :plugin-id="pluginId"
-        :source-plugin-id="sourcePluginId"
-        :initial-config="settingsConfig"
-        @save="saveSettings"
-        @close="settingsDialog = false"
-      />
+    <VDialog v-model="settingsDialog" :max-width="configDialogMaxWidth" :persistent="savingSettings">
+      <VCard class="ar-app-page__settings-card" rounded="lg" variant="flat">
+        <Config
+          :host-sdk="hostSdk"
+          :api="api"
+          :plugin-id="pluginId"
+          :source-plugin-id="sourcePluginId"
+          :initial-config="settingsConfig"
+          :saving="savingSettings"
+          :show-switch="false"
+          @layout="handleConfigLayout"
+          @save="saveSettings"
+          @close="!savingSettings && (settingsDialog = false)"
+        />
+      </VCard>
     </VDialog>
 
     <VSnackbar v-model="snackbar.show" :color="snackbar.color" timeout="5000">
@@ -119,6 +139,13 @@ defineExpose({ handleBack })
 .ar-app-page {
   width: 100%;
   min-width: 0;
+  overflow: visible;
+}
+
+.ar-app-page__settings-card.ar-app-page__settings-card.ar-app-page__settings-card {
+  background: rgb(var(--v-theme-surface));
+  border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+  min-height: 0;
   overflow: hidden;
 }
 

@@ -262,7 +262,7 @@ class RecommendationRunSupport:
             {
                 "stage": stage_name,
                 "attempt": int(attempt),
-                "reason": str(error)[:240],
+                "reason": _safe_agent_failure_reason(error),
             }
         )
         counter_key = f"{stage_name}_retry_count"

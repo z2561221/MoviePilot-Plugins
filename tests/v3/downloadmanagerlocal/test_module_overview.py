@@ -1,5 +1,6 @@
 """全部模块总览的配置门禁、真实执行、错误隔离与只读性质。"""
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -17,6 +18,7 @@ def overview_fixture(monkeypatch):
     plugin, runtime, adapter, _ = setup_runtime(monkeypatch, name_include="Example")
     plugin._transfer_enabled = True
     plugin._transfer_active = True
+    plugin._fromtorrentpath = str(Path(__file__).parent)
     plugin._iyuu_enabled = True
     plugin._iyuu_token = "fixture"
     plugin._iyuu_downloaders = ["QB"]
@@ -25,7 +27,7 @@ def overview_fixture(monkeypatch):
     plugin._upload_limit_enabled = False
     plugin.downloader_helper = SimpleNamespace(get_configs=lambda: {"QB": SimpleNamespace(type="qbittorrent")})
     diagnostics = {"rename_archive": {"active_failed": 0, "archived": 0, "near_archive": 0, "threshold": 3},
-                   "downloaders": {"to": {"available": True, "type": "qbittorrent"}}}
+                   "downloaders": {"from": {"available": True}, "to": {"available": True, "type": "qbittorrent"}}}
     cards = {"transfer": {"enabled": True, "active": True, "fallback_enabled": True,
                            "today_success": 2, "today_fallback": 1, "success_total": 10},
              "iyuu": {"enabled": True, "today_success": 3, "today_fail": 1, "success_total": 20},

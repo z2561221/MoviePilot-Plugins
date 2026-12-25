@@ -13,6 +13,8 @@ class TaskResult(BaseModel):
     """轻量任务状态与计数。"""
 
     task_id: str = ""
+    cause_counts: dict[str, int] = Field(default_factory=dict)
+    filter_summary: dict = Field(default_factory=dict)
     status: str = "idle"
     mode: str = "iyuu"
     preview: bool = False
@@ -40,6 +42,9 @@ class ResultItem(BaseModel):
 
     state: str
     message: str
+    summary: str = ""
+    reason_label: str = ""
+    retry_tier: str = ""
     source_hash: str = ""
     site: str = ""
     target_hash: str = ""
@@ -50,6 +55,16 @@ class ResultItem(BaseModel):
     stage: str = ""
     reason_code: str = ""
     recorded_at: float = 0
+    result_id: str = ""
+    cause_category: str = ""
+    action_hint: str = ""
+    http_status: int | None = None
+    response_kind: str = ""
+    business_code: str = Field(default="", max_length=64)
+    retry_at: float | None = None
+    retry_state: str = ""
+    failure_count: int = 0
+    related_result_id: str = ""
 
 
 class HistoryPage(BaseModel):
@@ -70,11 +85,36 @@ class ResultCounts(BaseModel):
     skipped: int = 0
 
 
+class ReasonGroup(BaseModel):
+    """按整轮结果和摘要归组，点击时使用同一筛选条件。"""
+
+    state: str
+    reason: str
+    count: int
+
+
+class ResultBreakdown(BaseModel):
+    """整轮处理结果按短原因和原始重试档位独立归组。"""
+
+    state: str
+    reason: str
+    tier: str
+    count: int
+
+
 class ResultPage(BaseModel):
     """当前任务结果的分页视图。"""
 
     task_id: str
+    cause_counts: dict[str, int] = Field(default_factory=dict)
+    filter_summary: dict = Field(default_factory=dict)
     items: list[ResultItem] = Field(default_factory=list)
+    sites: list[str] = Field(default_factory=list)
+    reason_groups: list[ReasonGroup] = Field(default_factory=list)
+    breakdown: list[ResultBreakdown] = Field(default_factory=list)
+    reason_counts: dict[str, int] = Field(default_factory=dict)
+    site_counts: dict[str, int] = Field(default_factory=dict)
+    state_counts: dict[str, int] = Field(default_factory=dict)
     total: int = 0
     task: TaskResult = Field(default_factory=TaskResult)
     counts: ResultCounts = Field(default_factory=ResultCounts)

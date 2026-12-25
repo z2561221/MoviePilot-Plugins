@@ -1,13 +1,22 @@
 """通用辅助铺种的协议、任务、文件核验与恢复回归。"""
 
 import hashlib
+import os
 import threading
 from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from app.plugins.downloadmanagerlocal.service import iyuu, pieces, recheck, reseed
+from app.plugins.downloadmanagerlocal.service import (
+    iyuu,
+    notification_format,
+    pieces,
+    recheck,
+    reseed,
+)
 from app.plugins.downloadmanagerlocal.utils import torrent_adapter
 from app.plugins.downloadmanagerlocal.utils.config import (
     PLUGIN_CONFIG_DEFAULTS,
@@ -50,7 +59,7 @@ def environment(monkeypatch):
     plugin.iyuu_helper = SimpleNamespace(ensure_ready=lambda: (True, ""))
     plugin.get_data = lambda key=None: deepcopy(stored.get(key))
     plugin.save_data = lambda key, value: stored.__setitem__(key, deepcopy(value))
-    plugin.get_config = lambda: {}
+    plugin.get_config = dict
     plugin.update_config = Mock()
     for name in ("get_hash", "get_save_path", "get_label", "get_torrent_size", "get_category"):
         setattr(plugin, name, getattr(torrent_adapter, name))
@@ -100,6 +109,46 @@ def execute(environment, preview=False):
     args, kwargs = environment.jobs[-1]
     args[2](**kwargs["func_kwargs"])
     return reseed.status(environment.plugin), reseed.results(environment.plugin, task["task_id"])
+
+
+@pytest.mark.parametrize(("outcome", "notify", "icon"), [
+    ("empty", True, ""), ("added", False, ""), ("added", True, "✅"),
+    ("failed", True, "⚠️"), ("exception", True, "❌"), ("stopped", True, "⏹"),
+])
+def test_settled_reseed_notification(environment, monkeypatch, outcome, notify, icon):
+    from app.sdk.services import ServiceConfigHelper
+
+    monkeypatch.setattr(notification_format, "supports_rich_plugin_notice", lambda: False)
+    messages = []
+    plugin = environment.plugin
+    plugin._iyuu_notify, plugin._notify = notify, not notify
+    plugin.post_message = lambda **msg: messages.append(msg)
+    monkeypatch.setattr(ServiceConfigHelper, "get_notification_configs", lambda: [
+        SimpleNamespace(name="tg", enabled=True, type="telegram", switchs=["插件"])])
+
+    def work(execution):
+        if outcome == "exception":
+            raise ValueError("任务<失败>")
+        if outcome == "failed":
+            for index in range(7):
+                execution.record("failed", f"错误<{index}>", provider="pieces")
+        elif outcome != "empty":
+            execution.record("added", "新增", site={"name": "A&B"}, provider="pieces")
+            if outcome == "stopped":
+                execution.cancel.set()
+
+    monkeypatch.setattr(reseed, "_run_sources", work)
+    task, _ = execute(environment)
+    reseed.run(plugin, task["task_id"])
+    if not icon:
+        assert not messages
+        return
+    assert len(messages) == 2 and messages[0]["title"].startswith(icon)
+    assert "<blockquote expandable>" in messages[0]["text"]
+    if outcome == "failed":
+        assert "错误&lt;4&gt;" in messages[0]["text"] and "错误&lt;5&gt;" not in messages[0]["text"]
+    if outcome in {"added", "stopped"}:
+        assert "来源：Pieces" in messages[0]["text"] and "A&amp;B × 1" in messages[0]["text"]
 
 
 def test_pieces_supplements_iyuu_and_forces_verification(environment):
@@ -174,9 +223,11 @@ def test_pieces_failure_counts_only_formal_site_errors(environment, monkeypatch,
     execute(environment, preview=preview)
     assert environment.stored.get('pieces_stats', {}).get('today_fail', 0) == failures
     assert 'iyuu_stats' not in environment.stored
+    if not preview and error:
+        assert environment.stored.get('reseed_empty_matches', {}) == {}
 
 
-@pytest.mark.parametrize(('receipt', 'expected_fail'), [(False, 1), (None, 0)])
+@pytest.mark.parametrize(('receipt', 'expected_fail'), [(False, 2), (None, 0)])
 def test_pieces_rejected_and_uncertain_submissions_are_distinct(environment, receipt, expected_fail):
     """明确拒绝且回读未添加才记失败，未知回执既不算 IYUU 失败也不算 Pieces 成功。"""
     environment.plugin._reseed_max_additions = 1
@@ -184,6 +235,44 @@ def test_pieces_rejected_and_uncertain_submissions_are_distinct(environment, rec
     execute(environment)
     assert environment.stored.get('pieces_stats', {}).get('today_fail', 0) == expected_fail
     assert 'iyuu_stats' not in environment.stored
+
+
+def test_accepted_save_failure_recovers_as_pending_instead_of_permanent_failure(environment):
+    plugin = environment.plugin
+    plugin._reseed_max_additions = 1
+    save = plugin.save_data
+
+    def fail_accepted(key, value):
+        if key == iyuu.IYUU_PENDING_KEY and any(row.get('download_id') for row in value.values()):
+            raise OSError('temporary storage failure')
+        save(key, value)
+
+    plugin.save_data = fail_accepted
+    task, result = execute(environment)
+    assert result['items'][0]['state'] == 'pending'
+    plugin.save_data = save
+    iyuu._resume_iyuu_postprocess(plugin, 0)
+    assert reseed.results(plugin, task['task_id'])['counts']['added'] == 1
+    assert len(environment.additions) == 1
+
+
+@pytest.mark.parametrize('has_row', [False, True])
+def test_reload_restores_unflushed_receipt_without_double_counting(environment, has_row):
+    plugin = environment.plugin
+    task = reseed.start(plugin, 'interrupted-receipt')
+    task.update(status='running', result_count=2 if has_row else 0)
+    plugin.save_data('reseed_task', task)
+    identity = 'a' * 40
+    row = {'state': 'pending', 'target_hash': identity, 'downloader': 'QB', 'stage': 'submission'}
+    if has_row:
+        plugin.save_data('reseed_result_0', {'task_id': task['task_id'], 'items': [row, dict(row)]})
+    item = {'reseed_task_id': task['task_id'], 'downloader': 'QB', 'expected_hash': identity}
+    assert iyuu.record_receipt(plugin, item, 'added', '已添加', 'postprocess', 'postprocess_completed')
+    reseed.recover(plugin)
+    reseed.recover(plugin)
+    result = reseed.results(plugin, task['task_id'])
+    assert result['counts']['added'] == 1
+    assert len([row for row in result['items'] if row['state'] == 'added']) == 1
 
 
 def test_pieces_recovery_counts_confirmed_target_once(environment):
@@ -215,6 +304,25 @@ def test_stats_storage_failure_does_not_resubmit_accepted_seed(environment):
     assert environment.stored['iyuu_pending_postprocess'] == {} and 'iyuu_stats' not in environment.stored
 
 
+def test_reseed_cache_and_stats_cleanup_runs_when_previous_recovery_fails(environment, monkeypatch):
+    """上轮续办恢复异常也必须进入统一缓存和统计收尾。"""
+    from app.plugins.downloadmanagerlocal.service import iyuu_cache
+
+    monkeypatch.setattr(iyuu, "_prepare_iyuu_caches", Mock())
+    monkeypatch.setattr(iyuu, "_resume_iyuu_postprocess", Mock(side_effect=OSError("storage unavailable")))
+    save_caches = Mock()
+    flush_stats = Mock()
+    monkeypatch.setattr(iyuu, "_save_batch_caches", save_caches)
+    monkeypatch.setattr(iyuu, "_flush_iyuu_stats", flush_stats)
+    monkeypatch.setattr(iyuu_cache, "expire_failures", Mock())
+
+    task, _ = execute(environment)
+
+    assert task["status"] == "failed"
+    save_caches.assert_called_once_with(environment.plugin, 0)
+    flush_stats.assert_called_once_with(environment.plugin)
+
+
 def test_all_completed_sources_beyond_500_are_scanned(environment, monkeypatch):
     """自动扫描覆盖超过旧工具上限的完整任务，包括暂停任务。"""
     template = dict(environment.rows[environment.source_hash])
@@ -239,8 +347,13 @@ def test_unverifiable_data_never_adds(environment, monkeypatch, change):
         monkeypatch.setattr(reseed, "request_pieces_torrent", lambda *_: torrent(b"target", name=b"other.mkv"))
     else:
         environment.plugin._iyuu_auto_downloader = "missing-target"
-    task, _ = execute(environment)
-    assert task["failed"] > 0
+    task, result = execute(environment)
+    if change in {"pieces", "layout"}:
+        assert task["failed"] == 0
+        assert result["cause_counts"]["not_applicable"] > 0
+        assert all(row["action_hint"] == "无需处理" for row in result["items"])
+    else:
+        assert task["failed"] > 0
     assert environment.additions == []
 
 
@@ -314,6 +427,65 @@ def test_info_hash_uses_original_dictionary_bytes():
     """非排序 info 字典仍按原始编码计算 hash，避免重编码产生错误身份。"""
     raw = b"d6:pieces20:aaaaaaaaaaaaaaaaaaaa4:name9:movie.mkv6:lengthi5e12:piece lengthi16ee"
     assert pieces.torrent_metadata(b"d4:info" + raw + b"e")["hash"] == hashlib.sha1(raw).hexdigest()
+
+
+def test_transmission_source_scan_requests_torrent_file_on_instance_copy():
+    """TR 的批量 RPC 请求补上 torrentFile，且不改写类级共享列表。"""
+    fields_requested = ["id", "hashString", "percentDone"]
+    instance = SimpleNamespace(_trarg=fields_requested,
+                               get_torrents=Mock(return_value=([SimpleNamespace(percent_done=1)], False)))
+
+    rows = reseed._completed_sources(SimpleNamespace(type="transmission", instance=instance))
+
+    assert len(rows) == 1 and "torrentFile" in instance._trarg
+    assert fields_requested == ["id", "hashString", "percentDone"]
+    assert instance._trarg == [*fields_requested, "torrentFile"]
+
+
+def test_transmission_pieces_metadata_reads_requested_torrent_file(monkeypatch, tmp_path):
+    """TR 请求回传的 torrentFile 可安全定位种子文件并继续 Pieces 指纹核验。"""
+    archive_root = Path(os.environ.get("MP_TEST_ARTIFACTS", tmp_path))
+    archive_root.mkdir(parents=True, exist_ok=True)
+    content = torrent()
+    expected_hash = pieces.torrent_metadata(content)["hash"]
+    plugin = SimpleNamespace(_pieces_torrent_paths="")
+    service = SimpleNamespace(name="TR", type="transmission")
+    source = {"hash": expected_hash, "source_binding": "https://tr.invalid"}
+    execution = SimpleNamespace(plugin=plugin, metadata={})
+
+    with TemporaryDirectory(dir=archive_root, prefix="transmission-") as directory:
+        plugin._pieces_torrent_paths = f"TR={directory}"
+        Path(directory, f"{expected_hash}.torrent").write_bytes(content)
+        row = SimpleNamespace(torrentFile=f"/remote/{expected_hash}.torrent")
+        metadata = reseed._source_metadata(execution, service, source, row)
+
+    assert metadata["hash"] == expected_hash
+
+
+def test_transmission_missing_torrent_file_does_not_poison_pieces_failure_cache(monkeypatch, tmp_path):
+    """字段缺失或属性 KeyError 保留可见跳过结果，但不缓存成空命中。"""
+    class BrokenTorrent:
+        @property
+        def torrent_file(self):
+            raise KeyError("torrentFile")
+
+    plugin = SimpleNamespace(_pieces_torrent_paths=f"TR={tmp_path}", save_data=Mock(), get_data=lambda _: None)
+    execution = SimpleNamespace(
+        plugin=plugin, task={"preview": False}, metadata={}, empty_matches={},
+        stopped=lambda: False, limit_reached=lambda: False,
+        save=Mock(), filtered=Mock(), record=Mock(return_value={}),
+    )
+    source = {"hash": "a" * 40, "source_binding": "https://tr.invalid"}
+    service = SimpleNamespace(name="TR", type="transmission", instance=SimpleNamespace())
+    monkeypatch.setattr(reseed, "_pieces_cached", lambda *_: False)
+    monkeypatch.setattr(reseed, "pieces_hash_url", lambda _: "https://site.invalid/lookup")
+
+    reseed._query_pieces(execution, service, [source], {source["hash"]: BrokenTorrent()},
+                         [{"id": 1, "url": "https://site.invalid", "passkey": "fixture-key"}], {})
+
+    execution.record.assert_called_once()
+    assert "Transmission 未返回种子文件字段" in execution.record.call_args.args[1]
+    plugin.save_data.assert_not_called()
 
 
 @pytest.mark.parametrize("name", [b"../movie", b"/movie", b"..", b"a\\b"])
@@ -775,6 +947,77 @@ def test_history_retention_cleans_only_own_expired_pages(environment, monkeypatc
     assert len(deleted) == 2 and all(key.startswith("reseed_history_") for key in deleted)
 
 
+def test_new_round_cleans_previous_active_result_pages_after_archiving(environment):
+    """新轮次登记后，旧轮活动高页只留在归档键空间。"""
+    execute(environment, preview=True)
+    from app.plugins.downloadmanagerlocal.storage import reseed_history
+    stored = environment.stored
+    previous_task = stored[reseed.TASK_KEY]
+    previous_id = previous_task["task_id"]
+    original = stored["reseed_result_0"]["items"][0]
+    previous_task["result_count"] = 250
+    for page, count in enumerate((100, 100, 50)):
+        stored[f"reseed_result_{page}"] = {
+            "task_id": previous_id,
+            "items": [deepcopy(original) for _ in range(count)],
+        }
+    deleted = []
+    environment.plugin.del_data = lambda key: deleted.append(key) or stored.pop(key, None)
+
+    new_task = reseed.start(environment.plugin, "archive-before-next-round", preview=True)
+
+    assert new_task["task_id"] != previous_id
+    assert stored[reseed.TASK_KEY]["task_id"] == new_task["task_id"]
+    assert all(f"reseed_result_{page}" in deleted for page in range(3))
+    assert all(reseed_history.page_key(previous_id, page) in stored for page in range(3))
+    assert all(f"reseed_result_{page}" not in stored for page in range(3))
+
+
+def test_pieces_scan_does_not_export_metadata_after_addition_limit_is_reached(monkeypatch):
+    execution = SimpleNamespace(
+        stopped=lambda: False,
+        limit_reached=lambda: True,
+        plugin=SimpleNamespace(_pieces_torrent_paths=""),
+        save=lambda _phase: pytest.fail("do not start a Pieces scan after quota exhaustion"),
+    )
+    monkeypatch.setattr(reseed, "_source_metadata", lambda *_: pytest.fail("metadata export must be skipped"))
+
+    reseed._query_pieces(
+        execution, SimpleNamespace(name="QB"),
+        [{"hash": "source", "source_binding": "qb::source"}],
+        {"source": {"hash": "source"}}, [{"id": "1"}], {},
+    )
+
+
+def test_reseed_progress_save_cannot_overwrite_cancelling_status(environment):
+    task, _ = execute(environment, preview=True)
+    stored = environment.stored
+    stored[reseed.TASK_KEY]["status"] = "cancelling"
+    execution = reseed.ReseedRun(environment.plugin, task)
+
+    execution.save("正在导出 Pieces 元数据")
+
+    assert stored[reseed.TASK_KEY]["status"] == "cancelling"
+    assert stored[reseed.TASK_KEY]["phase"] == "正在导出 Pieces 元数据"
+
+
+def test_pieces_retry_deadline_is_saved_before_full_result_page_flush(environment):
+    task, _ = execute(environment)
+    execution = reseed.ReseedRun(environment.plugin, task)
+    site = {"id": 1, "name": "站点A", "url": "https://site.invalid/", "interval": 1}
+    for _ in range(reseed.PAGE_SIZE - 1):
+        execution.record("skipped", "普通跳过")
+
+    row = execution.pieces_failure("HTTP 503", site=site, reason_code="site_unavailable")
+    reseed._cache_pieces_failure(execution, "pieces::retry-boundary", site, row)
+
+    saved = environment.stored["reseed_result_0"]["items"][-1]
+    assert saved["reason_code"] == "site_unavailable"
+    assert saved["retry_at"] is not None, (row, environment.plugin._iyuu_error_caches,
+                                           environment.plugin._iyuu_failure_cache_times)
+    assert saved["retry_at"] > 0
+
+
 @pytest.mark.parametrize(("receipt", "state"), [(False, "failed"), (None, "pending")])
 def test_submission_failure_and_unknown_are_visible_separately(environment, receipt, state):
     """未知提交不落入失败/跳过，明确拒绝独立展示。"""
@@ -782,8 +1025,26 @@ def test_submission_failure_and_unknown_are_visible_separately(environment, rece
     environment.service.instance.add_torrent = Mock(return_value=receipt)
     task, result = execute(environment)
     assert result["items"][0]["state"] == state
-    assert task[state] == 1 and task["skipped"] == 0
+    assert task[state] == (2 if receipt is False else 1) and task["skipped"] == 0
     assert result["items"][0]["downloader"] == "QB"
+
+
+@pytest.mark.parametrize("receipt", [(False, []), False])
+def test_qb_explicit_add_rejection_releases_pending_intent_and_round_quota(environment, receipt):
+    """qB 的假值回执立即失败、清除续办意图并归还本轮新增名额。"""
+    from app.plugins.downloadmanagerlocal.model.state import IYUU_PENDING_KEY
+
+    environment.plugin._reseed_max_additions = 1
+    environment.service.instance.add_torrent = Mock(return_value=receipt)
+
+    task, result = execute(environment)
+
+    assert result["counts"]["failed"] >= 1
+    assert result["counts"]["pending"] == 0
+    assert all(item["reason_code"] == "submission_rejected" for item in result["items"])
+    assert task["submission_count"] == 0 and task["added"] == 0
+    assert environment.stored.get(IYUU_PENDING_KEY, {}) == {}
+    assert environment.service.instance.add_torrent.call_count == 2
 
 
 def test_iyuu_fetch_failure_survives_boolean_return_into_task_results(environment, monkeypatch):
@@ -881,4 +1142,4 @@ def test_failure_expiry_is_formal_only_and_keeps_cooldown(environment, monkeypat
     assert environment.stored[reseed.LIMITS_KEY] == {key: now + 300}
     assert environment.additions == []
     ready.assert_not_called()
-    assert plugin.update_config.call_count == (0 if preview else 1)
+    assert plugin.update_config.call_count == (0 if preview else 2)

@@ -38,28 +38,24 @@ export function normalizeApiError(error, fallback = '备份中心请求失败') 
   return new Error(payload?.message || error?.message || fallback)
 }
 
-export async function getPluginApi(api, pluginId, path) {
-  if (!api?.get) throw new Error('MoviePilot 插件 API 未就绪')
+async function getData(api, pluginId, path, notReady, fallback) {
+  if (!api?.get) throw new Error(notReady)
   try {
     const response = await api.get(pluginApiPath(pluginId, path), {
       feedback: 'silent',
     })
-    return readEnvelopeData(response)
+    return readEnvelopeData(response, fallback)
   } catch (error) {
-    throw normalizeApiError(error)
+    throw normalizeApiError(error, fallback)
   }
 }
 
+export async function getPluginApi(api, pluginId, path) {
+  return getData(api, pluginId, path, 'MoviePilot 插件 API 未就绪', '备份中心请求失败')
+}
+
 export async function getPluginConfig(api, pluginId) {
-  if (!api?.get) throw new Error('MoviePilot 配置 API 未就绪')
-  try {
-    const response = await api.get(pluginApiPath(pluginId, 'config'), {
-      feedback: 'silent',
-    })
-    return readEnvelopeData(response, '备份中心配置读取失败')
-  } catch (error) {
-    throw normalizeApiError(error, '备份中心配置读取失败')
-  }
+  return getData(api, pluginId, 'config', 'MoviePilot 配置 API 未就绪', '备份中心配置读取失败')
 }
 
 export async function postPluginApi(api, pluginId, path, payload = {}) {

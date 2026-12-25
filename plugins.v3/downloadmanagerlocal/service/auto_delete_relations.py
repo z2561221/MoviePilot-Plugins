@@ -47,6 +47,7 @@ def retire_relations(runtime, snapshot, job, originals):
             value = deepcopy(original)
             value["auto_delete_retired"] = {"job_id": job["id"], "target_identity": snapshot.identity}
             store.write(key, value)
+            runtime.relations.pop(key, None)
             retirement["links"].append({"kind": "transfer", "source_downloader": source_name,
                                          "source_hash": source_hash, "target_downloader": snapshot.downloader,
                                          "target_hash": snapshot.hash})
@@ -57,6 +58,10 @@ def retire_relations(runtime, snapshot, job, originals):
                 if hashes:
                     remaining.append({**row, "torrents": hashes})
             store.write(key, remaining)
+            runtime.relations[key] = [
+                {"downloader": row["downloader"], "torrents": deepcopy(row["torrents"])}
+                for row in remaining
+            ]
             retirement["links"].append({"kind": "iyuu", "source_downloader": "", "source_hash": key[5:],
                                          "target_downloader": snapshot.downloader, "target_hash": snapshot.hash})
     with store.lock:

@@ -1,4 +1,4 @@
-"""Agent榜单中心 MoviePilot 能力适配层。"""
+"""榜单中心 MoviePilot 能力适配层。"""
 
 from importlib import import_module
 from typing import Any

@@ -22,6 +22,7 @@ from app.plugins.downloadmanagerlocal.model.auto_delete import (
     Tracker,
     config_values,
 )
+from app.plugins.downloadmanagerlocal.model.auto_delete_policy import rule_fingerprint
 from app.plugins.downloadmanagerlocal.service import auto_delete, auto_delete_config
 from app.plugins.downloadmanagerlocal.service.auto_delete_executor import release_jobs
 from app.plugins.downloadmanagerlocal.service.auto_delete_matcher import match_rule
@@ -88,6 +89,13 @@ class Adapter:
             raise ValueError("任务已重建")
         return current
 
+    def require_paused(self, expected):
+        """逐文件副作用前重读内存任务状态。"""
+        current = self.current(expected)
+        if current is None or not current.paused:
+            raise ValueError("原种子不再处于预期暂停状态")
+        return current
+
     def pause(self, expected):
         """记录暂停调用，不删除数据。"""
         current = self.current(expected)
@@ -111,10 +119,12 @@ class Adapter:
 
 def snapshot(**changes):
     """生成有可信身份、已完成的原生任务。"""
-    return Snapshot(downloader="QB", binding="binding", kind="qbittorrent", hash="a" * 40,
-                    name="Example", added_at=1, save_path="/downloads/Movie", total_bytes=1024 ** 3,
-                    state="uploading", completed=True, ratio=1, seed_seconds=168 * 3600,
-                    upload_bps=5120, tags=["普通"], category="电影", **changes)
+    values = {"downloader": "QB", "binding": "binding", "kind": "qbittorrent", "hash": "a" * 40,
+              "name": "Example", "added_at": 1, "save_path": "/downloads/Movie", "total_bytes": 1024 ** 3,
+              "state": "uploading", "completed": True, "ratio": 1, "seed_seconds": 168 * 3600,
+              "upload_bps": 5120, "tags": ["普通"], "category": "电影"}
+    values.update(changes)
+    return Snapshot(**values)
 
 
 def setup_runtime(monkeypatch, **conditions):
@@ -140,6 +150,21 @@ def test_matcher_boundaries(conditions, expected):
     """截图字段按实际原值判断并包含数值边界。"""
     rule = Rule(downloaders=["QB"], conditions=Conditions(**conditions))
     assert match_rule(rule, snapshot(), 1000).status == expected
+
+
+@pytest.mark.parametrize("state", ["pausedUP", "stoppedUP", "queuedUP", "checkingUP", "seedpending"])
+def test_non_active_seeding_states_do_not_accumulate_low_upload_evidence(monkeypatch, state):
+    """暂停、排队和校验中的零速度不能触发低速连续采样。"""
+    _, runtime, adapter, _ = setup_runtime(monkeypatch, upload_kib_max=10)
+    item = adapter.items["a" * 40]
+    item.state = state
+    item.upload_bps = 0
+
+    runtime.run(now=1000)
+    runtime.run(now=1300)
+
+    assert runtime.samples == {}
+    assert adapter.actions == []
 
 
 @pytest.mark.parametrize(("seed_seconds", "expected"), [(1799, "no_match"), (1800, "match"), (1801, "match")])
@@ -274,6 +299,85 @@ def test_activation_does_not_delete_and_explicit_pending_uses_saved_evidence(mon
     assert adapter.actions == ["pause", "remove"]
 
 
+def test_execution_rechecks_current_formal_rule_priority(monkeypatch):
+    """先前候选失去优先级后，执行器服从最新的正式规则顺序。"""
+    plugin, runtime, adapter, _ = setup_runtime(monkeypatch, name_include="Example")
+    guard = Rule(id="guard", name="优先规则", enabled=False, mode="delete", downloaders=["QB"],
+                 conditions=Conditions(name_include="Example"))
+    runtime.settings.rules.insert(0, guard)
+    plugin.config.update(config_values(runtime.settings, 1))
+    job = runtime.run(now=1000).items[0]
+    auto_delete.activate_rule(plugin, ActivateRequest(expected_revision=1, rule_id="rule",
+                                                      job_ids=[job.id],
+                                                      evidence_versions={job.id: job.evidence_fingerprint},
+                                                      accept_history=True))
+    current = plugin._auto_delete_runtime
+    original_index = current.store.index
+    changed = False
+
+    def enable_higher_priority_rule():
+        """扫描完成后启用较早的正式规则，模拟配置在排队间隙变化。"""
+        nonlocal changed
+        index = original_index()
+        if changed:
+            return index
+        changed = True
+        guard_rule = current.settings.rules[0]
+        guard_rule.enabled = True
+        fingerprint = rule_fingerprint(current.settings, guard_rule, current.bindings([guard_rule]))
+        control = current.store.control()
+        current.store.update_control(lambda value: value.update(
+            config=current.settings.model_dump(mode="json"),
+            approvals={**value["approvals"], "guard": {
+                "revision": guard_rule.revision, "fingerprint": fingerprint, "confirmed_at": 1000,
+            }},
+        ))
+        plugin.config.update(config_values(current.settings, control["revision"]))
+        return index
+
+    current.store.index = enable_higher_priority_rule
+    result = current.run(now=1300)
+
+    assert result.items[0].state == "review"
+    assert adapter.actions == ["pause"]
+
+
+def test_new_candidate_is_blocked_by_protection_added_after_scan(monkeypatch):
+    """新候选进入执行队列前重算规则，扫描后新增的保护规则会阻止暂停。"""
+    plugin, runtime, adapter, _ = setup_runtime(monkeypatch, name_include="Example")
+    guard = Rule(id="guard", name="保护规则", enabled=False, mode="debug", downloaders=["QB"],
+                 conditions=Conditions(name_include="Example"))
+    runtime.settings.rules.insert(0, guard)
+    plugin.config.update(config_values(runtime.settings, 1))
+    original = runtime.run(now=1000).items[0]
+    auto_delete.activate_rule(plugin, ActivateRequest(expected_revision=1, rule_id="rule",
+                                                      job_ids=[original.id],
+                                                      evidence_versions={original.id: original.evidence_fingerprint},
+                                                      accept_history=True))
+    current = plugin._auto_delete_runtime
+    release_jobs(current, [original.id])
+    adapter.items[original.torrent_hash].name = "Old protected sample"
+    fresh = snapshot(hash="b" * 40)
+    adapter.items[fresh.hash] = fresh
+    original_scan = current.scan
+
+    def protect_after_scan(**kwargs):
+        """扫描先产出候选，再模拟保存了一条新的保护规则。"""
+        result = original_scan(**kwargs)
+        current.settings.rules[0].enabled = True
+        current.plugin.config.update(config_values(
+            current.settings, current.store.control()["revision"],
+        ))
+        return result
+
+    current.scan = protect_after_scan
+    result = current.run(now=1300)
+
+    assert result.items == []
+    assert any("受保护" in error for error in result.errors)
+    assert adapter.actions == ["pause"]
+
+
 def test_forged_delete_is_downgraded_and_other_config_preserved(monkeypatch):
     """配置保存不能自报已确认，也不覆盖其他模块字段。"""
     plugin, runtime, _, _ = setup_runtime(monkeypatch, name_include="Example")
@@ -304,6 +408,50 @@ def test_identity_change_prevents_restore(monkeypatch):
     assert results[0]["state"] == "review"
     assert adapter.actions == ["pause"]
     assert job.id in runtime.store.blocks()
+
+
+def test_repeated_release_keeps_terminal_job_released(monkeypatch):
+    """重复解除不能因保护已移除而把 released 终态改回 review。"""
+    _, runtime, adapter, _ = setup_runtime(monkeypatch, seed_hours_min=168)
+    job = runtime.run(now=1000).items[0]
+
+    first = release_jobs(runtime, [job.id])
+    second = release_jobs(runtime, [job.id])
+
+    assert first[0]["state"] == "released"
+    assert second[0]["state"] == "released"
+    assert runtime.store.get(job.id)["state"] == "released"
+    assert job.id not in runtime.store.blocks()
+    assert adapter.actions == ["pause"]
+
+
+def test_release_after_scan_invalidates_the_stale_execution(monkeypatch):
+    """已解除保护的任务不能被扫描时缓存的 approved 摘要重新执行。"""
+    plugin, runtime, adapter, _ = setup_runtime(monkeypatch, name_include="Example")
+    job = runtime.run(now=1000).items[0]
+    auto_delete.activate_rule(plugin, ActivateRequest(expected_revision=1, rule_id="rule",
+                                                      job_ids=[job.id],
+                                                      evidence_versions={job.id: job.evidence_fingerprint},
+                                                      accept_history=True))
+    current = plugin._auto_delete_runtime
+    original_index = current.store.index
+    released = False
+
+    def release_after_index_snapshot():
+        """在执行器拿到 approved 索引后解除该任务保护。"""
+        nonlocal released
+        index = original_index()
+        if not released:
+            released = True
+            assert release_jobs(current, [job.id])[0]["state"] == "released"
+        return index
+
+    current.store.index = release_after_index_snapshot
+    result = current.run(now=1300)
+
+    assert result.items[0].state == "released"
+    assert "remove" not in adapter.actions
+    assert job.id not in current.store.blocks()
 
 
 def test_native_completion_never_uses_downloaded_ever():
@@ -567,6 +715,33 @@ def test_retirement_protects_old_source_but_accepts_new_source(monkeypatch):
     assert not target_retired(plugin, "QB", "a" * 40, source, 1500)
 
 
+def test_same_round_retires_two_children_from_one_iyuu_relation(monkeypatch):
+    """同一母种的两个子种在同轮处理时都必须退出关系。"""
+    from types import SimpleNamespace
+
+    from app.plugins.downloadmanagerlocal.service.auto_delete_relations import (
+        capture_relations,
+        retire_relations,
+    )
+
+    settings = Settings(enabled=True, rules=[])
+    plugin = Plugin(settings)
+    runtime = SimpleNamespace(plugin=plugin, store=AutoDeleteStore(plugin), relations=None)
+    first = "a" * 40
+    second = "d" * 40
+    source = "b" * 40
+    plugin.data["iyuu_" + source] = [{"downloader": "QB", "torrents": [first, second]}]
+    first_snapshot = snapshot(hash=first)
+    first_originals = capture_relations(runtime, first_snapshot)
+    retire_relations(runtime, first_snapshot, {"id": "job-1"}, first_originals)
+    assert plugin.data["iyuu_" + source] == [{"downloader": "QB", "torrents": [second]}]
+
+    second_snapshot = snapshot(hash=second)
+    second_originals = capture_relations(runtime, second_snapshot)
+    retire_relations(runtime, second_snapshot, {"id": "job-2"}, second_originals)
+    assert plugin.data["iyuu_" + source] == []
+
+
 def test_remove_timeout_is_never_automatically_repeated(monkeypatch):
     """发送后超时即便任务实际消失，旧操作也不能在后续扫描重放。"""
     plugin, runtime, adapter, _ = setup_runtime(monkeypatch, name_include="Example")
@@ -583,6 +758,26 @@ def test_remove_timeout_is_never_automatically_repeated(monkeypatch):
     current.run(now=1300)
     current.run(now=1600)
     assert adapter.actions.count("remove") == 1 and current.store.get(job.id)["state"] == "review"
+
+
+def test_unknown_downloader_exception_settles_pausing_job_for_review(monkeypatch):
+    """下载器 SDK 未知异常也必须结束 pausing 中间态并保留保护。"""
+    _, runtime, adapter, _ = setup_runtime(monkeypatch, name_include="Example")
+
+    class UnexpectedDownloaderError(Exception):
+        """模拟宿主 SDK 新增且未列入旧异常白名单的错误。"""
+
+    def fail_pause(_expected):
+        raise UnexpectedDownloaderError("new SDK failure")
+
+    adapter.pause = fail_pause
+    result = runtime.run(now=1300)
+
+    assert result.items[0].state == "review"
+    stored = runtime.store.get(result.items[0].id)
+    assert stored["state"] == "review"
+    assert "new SDK failure" in stored["error"]
+    assert result.items[0].id in runtime.store.blocks()
 
 
 def test_fixed_interval_keeps_anchor_and_manual_sample_does_not_move_it(monkeypatch):

@@ -433,7 +433,10 @@ def test_layer_shortfall_is_refilled_from_other_valid_layers():
 
 def test_discovery_adapter_contains_no_frontend_scraping_path():
     """Provider 只能调用 MoviePilot chain，不得抓取发现页 HTML。"""
-    source = (PLUGIN_DIR / "adapter" / "discovery.py").read_text(encoding="utf-8")
+    source = "\n".join(
+        (PLUGIN_DIR / "adapter" / name).read_text(encoding="utf-8")
+        for name in ("discovery.py", "discovery_providers.py")
+    )
     for forbidden in (
         "BeautifulSoup",
         "selenium",

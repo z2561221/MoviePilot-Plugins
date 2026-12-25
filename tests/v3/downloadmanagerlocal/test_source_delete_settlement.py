@@ -32,8 +32,9 @@ def test_no_targets_finishes_normally_and_does_not_consume_pending_capacity(monk
     _logs["run_one_job"](monkeypatch, runtime, adapter)
     saved = runtime.jobs()[job["id"]]
     assert saved["state"] == "skipped" and saved["error"] == ""
-    assert saved["download_records_done"] == [11]
-    assert adapter.calls == [("download_record", 11)]
+    assert not saved.get("download_records_done")
+    assert not adapter.calls
+    assert saved["skip_reason"] == "关联任务已不存在，无需删除"
     runtime.stop.clear()
     with pytest.raises(DeleteRejected, match="不能重试"):
         runtime.submit(None, job_id=job["id"])

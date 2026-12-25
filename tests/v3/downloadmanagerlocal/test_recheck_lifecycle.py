@@ -197,3 +197,32 @@ def test_error_attempts_survive_snapshot_save_and_remove_at_five():
             assert saved["QB::a"]["attempts"] == attempts
         else:
             assert saved == {}
+
+
+def test_registration_after_empty_snapshot_restarts_exiting_worker(monkeypatch):
+    """空队列判定后登记的任务必须由下一 worker 接续，不能永久留在暂停队列。"""
+    data = {}
+    plugin = _plugin(data)
+    plugin._seed_recheck_running = True
+    stop_event = threading.Event()
+    plugin._seed_recheck_stop_event = stop_event
+    starts = []
+    original_ensure = recheck.ensure_seed_recheck_worker
+
+    def ensure(current):
+        """仅记录退出后的接续，运行中的登记仍执行真实门禁。"""
+        if current._seed_recheck_running:
+            original_ensure(current)
+        else:
+            starts.append(current)
+
+    def register_at_exit(message):
+        """精确注入空快照与 finally 之间的新任务，不依赖线程睡眠。"""
+        if "队列已清空" in message:
+            recheck.register_seed_recheck(plugin, "QB", ["new-hash"], "transfer")
+
+    monkeypatch.setattr(recheck, "ensure_seed_recheck_worker", ensure)
+    monkeypatch.setattr(recheck.logger, "info", register_at_exit)
+    recheck.seed_recheck_loop(plugin, stop_event)
+    assert starts == [plugin]
+    assert "QB::new-hash" in data["seed_recheck_queue"]

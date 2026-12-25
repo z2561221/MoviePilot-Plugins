@@ -9,7 +9,6 @@ from types import SimpleNamespace
 
 import pytest
 
-
 PLUGIN_DIR = Path(
     os.environ.get("DOWNLOADMANAGERLOCAL_PLUGIN_DIR")
     or Path(__file__).resolve().parents[1]
@@ -56,18 +55,16 @@ class FakePlugin:
     _fromtorrentpath = ""
     _iyuu_enabled = False
     _iyuu_token = ""
-    _iyuu_downloaders = []
     _speed_monitor_enabled = True
-    _speed_monitor_downloaders = ["qb-main"]
     _speed_monitor_mode = "manual"
     _speed_monitor_tolerance = 1.5
     _speed_monitor_grace_minutes = 10 / 60
     _speed_monitor_consecutive_abnormal_samples = 2
-    _speed_monitor_manual_speed_bps = {"qb-main": 100.0}
-    _speed_monitor_floor_speed_bps = {}
 
     def __init__(self, downloader, downloader_type="qbittorrent", downloader_id="qb-main"):
         """保存 fake 下载器并初始化空持久化数据。"""
+        self._iyuu_downloaders = []
+        self._speed_monitor_floor_speed_bps = {}
         self.downloader = downloader
         self.downloader_type = downloader_type
         self.downloader_id = downloader_id

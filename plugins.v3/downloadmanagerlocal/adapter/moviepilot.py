@@ -17,7 +17,11 @@ from app.sdk.network import RequestUtils, SitesHelper
 from app.sdk.services import DownloaderHelper
 from app.sdk.utilities import StringUtils
 
-from ..utils.tracker_directory import build_directory
+from ..utils.tracker_directory import (
+    build_directory,
+    matching_site_domain,
+    tracker_host,
+)
 
 try:
     from app.sdk.queries import (
@@ -38,10 +42,35 @@ DownloaderInstance = Qbittorrent | Transmission
 class SiteDownloadError(ValueError):
     """提供脱敏下载错误及站点请求冷却秒数。"""
 
-    def __init__(self, message: str, cooldown: int):
+    def __init__(self, message: str, cooldown: int, *, reason_code="", cause_category="",
+                 http_status=None, response_kind="", business_code="", action_hint=""):
         """保存调用方可执行的冷却期。"""
         super().__init__(message)
         self.cooldown = cooldown
+        from ..utils.reseed_diagnostics import fields
+
+        self.reason_code = reason_code
+        self.diagnostics = fields({
+            "reason_code": reason_code,
+            "cause_category": cause_category,
+            "http_status": http_status,
+            "response_kind": response_kind,
+            "business_code": business_code,
+            "action_hint": action_hint,
+        })
+        for key, value in self.diagnostics.items():
+            setattr(self, key, value)
+
+
+def response_error(content, status=None, cooldown=300, *, site_scope=False):
+    """构造仅含固定文案的响应诊断异常。"""
+    from ..utils.reseed_diagnostics import classify_response
+
+    result = classify_response(content, status)
+    message = result.pop("message")
+    if not site_scope and result["cause_category"] not in {"configuration", "transient"}:
+        cooldown = 0
+    return SiteDownloadError(message, cooldown, **result)
 
 
 def create_downloader_helper() -> DownloaderHelper:
@@ -54,42 +83,9 @@ def get_downloader_service(name: str):
     return create_downloader_helper().get_service(name)
 
 
-def get_downloader_config(name: str):
-    """按名称读取下载器配置对象。"""
-    return create_downloader_helper().get_config(name)
-
-
 def get_downloader_services(name_filters=None):
     """按名称过滤读取下载器服务信息。"""
     return create_downloader_helper().get_services(name_filters=name_filters)
-
-
-def list_qb_completed_torrents(name: str) -> tuple[list[dict], bool]:
-    """列出指定 qBittorrent 中正在做种的已完成任务。"""
-    service = get_downloader_service(name)
-    if not service or service.type != "qbittorrent":
-        raise ValueError("请选择一个可用的 qBittorrent 下载器")
-    if service.instance.is_inactive():
-        raise ValueError("所选 qBittorrent 当前未连接")
-    try:
-        torrents, failed = service.instance.get_torrents()
-    except Exception as error:
-        raise RuntimeError("读取 qBittorrent 已完成任务失败") from error
-    if failed:
-        raise RuntimeError("读取 qBittorrent 已完成任务失败")
-    items = []
-    for torrent in torrents:
-        torrent_hash = str(torrent.get("hash") or "").strip().lower()
-        torrent_name = str(torrent.get("name") or "").strip()
-        try:
-            is_complete = float(torrent.get("progress") or 0) >= 1
-        except (TypeError, ValueError):
-            is_complete = False
-        if torrent_hash and torrent_name and is_complete:
-            items.append({"hash": torrent_hash, "name": torrent_name})
-    items.sort(key=lambda item: item["name"].casefold())
-    limit = 500
-    return items[:limit], len(items) > limit
 
 
 def export_qb_completed_torrent(name: str, torrent_hash: str) -> tuple[dict, bytes]:
@@ -160,11 +156,6 @@ def get_download_history_by_hash(torrent_hash: str):
     return DownloadHistoryOper().get_by_hash(normalized_hash)
 
 
-def get_download_hash_by_fullpath(fullpath: str) -> str:
-    """按媒体文件完整路径反查下载历史 hash。"""
-    return DownloadHistoryOper().get_hash_by_fullpath(fullpath)
-
-
 def list_builtin_sites() -> list:
     """读取 MoviePilot V3 站点数据库中的全部站点。"""
     return SiteOper().list_order_by_pri()
@@ -212,6 +203,73 @@ def list_site_dicts() -> list[dict]:
     return [_site_to_dict(site) for site in list_builtin_sites() if site]
 
 
+def load_iyuu_site_directory():
+    """Resolve official aliases to one configured site, never by display name."""
+    helper = SitesHelper()
+    templates = helper.get_indexsites()
+    if not isinstance(templates, dict):
+        raise TypeError("MP 站点索引不可用")
+    by_host = {}
+    for domain, template in templates.items():
+        if not isinstance(template, dict) or template.get("id") is None:
+            continue
+        for value in (domain, template.get("url")):
+            host = tracker_host(value)
+            if host:
+                by_host.setdefault(host, set()).add(str(template["id"]).casefold())
+    identities = {host: next(iter(values)) if len(values) == 1 else None for host, values in by_host.items()}
+    configured = {}
+    for site in list_site_dicts():
+        if site.get("id") is None or site.get("is_active") is False or not site.get("url"):
+            continue
+        hosts = [tracker_host(site.get(field)) for field in ("domain", "url")]
+        keys = {matching_site_domain(host, identities) for host in hosts if host}
+        site_ids = {identities[key] for key in keys if key is not None}
+        if len(site_ids) == 1 and None not in site_ids:
+            configured.setdefault(next(iter(site_ids)), []).append(site)
+
+    cache = {}
+
+    def resolve(value):
+        alias = matching_site_domain(tracker_host(value), identities)
+        if alias is None:
+            return None, "site_unmapped"
+        identity = identities[alias]
+        candidates = configured.get(identity, ())
+        if identity is None or len(candidates) > 1:
+            return None, "site_ambiguous"
+        if not candidates:
+            return None, "site_unconfigured"
+        if identity not in cache:
+            site = candidates[0]
+            indexer = helper.get_indexer(get_url_domain(site["url"])) or {}
+            cache[identity] = {**indexer, **site, "_iyuu_index_id": identity}
+        return cache[identity], ""
+
+    return resolve
+
+
+def mteam_iyuu_download_url(site: dict, torrent_id: str) -> str:
+    """Build the host's current M-Team recipe for the configured site."""
+    from app.modules.indexer.spider.mtorrent import MTorrentSpider
+
+    try:
+        origin = urlsplit(site["url"])
+        port = origin.port
+    except ValueError:
+        raise SiteDownloadError("馒头 API 域名未确认", 0, reason_code="adapter_incompatible") from None
+    host = tracker_host(site["url"])
+    domain = next((item for item in ("m-team.io", "m-team.cc")
+                   if host == item or host.endswith("." + item)), "")
+    if (not domain or origin.scheme != "https"
+            or origin.username is not None or origin.password is not None or port not in (None, 443)):
+        raise SiteDownloadError("馒头 API 域名未确认", 0, reason_code="adapter_incompatible")
+    if not str(site.get("apikey") or "").strip():
+        raise SiteDownloadError("馒头缺少 API Key", 0, reason_code="site_credentials")
+    spider = MTorrentSpider({**site, "domain": site["url"], "api_domain": f"api.{domain}"})
+    return spider.get_download_url(torrent_id)
+
+
 def list_custom_site_dicts() -> list:
     """V3 站点已统一落库，不再返回独立的自定义站点集合。"""
     return []
@@ -248,7 +306,8 @@ def check_site(domain: str):
     return SitesHelper().check(domain)
 
 
-def download_torrent_content(url: str, cookie=None, ua=None, proxy=None, site_id=None, site_name=""):
+def download_torrent_content(url: str, cookie=None, ua=None, proxy=None, site_id=None, site_name="",
+                             *, inspect_response=False):
     """编码配方交由宿主取内容阶段换票，保留插件原有通知与错误处理。"""
     if url.startswith("["):
         torrent = TorrentInfo(enclosure=url, site=site_id, site_name=site_name,
@@ -262,7 +321,27 @@ def download_torrent_content(url: str, cookie=None, ua=None, proxy=None, site_id
             return None, None, "", [], "换票失败：当前宿主无法获取配方内容"
         content, folder, files, error = result
         return None, content, folder, files, error
-    return TorrentHelper().download_torrent(url=url, cookie=cookie, ua=ua, proxy=proxy)
+    if not inspect_response:
+        return TorrentHelper().download_torrent(url=url, cookie=cookie, ua=ua, proxy=proxy)
+    from app.sdk.config import settings
+
+    client = RequestUtils(cookies=cookie, ua=ua or settings.USER_AGENT,
+                          proxies=settings.PROXY if proxy else None, timeout=25)
+    response = None
+    try:
+        response = client.get_res(url, allow_redirects=False)
+        if response is None:
+            raise SiteDownloadError("站点取种无响应", 300, reason_code="site_unavailable")
+        error = response_error(response.content, response.status_code)
+        if response.status_code != 200 or error.response_kind != "torrent":
+            raise error
+        return None, response.content, "", [], ""
+    except OSError:
+        raise SiteDownloadError("站点取种连接中断", 300, reason_code="site_unavailable") from None
+    finally:
+        if response is not None:
+            response.close()
+        client.close()
 
 
 def native_iyuu_site(site: dict) -> str:
@@ -381,9 +460,9 @@ def request_pieces_torrent(site: dict, torrent_id: str) -> bytes:
             parameters = {} if flux else {"params": {"id": identity, "passkey": site["passkey"]}}
             response = client.get_res(target_url, allow_redirects=False, **parameters)
             if response is not None and response.status_code == 429:
-                from ..service.pieces import retry_after_seconds
+                from ..utils.http import retry_after_seconds
 
-                raise SiteDownloadError("种子下载触发站点限流，等待冷却", retry_after_seconds(response.headers))
+                raise response_error(response.content, 429, retry_after_seconds(response.headers))
             if flux and response is not None and response.status_code in {301, 302, 303, 307, 308}:
                 location = response.headers.get("Location")
                 if not location:
@@ -401,10 +480,11 @@ def request_pieces_torrent(site: dict, torrent_id: str) -> bytes:
                 response = None
                 target_url = next_url
                 continue
-            if response is None or response.status_code != 200:
-                raise SiteDownloadError("站点未返回可用种子文件，请检查下载权限或站点接口兼容性", 300)
-            if not isinstance(response.content, bytes) or not response.content or len(response.content) > 16 * 1024 * 1024:
-                raise ValueError("目标种子文件为空或超过大小限制")
+            if response is None:
+                raise SiteDownloadError("站点下载无响应", 300, reason_code="site_unavailable")
+            error = response_error(response.content, response.status_code)
+            if response.status_code != 200 or error.response_kind != "torrent":
+                raise error
             return response.content
         raise SiteDownloadError("种子下载重定向次数超限", 300)
     finally:

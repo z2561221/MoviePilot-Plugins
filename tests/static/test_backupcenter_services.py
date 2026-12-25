@@ -11,6 +11,7 @@ import weakref
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path
+from threading import Event, RLock, Thread, current_thread
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -159,6 +160,10 @@ scheduler_module = _load(
 operation_log_module = _load(
     f"{PACKAGE_NAME}.service.operation_log_service",
     PLUGIN_DIR / "service" / "operation_log_service.py",
+)
+application_module = _load(
+    f"{PACKAGE_NAME}.service.application_service",
+    PLUGIN_DIR / "service" / "application_service.py",
 )
 
 
@@ -1675,6 +1680,183 @@ def test_restore_payload_json_is_parsed_once_and_next_request_is_fresh(tmp_path,
     assert plugin.plugin_records == {"PluginA": {}, "PluginB": {"kept": 2}}
 
 
+@pytest.mark.parametrize("competing_action", ["delete", "automatic"])
+def test_export_materialization_blocks_delete_and_automatic_pruning(tmp_path, monkeypatch, competing_action):
+    """用事件屏障验证取材锁阻止删除与自动清理，ZIP 完成即释放。"""
+    plugin = _Plugin(tmp_path)
+    backup = backup_module.BackupService(plugin, _service_settings(tmp_path))
+    manifests = [backup.create_backup(backup_model.BackupScope(plugin_settings=True), backup_kind="automatic") for _ in range(2)]
+    source_id = manifests[0]["backup_id"]
+    source_path = backup.get_backup_path(source_id)
+    materializing, release_material, competing_lock = Event(), Event(), Event()
+    completed, failures, exported = Event(), [], []
+    lock = RLock()
+
+    class OperationLock:
+        """记录竞争者已请求同一锁，避免以线程调度或睡眠假装并发。"""
+
+        def __enter__(self):
+            if current_thread().name == "competitor":
+                competing_lock.set()
+            lock.acquire()
+
+        def __exit__(self, *_args):
+            lock.release()
+
+    plugin._operation_lock = OperationLock()
+    plugin._backup_service = backup
+    plugin._operation_log_service = operation_log_module.OperationLogService(plugin)
+    plugin._config = {"auto_backup_scope": {"plugin_settings": True}, "retention_count": 1}
+    plugin.get_backup_password = lambda: ""
+    application = application_module.BackupApplicationService(plugin)
+    monkeypatch.setattr(application, "_plugin_name_map", lambda ids: dict.fromkeys(ids, "示例插件"))
+    original_write = zipfile.ZipFile.write
+
+    def write(archive, filename, *args, **kwargs):
+        """在第一次读取源包文件时阻塞，准确覆盖导出取材窗口。"""
+        if current_thread().name == "exporter" and source_path in Path(filename).parents and not materializing.is_set():
+            materializing.set()
+            assert release_material.wait(5)
+        return original_write(archive, filename, *args, **kwargs)
+
+    def export():
+        """取得完整临时包，保留到竞争操作完成后验证。"""
+        try:
+            exported.append(application.create_export_archive(source_id))
+        except Exception as error:
+            failures.append(error)
+
+    def compete():
+        """在取材期请求删除或创建加自动清理。"""
+        try:
+            if competing_action == "delete":
+                application.delete_backup(source_id)
+            else:
+                application.run_automatic_backup()
+            completed.set()
+        except Exception as error:
+            failures.append(error)
+
+    monkeypatch.setattr(zipfile.ZipFile, "write", write)
+    exporter = Thread(target=export, name="exporter")
+    competitor = Thread(target=compete, name="competitor")
+    exporter.start()
+    try:
+        assert materializing.wait(5)
+        competitor.start()
+        assert competing_lock.wait(5)
+        assert not completed.is_set()
+        assert source_path.is_dir()
+        assert not lock.acquire(blocking=False)
+    finally:
+        release_material.set()
+        exporter.join(5)
+        if competitor.ident is not None:
+            competitor.join(5)
+    assert not exporter.is_alive() and not competitor.is_alive()
+    assert failures == []
+    assert completed.is_set()
+    assert not source_path.exists()
+    archive_path, _ = exported[0]
+    with zipfile.ZipFile(archive_path) as archive:
+        assert archive.testzip() is None
+        assert any(name.endswith("/manifest.public.json") for name in archive.namelist())
+        assert any(name.endswith("/payload.zip") for name in archive.namelist())
+    archive_path.unlink()
+
+
+@pytest.mark.parametrize("failure_stage", ["verification", "manifest", "zip"])
+def test_export_failure_releases_lock_and_removes_partial_archive(tmp_path, monkeypatch, failure_stage):
+    """校验、清单或打包失败均不返回残包，操作锁仍可供下一操作使用。"""
+    plugin = _Plugin(tmp_path)
+    backup = backup_module.BackupService(plugin, _service_settings(tmp_path))
+    manifest = backup.create_backup(backup_model.BackupScope(plugin_settings=True))
+    plugin._operation_lock = RLock()
+    plugin._backup_service = backup
+    application = application_module.BackupApplicationService(plugin)
+
+    def fail(*_args, **_kwargs):
+        """在指定导出阶段注入失败。"""
+        raise RuntimeError("injected export failure")
+
+    if failure_stage == "verification":
+        monkeypatch.setattr(manifest_module.ManifestService, "verify_checksums", fail)
+    elif failure_stage == "manifest":
+        monkeypatch.setattr(manifest_module.ManifestService, "read_json", fail)
+    else:
+        monkeypatch.setattr(zipfile.ZipFile, "write", fail)
+    with pytest.raises(RuntimeError, match="injected export failure"):
+        application.create_export_archive(manifest["backup_id"])
+    assert list(backup.get_backup_root().glob(".backupcenter-export-*.zip")) == []
+    acquired = []
+
+    def next_operation():
+        """由不同线程验证锁已释放，而不是依赖可重入特性。"""
+        with plugin._operation_lock:
+            acquired.append(True)
+
+    thread = Thread(target=next_operation, daemon=True)
+    thread.start()
+    thread.join(5)
+    assert acquired == [True]
+
+
+def test_planned_plugin_data_restore_reuses_transaction_snapshot(tmp_path, monkeypatch):
+    """事务内的独立数据补偿复用既有快照，不再次读取目标现场快照。"""
+    service, _plugin, _system, _configs, _payload, _events = _logical_restore_fixture(
+        tmp_path, monkeypatch, {"plugin_data.json": {"PluginA": [{"key": "new", "value": 2}]}},
+    )
+    reads = []
+    original = service._read_plugin_data_rows
+
+    def read(plugin_id):
+        """区分准备快照与清除数据所必需的键枚举。"""
+        reads.append(plugin_id)
+        return original(plugin_id)
+
+    monkeypatch.setattr(service, "_read_plugin_data_rows", read)
+    service.restore_logical("backup-plan", backup_model.RestoreSelection(plugin_data=True), ["PluginA"])
+    assert reads == ["PluginA", "PluginA"]
+
+
+def test_directory_snapshot_rollback_replaces_file_target_without_residue(tmp_path):
+    """现场目录被失败写入变成文件时，目录补偿恢复快照并清掉回退残片。"""
+    plugin = SimpleNamespace(get_data_path=lambda plugin_id: tmp_path / "live" / plugin_id)
+    service = restore_module.RestoreService(plugin, SimpleNamespace())
+    target = plugin.get_data_path("PluginA")
+    target.parent.mkdir()
+    target.write_text("partial file", encoding="utf-8")
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    (snapshot / "state.txt").write_text("original", encoding="utf-8")
+    service._rollback_plugin_files({"PluginA": snapshot})
+    assert (target / "state.txt").read_text(encoding="utf-8") == "original"
+    assert list(target.parent.glob(".PluginA.*")) == []
+
+
+def test_atomic_directory_publish_failure_restores_previous_target(tmp_path, monkeypatch):
+    """第二次原子发布失败时立即回退原目录，不遗留半份目标。"""
+    directories = sys.modules[f"{PACKAGE_NAME}.service.restore_directories"]
+    target, staged = tmp_path / "PluginA", tmp_path / "staged"
+    target.mkdir()
+    staged.mkdir()
+    (target / "state.txt").write_text("original", encoding="utf-8")
+    (staged / "state.txt").write_text("new", encoding="utf-8")
+    original_replace = directories.os.replace
+
+    def replace(source, destination):
+        """只让暂存目录发布失败，原目录回退仍使用真实原子操作。"""
+        if source == staged:
+            raise OSError("injected publish failure")
+        return original_replace(source, destination)
+
+    monkeypatch.setattr(directories.os, "replace", replace)
+    with pytest.raises(OSError, match="injected publish failure"):
+        directories.RestoreDirectories._replace_directory(staged, target)
+    assert (target / "state.txt").read_text(encoding="utf-8") == "original"
+    assert list(tmp_path.glob(".PluginA.pre-restore-*")) == []
+
+
 @pytest.mark.parametrize("value, expected", [(None, {"old": 1}), ({}, {"old": 1}),
                                                ({"PluginB": []}, {"old": 1}), ({"PluginA": []}, {})])
 def test_restore_plan_distinguishes_missing_empty_and_omitted_plugin(tmp_path, monkeypatch, value, expected):
@@ -1787,3 +1969,186 @@ def test_planned_restore_compensates_each_modified_scope(tmp_path, monkeypatch, 
     for plugin_id in ("PluginA", "PluginB"):
         assert (plugin.get_data_path(plugin_id) / "state.txt").read_text(encoding="utf-8") == f"old-{plugin_id}"
     assert events == ["host", "stop", "emergency", "reload"]
+
+
+@pytest.mark.parametrize("format_version", [2, 3])
+def test_review_export_rejects_unlisted_files_and_preserves_old_packages(tmp_path, format_version):
+    plugin = _Plugin(tmp_path)
+    service = backup_module.BackupService(plugin, _service_settings(tmp_path))
+    manifest = service.create_backup(backup_model.BackupScope(plugin_settings=True))
+    folder = service.get_backup_path(manifest["backup_id"])
+    public = manifest_module.ManifestService.read_json(folder / "manifest.public.json")
+    public["format_version"] = format_version
+    manifest_module.ManifestService.write_json(folder / "manifest.public.json", public)
+    paths = [item.relative_to(folder) for item in folder.rglob("*")
+             if item.is_file() and item.name != "checksums.sha256"]
+    manifest_module.ManifestService.write_checksums(folder, paths)
+    archive, _ = service.create_export_archive(manifest["backup_id"])
+    assert archive.is_file()
+    archive.unlink()
+    (folder / "extra.txt").write_text("SYNTHETIC-UNLISTED", encoding="utf-8")
+    with pytest.raises(manifest_module.ManifestError, match="未校验"):
+        service.verify_backup(manifest["backup_id"])
+    with pytest.raises(manifest_module.ManifestError, match="未校验"):
+        service.create_export_archive(manifest["backup_id"])
+    assert not list(folder.parent.glob(".backupcenter-export-*"))
+
+
+def test_review_export_uses_verified_list_when_file_appears_later(tmp_path, monkeypatch):
+    service = backup_module.BackupService(_Plugin(tmp_path), _service_settings(tmp_path))
+    manifest = service.create_backup(backup_model.BackupScope(plugin_settings=True))
+    original = manifest_module.ManifestService.verify_checksums
+
+    def verify_then_add(root):
+        result = original(root)
+        (root / "late.txt").write_text("LATE-SYNTHETIC", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(manifest_module.ManifestService, "verify_checksums", verify_then_add)
+    archive_path, _ = service.create_export_archive(manifest["backup_id"])
+    with zipfile.ZipFile(archive_path) as archive:
+        assert not any(name.endswith("/late.txt") for name in archive.namelist())
+    archive_path.unlink()
+
+
+@pytest.mark.parametrize("link_kind", ["symlink", "reparse"])
+def test_review_package_rejects_links_before_opening(tmp_path, monkeypatch, link_kind):
+    import stat
+
+    path = tmp_path / "payload.zip"
+    path.write_text("fixture", encoding="utf-8")
+    original = Path.lstat
+
+    def lstat(item, *args, **kwargs):
+        if item == path:
+            return SimpleNamespace(
+                st_mode=stat.S_IFLNK if link_kind == "symlink" else stat.S_IFREG,
+                st_file_attributes=1024 if link_kind == "reparse" else 0,
+            )
+        return original(item, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    monkeypatch.setattr(manifest_module.stat, "FILE_ATTRIBUTE_REPARSE_POINT", 1024, raising=False)
+    with pytest.raises(manifest_module.ManifestError, match="链接|重解析"):
+        manifest_module.ManifestService.checked_path(tmp_path, "payload.zip")
+
+
+@pytest.mark.parametrize("message", [
+    {"outer": [{"PASSWORD": "SYNTHETIC-SENSITIVE"}], "status": "failed"},
+    '{"password":"SYNTHETIC-SENSITIVE","token":"SYNTHETIC-SENSITIVE"}',
+    'error: "password": "SYNTHETIC-SENSITIVE with spaces", operation failed',
+    "error: 'api_key': 'SYNTHETIC-SENSITIVE', operation failed",
+    "Authorization: Bearer SYNTHETIC-SENSITIVE",
+    "Cookie: session=SYNTHETIC-SENSITIVE",
+    "Cookie: a=ordinary; csrf=SYNTHETIC-SENSITIVE; other=value",
+    "https://name:SYNTHETIC-SENSITIVE@example.invalid?q=ok",
+    "https://example.invalid?token=SYNTHETIC-SENSITIVE&ok=yes",
+])
+def test_review_log_redaction_reaches_both_sinks_and_old_records(tmp_path, monkeypatch, message):
+    captured = []
+    monkeypatch.setattr(operation_log_module.logger, "error", captured.append)
+    plugin = _Plugin(tmp_path)
+    service = operation_log_module.OperationLogService(plugin)
+    record = service.record(
+        "manual_backup", "failure", operation_log_module.datetime.now(operation_log_module.timezone.utc),
+        10, message,
+    )
+    assert "SYNTHETIC-SENSITIVE" not in record["message"]
+    assert "SYNTHETIC-SENSITIVE" not in json.dumps(plugin.records["operation_logs"])
+    assert captured and "SYNTHETIC-SENSITIVE" not in captured[0]
+    plugin.records["operation_logs"][0]["message"] = message
+    assert "SYNTHETIC-SENSITIVE" not in service.list_logs()[0]["message"]
+    assert service.sanitize_message("普通错误 failed") == "普通错误 failed"
+
+
+@pytest.mark.parametrize("deleter", [None, lambda key: False])
+def test_review_missing_or_failed_system_delete_is_reported(deleter):
+    host = restore_module.HostAdapter(SimpleNamespace(systemconfig=SimpleNamespace(delete=deleter)))
+    with pytest.raises(restore_module.RestoreServiceError, match="删除"):
+        host.delete_system_setting("new-key")
+
+
+def test_review_new_system_key_preflight_precedes_any_side_effect(tmp_path, monkeypatch):
+    plugin = SimpleNamespace(systemconfig=SimpleNamespace(all=lambda: {"known": 1}))
+    service = restore_module.RestoreService(plugin, SimpleNamespace())
+    payload = restore_module.RestorePayloadPlan(tmp_path, {"new": 2}, None, False, (), ())
+    state = restore_module.RestoreTransaction(payload=payload)
+    calls = []
+    monkeypatch.setattr(service, "_create_host_database_backup", lambda: calls.append("backup"))
+    with pytest.raises(restore_module.RestoreServiceError, match="新增配置键"):
+        service._prepare_restore_transaction(state, backup_model.RestoreSelection(mp_settings=True), [])
+    assert calls == []
+    assert state.modified_scopes == set()
+
+
+@pytest.mark.parametrize("rollback_failed", [True, False])
+def test_review_rollback_material_survives_only_failed_compensation(tmp_path, monkeypatch, rollback_failed):
+    service = restore_module.RestoreService(SimpleNamespace(), SimpleNamespace())
+    rollback_root = tmp_path / ".restore-rollback-fixture"
+    payload = tmp_path / "payload"
+    payload.mkdir()
+    manifest_module.ManifestService.write_json(payload / "manifest.json", {})
+    monkeypatch.setattr(service, "_check_restore_request", lambda *_args: ("backup-fixture", {}, []))
+
+    @contextmanager
+    def payload_directory(*_args, **_kwargs):
+        yield payload
+
+    monkeypatch.setattr(service, "_payload_directory", payload_directory)
+    monkeypatch.setattr(service, "_verify_private_manifest", lambda *_args: None)
+    monkeypatch.setattr(restore_module.RestorePayloadReader, "load", lambda *_args: None)
+
+    def prepare(state, *_args):
+        rollback_root.mkdir()
+        (rollback_root / "old.txt").write_text("OLD-STATE", encoding="utf-8")
+        state.rollback_root = rollback_root
+        state.file_snapshots = {"PluginA": rollback_root}
+        state.result = {"emergency_backup_id": "backup-rescue"}
+        state.modified_scopes.add("files")
+
+    def fail(*_args):
+        raise RuntimeError("injected write failure")
+
+    monkeypatch.setattr(service, "_prepare_restore_transaction", prepare)
+    monkeypatch.setattr(service, "_apply_restore_plan", fail)
+    monkeypatch.setattr(service, "_rollback_restore_state",
+                        lambda **_kwargs: ["插件目录"] if rollback_failed else [])
+    with pytest.raises(restore_module.RestoreServiceError, match="backup-rescue"):
+        service.restore_logical("backup-fixture", backup_model.RestoreSelection(mp_settings=True), [])
+    assert rollback_root.exists() == rollback_failed
+    if rollback_failed:
+        assert (rollback_root / "old.txt").read_text(encoding="utf-8") == "OLD-STATE"
+
+
+def test_review_backup_captures_password_once_per_operation(tmp_path, monkeypatch):
+    plugin = _Plugin(tmp_path)
+    plugin._operation_lock = RLock()
+    plugin._operation_log_service = operation_log_module.OperationLogService(plugin)
+    current = {"password": "old-synthetic", "reads": 0}
+
+    def password():
+        current["reads"] += 1
+        return current["password"]
+
+    def create(scope, **kwargs):
+        current["password"] = "new-synthetic"
+        assert kwargs["password"] == "old-synthetic"
+        return {"backup_id": "backup-password-snapshot"}
+
+    plugin.get_backup_password = password
+    plugin._backup_service = SimpleNamespace(create_backup=create)
+    application = application_module.BackupApplicationService(plugin)
+    payload = SimpleNamespace(
+        target="plugin", plugin_ids=["PluginA"],
+        selection=SimpleNamespace(model_dump=lambda: {"configuration": True, "data": True}),
+    )
+    application.create_backup(payload)
+    assert current == {"password": "new-synthetic", "reads": 1}
+
+
+def test_review_successful_delete_restores_absence():
+    values = {"new": 2}
+    plugin = SimpleNamespace(systemconfig=SimpleNamespace(delete=lambda key: values.pop(key, None)))
+    service = restore_module.RestoreService(plugin, SimpleNamespace())
+    service._rollback_system_settings({"new": (False, None)})
+    assert "new" not in values

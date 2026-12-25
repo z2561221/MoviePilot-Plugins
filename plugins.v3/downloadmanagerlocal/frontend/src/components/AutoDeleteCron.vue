@@ -24,17 +24,17 @@ watch(() => props.modelValue, value => {
 </script>
 <template>
   <div class="dm-auto-cron">
-    <VSelect v-model="preset" :disabled="disabled" :items="choices" label="Cron 可视化周期" variant="outlined" density="compact" hide-details @update:model-value="publish" />
+    <VSelect v-model="preset" :disabled="disabled" :items="choices" label="周期预设" variant="outlined" density="compact" hide-details @update:model-value="publish" />
     <div v-if="preset !== 'custom'" class="dm-auto-cron-time">
       <VSelect v-if="preset === 'weekly'" v-model="day" :disabled="disabled" :items="['周一','周二','周三','周四','周五','周六','周日'].map((title, value) => ({title,value}))" label="星期" variant="outlined" density="compact" hide-details @update:model-value="publish" />
       <VTextField v-if="preset !== 'hourly'" v-model.number="hour" :disabled="disabled" type="number" min="0" max="23" label="时" variant="outlined" density="compact" hide-details @update:model-value="publish" />
       <VTextField v-model.number="minute" :disabled="disabled" type="number" min="0" max="59" label="分" variant="outlined" density="compact" hide-details @update:model-value="publish" />
     </div>
-    <VTextField :model-value="modelValue" :disabled="disabled" label="Cron 表达式 · 上海时间" density="compact" variant="outlined" hint="分 时 日 月 周；周一为 0。可直接编辑任意标准五段表达式。" persistent-hint @update:model-value="emit('update:modelValue', $event)" />
+    <VTextField :model-value="modelValue" :disabled="disabled" label="Cron 表达式" density="compact" variant="outlined" placeholder="0 3 * * *" hide-details @update:model-value="emit('update:modelValue', $event)" />
   </div>
 </template>
 <style scoped>
 .dm-auto-cron { display: grid; gap: 8px; }
-.dm-auto-cron-time { display: flex; gap: 8px; }
-.dm-auto-cron-time > * { min-width: 80px; }
+.dm-auto-cron-time { display: flex; flex-wrap: wrap; gap: 8px; }
+.dm-auto-cron-time > * { min-width: 0; flex: 1 1 80px; }
 </style>

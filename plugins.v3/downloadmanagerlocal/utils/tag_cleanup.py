@@ -1,14 +1,15 @@
 """下载器标签清理的纯判断工具。"""
 
 import re
-from typing import Dict, Iterable, Set
-
+from collections.abc import Iterable
 
 TEMP_TAG_PREFIX = "DML_TMP_"
-LEGACY_TEMP_TAG_PATTERN = re.compile(r"^[A-Za-z0-9]{10}$")
+# Old random tags may be exactly ten alphanumerics; readable word + year labels
+# such as Family2026 are excluded from legacy temporary-tag classification.
+LEGACY_TEMP_TAG_PATTERN = re.compile(r"^(?![A-Za-z]{3,}\d{3,}$)[A-Za-z0-9]{10}$")
 
 
-def normalize_tags(values: Iterable[str]) -> Set[str]:
+def normalize_tags(values: Iterable[str]) -> set[str]:
     """将标签序列标准化为非空字符串集合。"""
     if isinstance(values, str):
         values = values.split(",")
@@ -18,9 +19,9 @@ def normalize_tags(values: Iterable[str]) -> Set[str]:
 def classify_tag(
     tag: str,
     hashes: Iterable[str],
-    torrent_tags_by_hash: Dict[str, Set[str]],
-    managed_tags: Set[str],
-    active_tags: Set[str],
+    torrent_tags_by_hash: dict[str, set[str]],
+    managed_tags: set[str],
+    active_tags: set[str],
     site_prefix: str = "",
 ) -> str:
     """按归属证据将单个标签分类。"""

@@ -5,7 +5,7 @@ import json
 from copy import deepcopy
 
 import pytest
-from app.plugins.backupcenter.model.frontend_assets import (
+from app.plugins.backupcenter.adapter.frontend_assets import (
     LEGACY_ASSETS_PATH,
     federation_assets_path,
 )

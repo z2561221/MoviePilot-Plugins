@@ -5,7 +5,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from app.plugins.downloadmanagerlocal.model.sync_delete import DeleteRejected, mapped_scope, mappings
+from app.plugins.downloadmanagerlocal.model.sync_delete import (
+    DeleteRejected,
+    mapped_scope,
+    mappings,
+)
 from app.plugins.downloadmanagerlocal.service import sync_delete as service
 
 _fixtures = runpy.run_path(str(Path(__file__).with_name("test_sync_delete.py")))

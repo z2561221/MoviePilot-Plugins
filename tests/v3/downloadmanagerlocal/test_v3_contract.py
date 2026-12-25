@@ -27,12 +27,15 @@ def test_all_plugin_routes_declare_concrete_v3_models() -> None:
 
     routes = plugin.get_api()
 
-    assert len(routes) == 45
+    assert len(routes) == 49
     assert {route["path"] for route in routes} == {
+        "/transfer/status",
+        "/transfer/run",
         "/reseed/status",
         "/reseed/history",
         "/reseed/results",
         "/reseed/stop",
+        "/reseed/run",
         "/permissions",
         "/downloaders",
         "/rename_history",
@@ -64,6 +67,7 @@ def test_all_plugin_routes_declare_concrete_v3_models() -> None:
         "/sync_delete/history",
         "/sync_delete/retry",
         "/sync_delete/dismiss",
+        "/sync_delete/dismiss_all",
         "/auto_delete/config",
         "/auto_delete/preview",
         "/auto_delete/run",
@@ -78,6 +82,7 @@ def test_all_plugin_routes_declare_concrete_v3_models() -> None:
         assert route["auth"] == "bear"
         assert route.get("response_model") not in {None, dict, list}
     bare_paths = {
+        "/transfer/status",
         "/sync_delete/options",
         "/sync_delete/history",
         "/permissions",
@@ -132,17 +137,18 @@ def test_json_post_routes_use_pydantic_request_models() -> None:
 
 def test_operation_business_failure_is_single_v3_envelope() -> None:
     """业务失败必须落在顶层 success/message，业务数据只出现一层。"""
+    torrent_hash = "deadbeef" * 5
     plugin = SimpleNamespace(
-        _retry_rename=lambda _hash: {"code": 1, "msg": "记录不存在", "hash": "deadbeef"}
+        _retry_rename=lambda _hash: {"code": 1, "msg": "记录不存在", "hash": torrent_hash}
     )
 
-    response = handlers.api_retry_rename(plugin, "deadbeef")
+    response = handlers.api_retry_rename(plugin, torrent_hash)
 
     assert isinstance(response, schemas.Response)
     assert response.success is False
     assert response.message == "记录不存在"
     assert isinstance(response.data, HashActionResult)
-    assert response.data.hash == "deadbeef"
+    assert response.data.hash == torrent_hash
     dumped = response.model_dump()
     assert set(dumped) == {"success", "message", "data"}
     assert "data" not in dumped["data"]

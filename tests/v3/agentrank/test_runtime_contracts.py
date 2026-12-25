@@ -146,11 +146,14 @@ def test_api_controller_is_split_by_business_responsibility():
 
 
 def test_v3_metadata_version_and_history_are_consistent():
-    """V3 入口、插件清单与仓库索引必须共用当前版本历史。"""
+    """V3 入口、插件清单与仓库索引必须共用中文名称和当前版本历史。"""
+    from app.plugins.agentrank import AgentRank
+
     manifest = json.loads((PLUGIN_DIR / "plugin.json").read_text(encoding="utf-8"))
     package = json.loads((REPO_ROOT / "package.v3.json").read_text(encoding="utf-8"))[
         "AgentRank"
     ]
+    assert package["name"] == manifest["name"] == AgentRank.plugin_name == "榜单中心"
     match = re.search(r'plugin_version\s*=\s*"([^"]+)"', _source("__init__.py"))
     assert match is not None
     version = match.group(1)
@@ -351,6 +354,8 @@ def test_memory_projection_uses_repository_cas_without_agent_side_effects():
     """确认服务只消费已确认提案，并通过仓储事务执行 CAS 投影。"""
     source = _source("service/memory_projection.py")
     repository_source = _source("storage/repository.py")
+    memory_store_source = _source("storage/memory_store.py")
+    profile_store_source = _source("storage/profile_store.py")
     runtime_source = _source("service/runtime.py")
     for contract in (
         "class MemoryProjectionService",
@@ -362,7 +367,17 @@ def test_memory_projection_uses_repository_cas_without_agent_side_effects():
         "projected_memory_item_ids",
         "already_confirmed",
     ):
-        assert contract in source or contract in repository_source
+        assert any(
+            contract in module_source
+            for module_source in (
+                source,
+                repository_source,
+                memory_store_source,
+                profile_store_source,
+            )
+        )
+    assert "expected_revision=current.expected_memory_revision" in memory_store_source
+    assert "expected_memory_revision: int" in profile_store_source
     assert "MemoryProjectionService" in runtime_source
     assert "_atomic_raw_update" in repository_source
     for forbidden_capability in (
@@ -392,9 +407,11 @@ def test_runtime_injects_controlled_tmdb_keyword_resolution():
 def test_discovery_provider_contract_has_global_raw_cap_and_recipe_boundary():
     """发现 Provider 必须保留 45 原始上限与 recipe 观测边界。"""
     source = _source("adapter/discovery.py")
-    assert "DEFAULT_RAW_FETCH_LIMIT = 45" in source
-    assert "class ProviderRequest" in source
-    assert "class MoviePilotProvider" in source
+    request = _source("adapter/discovery_request.py")
+    providers = _source("adapter/discovery_providers.py")
+    assert "DEFAULT_RAW_FETCH_LIMIT = 45" in request
+    assert "class ProviderRequest" in request
+    assert "class MoviePilotProvider" in providers
     assert "request_recipes" in source
     assert "fetch_recommendations" in source
     assert "BeautifulSoup" not in source
@@ -405,7 +422,7 @@ def test_layered_recall_contract_has_fixed_default_quotas_and_minimum_gate():
     """分层召回保留层权重并在排序前执行 10 条门槛。"""
     discovery = _source("adapter/discovery.py")
     candidate = _source("service/candidate.py")
-    recommendation = _source("service/recommendation.py")
+    retrieval = _source("service/recommendation_retrieval.py")
     for layer, quota in {
         '"exact": 25': 25,
         '"relaxed": 10': 10,
@@ -417,7 +434,7 @@ def test_layered_recall_contract_has_fixed_default_quotas_and_minimum_gate():
     assert "def fetch_layered(" in discovery
     assert 'marked["recall_pass"] = recall_pass' in discovery
     assert "DEFAULT_MINIMUM_FROZEN_CANDIDATES = 10" in candidate
-    assert "len(candidates) < minimum_frozen_candidates" in recommendation
+    assert "len(candidates) < minimum_frozen_candidates" in retrieval
 
 
 def test_sidebar_entry_respects_discovery_page_switch():

@@ -52,3 +52,49 @@ test('接口拒绝不重发，旧宿主能回退，返回委托随卸载清理',
  assert.deepEqual(await instances.at(-1).api.get('get'),{legacy:true})
  old.unmount()
 })
+
+test('host entry forwards asynchronous App back handling and applies the resolved consume decision',async()=>{
+ let back,finish,removed=0
+ const Child=vue.defineComponent({setup(_props,{expose}){
+  expose({handleBack:()=>new Promise(resolve=>{finish=resolve})});return()=>null
+ }})
+ const host=sdk({get:async()=>({})},{supports:cap=>cap==='navigation.back',navigation:{onBack:handler=>{back=handler;return()=>removed++}}})
+ const app=renderer.createApp(createHostEntry(Child),{hostSdk:host})
+ app.mount({})
+ try{
+  const result=back()
+  assert.equal(typeof result?.then,'function')
+  finish(true)
+  assert.equal(await result,true)
+ }finally{app.unmount()}
+ assert.equal(removed,1)
+})
+
+test('native layout events cross the host entry with their full payload', async () => {
+ const layouts=[]
+ const Child=vue.defineComponent({emits:['layout'],setup(_props,{emit}){
+  vue.onMounted(()=>emit('layout',{maxWidth:'76rem'}))
+  return()=>null
+ }})
+ const app=renderer.createApp(createHostEntry(Child),{api:{get:async()=>({})},pluginId:'Legacy',onLayout:(...args)=>layouts.push(args)})
+ app.mount({})
+ await tick()
+ assert.deepEqual(layouts,[[{maxWidth:'76rem'}]])
+ app.unmount()
+ const legacy=renderer.createApp(createHostEntry(Child),{api:{get:async()=>({})},pluginId:'Legacy'})
+ legacy.mount({})
+ await tick()
+ legacy.unmount()
+})
+
+test('host entry preserves show_switch default and explicit false for configuration', async () => {
+ for (const value of [undefined, false, true]) {
+  const seen=[]
+  const Child=vue.defineComponent({props:{show_switch:{type:Boolean,default:true}},setup(props){seen.push(props.show_switch);return()=>null}})
+  const app=renderer.createApp(createHostEntry(Child),{api:{get:async()=>({})},pluginId:'Legacy',...(value===undefined?{}:{show_switch:value})})
+  app.mount({})
+  await tick()
+  assert.deepEqual(seen,[value===undefined?true:value])
+  app.unmount()
+ }
+})

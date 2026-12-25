@@ -26,7 +26,7 @@ def get_widget_data(plugin, key=""):
     profile_id = str(config.get("default_profile_id") or "").strip()
     identity = next((item for item in config.get("emby_identities") or []
                      if isinstance(item, dict) and item.get("profile_id") == profile_id), None)
-    payload = {"kind": "list", "title": "Agent榜单中心",
+    payload = {"kind": "list", "title": "榜单中心",
                "subtitle": "尚未选择默认画像", "metrics": [], "items": []}
     if not profile_id or identity is None:
         return payload

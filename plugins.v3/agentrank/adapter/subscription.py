@@ -7,6 +7,13 @@ from app.schemas.types import MediaSource, MediaType
 from ..model.candidate import typed_tmdb_candidate_id
 
 
+def default_subscribe_chain() -> Any:
+    """调用时才解析宿主订阅链，保留模块替换与工厂异常语义。"""
+    from app.chain.subscribe import SubscribeChain
+
+    return SubscribeChain()
+
+
 class SubscriptionAdapter:
     """跨全部用户名读取订阅，并统一转换为 AgentRank 的 TMDB 候选身份。"""
 

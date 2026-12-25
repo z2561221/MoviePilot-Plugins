@@ -1,4 +1,4 @@
-"""Agent榜单中心持久化边界。"""
+"""榜单中心持久化边界。"""
 
 from .repository import AgentRankRepository
 

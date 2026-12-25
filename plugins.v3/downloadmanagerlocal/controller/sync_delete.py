@@ -18,6 +18,7 @@ from ..model.sync_delete_review import (
     review_revision,
 )
 from ..service.coordination import operation_lock
+from ..service.sync_delete import dismiss_all as dismiss_all_records
 from ..service.sync_delete_planner import build_plan
 from ..storage.sync_delete_jobs import DeleteJobStore
 
@@ -56,6 +57,18 @@ class DismissResult(BaseModel):
     state: str = ""
 
 
+class DismissAllRequest(BaseModel):
+    """确认框绑定全量可忽略记录修订，新增记录不能被静默收进批次。"""
+    model_config = ConfigDict(extra="forbid")
+    expected_revisions: dict[str, str] = Field(max_length=1000)
+
+
+class DismissAllResult(BaseModel):
+    """区分已忽略和不可安全忽略的失败记录。"""
+    dismissed: int = 0
+    skipped: int = 0
+
+
 class HistoryResult(BaseModel):
     """分页返回当前实例的同步删除记录。"""
     items: list[dict[str, JsonData]] = Field(default_factory=list)
@@ -64,6 +77,8 @@ class HistoryResult(BaseModel):
     page_size: int = 15
     enabled: bool = False
     worker_running: bool = False
+    dismissible_count: int = 0
+    dismissible_revisions: dict[str, str] = Field(default_factory=dict)
 
 
 class OptionsResult(BaseModel):
@@ -112,7 +127,10 @@ def history(plugin, page: int = 1, page_size: int = 15, pending_only: bool = Fal
         job["review"] = {"revision": review_revision(job), "retry_allowed": not retry_reason,
                          "retry_reason": retry_reason, "dismiss_allowed": not dismiss_reason,
                          "dismiss_reason": dismiss_reason}
-    return HistoryResult(items=rows, total=total, page=page, page_size=page_size,
+    dismissible = DeleteJobStore(plugin).dismissible()
+    return HistoryResult(dismissible_count=len(dismissible),
+                         dismissible_revisions={key: review_revision(job) for key, job in dismissible.items()},
+                         items=rows, total=total, page=page, page_size=page_size,
                          enabled=enabled,
                          worker_running=bool(runtime and not runtime.stop.is_set() and runtime.thread and runtime.thread.is_alive()))
 
@@ -148,6 +166,17 @@ def dismiss(plugin, payload: DismissRequest, token: Annotated[schemas.TokenPaylo
         guard.release()
 
 
+def dismiss_all(plugin, payload: DismissAllRequest, token: Annotated[schemas.TokenPayload, Depends(verify_token)]):
+    """管理员批量忽略未开始记录；回执只表示提醒已关闭。"""
+    _require_admin(token)
+    try:
+        result = dismiss_all_records(plugin, payload.expected_revisions,
+                                     str(getattr(token, "username", "") or "管理员"))
+        return schemas.Response[DismissAllResult](success=True, data=DismissAllResult(**result))
+    except DeleteRejected as error:
+        return schemas.Response[DismissAllResult](success=False, message=str(error), data=DismissAllResult())
+
+
 def routes(plugin) -> list[dict[str, Any]]:
     """沿用插件实例认证 API，所有响应显式声明模型。"""
     return [
@@ -159,6 +188,8 @@ def routes(plugin) -> list[dict[str, Any]]:
          "summary": "获取同步删除历史", "response_model": HistoryResult},
         {"path": "/sync_delete/retry", "endpoint": partial(retry, plugin), "auth": "bear", "methods": ["POST"],
          "summary": "重试未完成的同步删除任务", "response_model": schemas.Response[PlanResult]},
+        {"path": "/sync_delete/dismiss_all", "endpoint": partial(dismiss_all, plugin), "auth": "bear", "methods": ["POST"],
+         "summary": "一键忽略可安全忽略的同步删除记录", "response_model": schemas.Response[DismissAllResult]},
         {"path": "/sync_delete/dismiss", "endpoint": partial(dismiss, plugin), "auth": "bear", "methods": ["POST"],
          "summary": "忽略未开始的同步删除记录并保留历史", "response_model": schemas.Response[DismissResult]},
     ]

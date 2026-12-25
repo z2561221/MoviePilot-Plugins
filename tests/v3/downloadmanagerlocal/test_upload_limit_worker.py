@@ -7,7 +7,6 @@ import threading
 import types
 from pathlib import Path
 
-
 PLUGIN_DIR = Path(
     os.environ.get("DOWNLOADMANAGERLOCAL_PLUGIN_DIR")
     or Path(__file__).resolve().parents[1]
@@ -30,11 +29,11 @@ class FakePlugin:
 
     _enabled = True
     _upload_limit_enabled = True
-    _upload_limit_downloaders = ["QB2"]
-    _upload_limit_downloader_limits_kib = {"QB2": 100}
 
     def __init__(self):
         """初始化 worker 属性与协调次数。"""
+        self._upload_limit_downloaders = ["QB2"]
+        self._upload_limit_downloader_limits_kib = {"QB2": 100}
         self._upload_limit_thread = None
         self._upload_limit_stop_event = None
         self._upload_limit_wake_event = None
@@ -83,7 +82,7 @@ def test_worker_restarts_after_stop_timeout_when_new_start_is_requested():
     assert worker.start_upload_limit_worker(plugin) is True
     assert entered.wait(1)
 
-    assert worker.stop_upload_limit_worker(plugin, join_timeout=0) is True
+    assert worker.stop_upload_limit_worker(plugin, join_timeout=0) is False
     assert worker.start_upload_limit_worker(plugin) is False
     release.set()
 
@@ -94,3 +93,28 @@ def test_worker_restarts_after_stop_timeout_when_new_start_is_requested():
 
     assert plugin.calls >= 2
     worker.stop_upload_limit_worker(plugin)
+
+
+def test_stop_result_reports_timeout_as_still_running():
+    """join 超时后仍存活的协调线程必须返回未停止，供生命周期阻止竞争实例。"""
+    worker = _load("service.upload_limit_worker")
+    plugin = FakePlugin()
+    entered = threading.Event()
+    release = threading.Event()
+
+    def coordinate():
+        """阻塞当前一轮直到测试放行。"""
+        entered.set()
+        release.wait(5)
+
+    plugin._coordinate_upload_limits = coordinate
+    assert worker.start_upload_limit_worker(plugin) is True
+    assert entered.wait(1)
+
+    try:
+        assert worker.stop_upload_limit_worker(plugin, join_timeout=0.01) is False
+        assert worker.is_upload_limit_worker_running(plugin) is True
+    finally:
+        release.set()
+        assert worker.stop_upload_limit_worker(plugin, join_timeout=1) is True
+    assert worker.is_upload_limit_worker_running(plugin) is False

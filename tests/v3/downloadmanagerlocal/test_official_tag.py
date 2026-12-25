@@ -109,6 +109,63 @@ def test_labels_in_add_request(monkeypatch, kind, operation, site, enabled, expe
     assert ("保种" in labels) is (operation == "transfer")
 
 
+@pytest.mark.parametrize(("receipt", "expected"), [
+    ((False, []), False), (False, False), (None, None),
+    ((True, []), "h1"), ((True, ["h1"]), "h1"), ("h1", "h1"),
+])
+def test_iyuu_qb_add_receipt_is_normalized_before_confirmation_poll(monkeypatch, receipt, expected):
+    """qB 的拒绝元组不能因 tuple 恒真而进入标签轮询，成功 hash 可直接确认。"""
+    import threading
+
+    plugin = SimpleNamespace(_iyuu_labelsafterseed="辅种", _seed_skipverify=False,
+                             _event=threading.Event(), _tag_official_enabled=False)
+    downloader = Mock()
+    downloader.add_torrent.return_value = receipt
+    downloader.get_torrents.return_value = ([{"hash": "h1"}], None)
+    service = SimpleNamespace(type="qbittorrent", name="dest", instance=downloader)
+    monkeypatch.setattr(iyuu, "create_temporary_tag", lambda _: "temporary")
+    released, forgotten = [], []
+    monkeypatch.setattr(iyuu, "release_temporary_tag", lambda *args: released.append(args))
+    monkeypatch.setattr(iyuu, "forget_temporary_tag", lambda *args: forgotten.append(args))
+
+    result = iyuu.iyuu_download(plugin, service, b"torrent", "/data", "", "site", expected_hash="h1")
+
+    assert result == expected
+    if expected is False or expected is None or receipt == (True, ["h1"]) or receipt == "h1":
+        downloader.get_torrents.assert_not_called()
+    else:
+        downloader.get_torrents.assert_called_once_with(ids=["h1"])
+    accepted = expected not in (False, None)
+    assert not forgotten if accepted else len(forgotten) == 1
+    assert len(released) == (1 if accepted else 0)
+
+
+@pytest.mark.parametrize('broken', [False, True])
+def test_transfer_does_not_drop_host_anchor_or_guess_after_tracker_error(monkeypatch, broken):
+    class Row(dict):
+        @property
+        def trackers(self):
+            if broken:
+                raise RuntimeError('tracker unavailable')
+            return [{'url': 'https://a.test/announce', 'tier': 0}]
+
+    plugin = configured()
+    plugin._torrent_tags = ['⏩转种', '辅种']
+    plugin._remainoldtag = plugin._remainoldcat = plugin._seed_skipverify = False
+    plugin._fromdownloader = 'source'
+    plugin.service_info = lambda _: SimpleNamespace(type='qbittorrent')
+    monkeypatch.setattr(site_tag, 'settings', SimpleNamespace(TORRENT_TAG='辅种'))
+    monkeypatch.setattr(site_tag, 'load_tracker_directory', lambda: {'a.test': '观众'})
+    downloader = Mock()
+    downloader.add_torrent.return_value = SimpleNamespace(hashString='h1')
+    service = SimpleNamespace(type='transmission', name='target', instance=downloader)
+    content = bencode({'announce': 'https://a.test/announce', 'info': {'name': 'Target@ADWeb'}})
+    row = Row(name='Target@ADWeb', tracker='https://a.test/announce')
+    assert transfer.download_torrent(plugin, service, content, '/data', row) == 'h1'
+    labels = set(downloader.add_torrent.call_args.kwargs['labels'])
+    assert labels == ({'⏩转种', '辅种'} if broken else {'🏅官种', '辅种'})
+
+
 def test_old_original_and_tracker_conflict(tmp_path, monkeypatch):
     """无下载历史或当前名称已改，仍可从核过 hash 的原种恢复。"""
     plugin = configured()

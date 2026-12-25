@@ -3,6 +3,7 @@
 
 def test_rename_summary_reuses_counts_and_observes_changes(monkeypatch):
     from types import SimpleNamespace
+
     from app.plugins.downloadmanagerlocal.service import diagnostics
 
     records = {"row": {"original_name": "A", "success": False, "reason": "before"}}

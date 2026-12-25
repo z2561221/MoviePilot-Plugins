@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
+import pytest
 from app.plugins.downloadmanagerlocal.controller import handlers
 from app.plugins.downloadmanagerlocal.model import state
 from app.plugins.downloadmanagerlocal.model.state import load_transfer_stats
@@ -99,6 +101,53 @@ def test_overview_uses_persisted_transfer_and_iyuu_totals(monkeypatch) -> None:
     assert updated.cards["iyuu"] == result.cards["iyuu"]
     plugin._iyuu_enabled = False
     assert handlers.api_overview(plugin).cards["pieces"]["enabled"] is False
+
+
+@pytest.mark.parametrize(
+    ("enabled", "transfer_enabled", "source", "target", "path_kind", "titles"),
+    [
+        (True, True, "", "offline", "missing", ["源下载器未配置", "目标下载器不可用", "源种子目录未配置"]),
+        (True, True, "offline", "", "absent", ["源下载器不可用", "目标下载器未配置", "源种子目录不可访问"]),
+        (True, True, "source", "target", "file", ["源种子目录不可访问"]),
+        (True, True, "source", "target", "denied", ["源种子目录不可访问"]),
+        (True, True, "source", "target", "directory", []),
+        (True, False, "", "offline", "denied", []),
+        (False, True, "offline", "", "missing", []),
+    ],
+)
+def test_overview_reports_only_enabled_transfer_blockers(
+    monkeypatch, tmp_path, enabled, transfer_enabled, source, target, path_kind, titles,
+):
+    from app.plugins.downloadmanagerlocal.service import overview
+
+    plugin = FakePlugin()
+    plugin._enabled = enabled
+    plugin._transfer_enabled = transfer_enabled
+    path = tmp_path / "source"
+    if path_kind == "file":
+        path.touch()
+    elif path_kind == "directory":
+        path.mkdir()
+    elif path_kind == "denied":
+        denied = Mock(side_effect=PermissionError)
+        monkeypatch.setattr(overview.os, "scandir", denied)
+    plugin._fromtorrentpath = "" if path_kind == "missing" else str(path)
+    plugin._diagnostics = lambda: {
+        "downloaders": {
+            key: {"configured": bool(name), "name": name, "available": bool(name and name != "offline")}
+            for key, name in (("from", source), ("to", target))
+        }
+    }
+    monkeypatch.setattr(handlers, "get_upload_limit_status", lambda _: {})
+    monkeypatch.setattr(handlers, "_speed_monitor_overview", lambda _: {})
+
+    result = handlers.api_overview(plugin)
+    transfer = next(item for item in result.modules if item.key == "transfer")
+    assert [item["title"] for item in transfer.blockers] == titles
+    assert all(item["detail"] for item in transfer.blockers)
+    assert transfer.state == ("disabled" if not (enabled and transfer_enabled) else "blocked" if titles else "idle")
+    if path_kind == "denied":
+        assert denied.call_count == int(enabled and transfer_enabled)
 
 
 def test_transfer_successes_persist_total_and_fallback_subset(monkeypatch, tmp_path: Path) -> None:

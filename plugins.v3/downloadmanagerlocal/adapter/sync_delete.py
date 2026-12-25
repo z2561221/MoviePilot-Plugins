@@ -18,12 +18,14 @@ from ..model.sync_delete import (
     MAX_TARGETS,
     MEDIA_EXTENSIONS,
     DeleteRejected,
+    DeleteRetryable,
+    DeleteSkipped,
     lines,
     path_text,
     text,
     within,
 )
-from ..utils.torrent_adapter import normalize_torrent
+from ..utils.torrent_adapter import poll_downloader
 
 
 def plain(value) -> dict:
@@ -72,10 +74,10 @@ class SyncDeleteAdapter:
             for candidate in SourcePaths(self.config).equivalents(source):
                 for row in self._histories(search=search, source=candidate):
                     if row["id"] in result and result[row["id"]] != row:
-                        raise DeleteRejected("整理历史身份在查询期间变化")
+                        raise DeleteRetryable("整理历史身份在查询期间变化")
                     result[row["id"]] = row
                     if len(result) > 20000:
-                        raise DeleteRejected("整理历史查询规模过大")
+                        raise DeleteRetryable("整理历史查询规模过大")
             return list(result.values())
         return self._histories(search=search)
 
@@ -92,7 +94,7 @@ class SyncDeleteAdapter:
             if total is None:
                 total = page.total
             if total != page.total or total > 20000:
-                raise DeleteRejected("整理历史查询规模过大或正在变化，请稍后重试")
+                raise DeleteRetryable("整理历史查询规模过大或正在变化，请稍后重试")
             for row in page.items:
                 original = plain(row)
                 value = {key: original.get(key) for key in (
@@ -102,14 +104,14 @@ class SyncDeleteAdapter:
                 for key in ("src_fileitem", "dest_fileitem"):
                     value[key] = packed(original[key]) if original.get(key) else {}
                 if value["id"] in seen:
-                    raise DeleteRejected("整理历史分页出现重复，未形成完整快照")
+                    raise DeleteRetryable("整理历史分页出现重复，未形成完整快照")
                 seen.add(value["id"])
                 result.append(value)
             if not page.has_next:
                 if len(result) != total:
-                    raise DeleteRejected("整理历史未读取完整")
+                    raise DeleteRetryable("整理历史未读取完整")
                 return result
-        raise DeleteRejected("整理历史超过查询上限")
+        raise DeleteRetryable("整理历史超过查询上限")
 
     def download_files(self, torrent_hash: str = "", path: str = "") -> list[dict]:
         """查询全部等价路径，保留原始字段以便按旧 ID 核对状态更新。"""
@@ -124,7 +126,7 @@ class SyncDeleteAdapter:
                 if not isinstance(record_id, int) or isinstance(record_id, bool) or record_id <= 0:
                     raise DeleteRejected("下载文件记录缺少唯一身份")
                 if record_id in result and result[record_id] != row:
-                    raise DeleteRejected("下载文件记录身份在查询期间变化")
+                    raise DeleteRetryable("下载文件记录身份在查询期间变化")
                 result[record_id] = row
                 if len(result) > MAX_TARGETS:
                     raise DeleteRejected("源删除下载文件记录超过单次上限")
@@ -211,7 +213,7 @@ class SyncDeleteAdapter:
                 raise DeleteRejected("实体查询必须使用当前下载源路径")
             parent = Path(root)
             if not parent.is_dir():
-                raise DeleteRejected("本地根目录不可访问，不能判定文件不存在")
+                raise DeleteRetryable("本地根目录不可访问，不能判定文件不存在")
             target = Path(path)
             if not target.resolve().is_relative_to(parent.resolve()):
                 raise DeleteRejected("软链接指向允许目录之外")
@@ -260,7 +262,7 @@ class SyncDeleteAdapter:
             request.pop("identity", None)
             values = self.chain.list_files(FileItem(**request), recursion=False)
             if not isinstance(values, list):
-                raise DeleteRejected("网盘目录查询失败，不能判定目标不存在")
+                raise DeleteRetryable("网盘目录查询失败，不能判定目标不存在")
             result = [packed(item) for item in values]
         if len(result) > MAX_TARGETS:
             raise DeleteRejected("目录内容超过单次操作上限")
@@ -300,42 +302,46 @@ class SyncDeleteAdapter:
             elif PurePosixPath(item_path).suffix.lower() in MEDIA_EXTENSIONS:
                 exact = self.lookup(storage, item_path, root)
                 if exact is None:
-                    raise DeleteRejected("规划期间文件发生变化")
+                    raise DeleteRetryable("规划期间文件发生变化")
                 result.append(dict(exact, root=root))
         return result
 
-    def delete_file(self, snapshot: dict) -> None:
+    def delete_file(self, snapshot: dict) -> str:
         """按快照核对后只删除精确文件；任何回读异常都保留未完成状态。"""
         storage, path, root = (snapshot[key] for key in ("storage", "path", "root"))
         current = self.lookup(storage, path, root)
         if current is None:
-            return
+            return "absent"
         if current["type"] != "file" or current.get("identity") != snapshot.get("identity"):
-            raise DeleteRejected("文件身份已变化，停止旧删除任务")
+            raise DeleteSkipped("文件身份已变化，停止旧删除任务")
         if path == root:
             raise DeleteRejected("不能删除允许目录本身")
         self.check_write()
         if storage == "local":
-            os.unlink(path)
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                return "absent"
         else:
             item = {key: value for key, value in current.items() if key not in {"identity", "root"}}
             self.chain.delete_file(FileItem(**item))
         if self.lookup(storage, path, root) is not None:
-            raise DeleteRejected("删除请求后仍能查到目标，保留待重试")
+            raise DeleteRetryable("删除请求后仍能查到目标，保留待重试")
+        return "deleted"
 
     def torrent(self, downloader: str, torrent_id: str) -> dict | None:
         """查询指定任务及文件清单，区分空列表和下载器错误。"""
         service = self.plugin.service_info(downloader)
         if not service:
-            raise DeleteRejected(f"下载器不可用：{downloader}")
-        response = service.instance.get_torrents(ids=[torrent_id])
-        if not isinstance(response, tuple) or len(response) != 2 or response[1]:
-            raise DeleteRejected(f"下载器查询失败：{downloader}")
-        if not response[0]:
+            raise DeleteRetryable(f"下载器不可用：{downloader}")
+        result = poll_downloader(service.instance, downloader, service.type, ids=[torrent_id])
+        if not result.success:
+            raise DeleteRetryable(f"下载器查询失败：{downloader}")
+        if not result.items:
             return None
-        if len(response[0]) != 1:
+        if len(result.items) != 1:
             raise DeleteRejected("下载任务定位不唯一")
-        torrent = normalize_torrent(response[0][0], downloader, service.type)
+        torrent = result.items[0]
         # 使用实际任务字段与宿主的路径反向映射，不使用当前默认目录猜测。
         save_path = torrent.save_path
         mappings = getattr(getattr(service, "config", None), "path_mapping", None) or []
@@ -361,6 +367,11 @@ class SyncDeleteAdapter:
             raise DeleteRejected("下载任务缺少可核验的 hash 或创建时间")
         return {"downloader": downloader, "id": torrent_id, "hash": torrent.torrent_hash,
                 "save_path": save_path, "files": sorted(set(paths)), "state": torrent.state,
+                "state_category": torrent.state_category, "total_bytes": torrent.total_bytes,
+                "downloaded_bytes": torrent.downloaded_bytes,
+                "complete": (torrent.state_category == "completed" or
+                              text(torrent.state).replace("_", "").replace(" ", "").lower()
+                              in {"stoppedup", "pausedup"}),
                 "identity": [torrent.torrent_hash, torrent.added_at, save_path]}
 
     def prune_local_parents(self, snapshot: dict) -> None:
@@ -388,7 +399,7 @@ class SyncDeleteAdapter:
         if current is None:
             return
         if current["identity"] != task["identity"]:
-            raise DeleteRejected("下载任务已被重建或移动")
+            raise DeleteSkipped("下载任务已被重建或移动")
         self.check_write()
         if text(current["state"]).lower().startswith(("paused", "stopped")):
             return
@@ -401,10 +412,10 @@ class SyncDeleteAdapter:
             if current is None:
                 return
             if current["identity"] != task["identity"]:
-                raise DeleteRejected("暂停期间下载任务身份变化")
+                raise DeleteSkipped("暂停期间下载任务身份变化")
             if text(current["state"]).lower().startswith(("paused", "stopped")):
                 return
-        raise DeleteRejected("下载任务尚未确认暂停，请稍后重试")
+        raise DeleteRetryable("下载任务尚未确认暂停，请稍后重试")
 
     def remove(self, task: dict) -> None:
         """文件已独立处理后移除种子，永远不让下载器整包删除数据。"""
@@ -412,8 +423,8 @@ class SyncDeleteAdapter:
         if current is None:
             return
         if current["identity"] != task["identity"]:
-            raise DeleteRejected("下载任务身份变化")
+            raise DeleteSkipped("下载任务身份变化")
         self.check_write()
         self.plugin.service_info(task["downloader"]).instance.delete_torrents(ids=[task["id"]], delete_file=False)
         if self.torrent(task["downloader"], task["id"]) is not None:
-            raise DeleteRejected("下载任务移除后仍存在")
+            raise DeleteRetryable("下载任务移除后仍存在")

@@ -205,9 +205,9 @@ def test_manual_moviepilot_selection_and_names_are_resolved_under_lock(monkeypat
         get_backup_password=lambda: "",
     )
     controller = BackupCenterApiController(plugin)
-    monkeypatch.setattr(controller, "_plugin_name_map", names)
+    monkeypatch.setattr(controller.application, "_plugin_name_map", names)
     request = api_model.CreateBackupRequest(target="moviepilot", selection={"plugin_settings": True})
-    assert controller._create_backup(request) == {"backup_id": "backup-atomic-selection"}
+    assert controller.application._create_backup(request) == {"backup_id": "backup-atomic-selection"}
 
 
 def test_controller_errors_use_v3_http_message() -> None:

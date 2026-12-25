@@ -7,10 +7,32 @@ const { createRequire } = require('node:module')
 
 const root = path.resolve(__dirname, '../../../plugins.v3/downloadmanagerlocal')
 const packer = import(pathToFileURL(path.join(root, 'frontend/scripts/federationArtifacts.js')).href)
+
+test('active content revision contains mobile folding and compact external toolbar label styles', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'dist/federation.json'), 'utf8'))
+  const css = Object.keys(manifest.files).filter(name => name.endsWith('.css'))
+    .map(name => fs.readFileSync(path.join(root, manifest.path, name), 'utf8')).join('\n')
+  assert.match(css, /\.dm-multiselect \.v-field__input\s*\{[^}]*flex-wrap:\s*nowrap/)
+  assert.match(css, /\.dm-select-chip \.v-chip__content\s*\{[^}]*text-overflow:\s*ellipsis/)
+  assert.match(css, /@container dm-select \(max-width:\s*320px\)/)
+  assert.match(css, /\.dm-ui \.dm-toolbar-switch\s*\{[^}]*gap:\s*6px/)
+  assert.match(css, /\.dm-ui \.dm-toolbar-switch > \.v-switch\s*\{[^}]*flex:\s*0 0 auto/)
+})
 function sandbox() {
   assert(process.env.MP_TEST_ARTIFACTS, 'Set MP_TEST_ARTIFACTS to the task archive')
   return fs.mkdtempSync(path.join(process.env.MP_TEST_ARTIFACTS, 'federation-'))
 }
+
+test('active built Config contains corrected Ref writes and complete positive-cleanup UI', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'dist/federation.json'), 'utf8'))
+  const configFile = Object.keys(manifest.files).find(name => /^__federation_expose_Config-.*\.js$/.test(name))
+  assert(configFile)
+  const bundle = fs.readFileSync(path.join(root, manifest.path, configFile), 'utf8')
+  assert.match(bundle, /form(?:\$\d+)?\.value\[row\.key\] = row\.suggestedValue/)
+  assert.doesNotMatch(bundle, /\bform(?:\$\d+)?\[(?:row\.key|field)\]/)
+  for (const label of ['删种规则', '路径映射', '站点策略', '扫描并清理临时标签', '全选待清理', '修改即时生效']) assert(bundle.includes(label), label)
+  assert.match(bundle, /if \(cleanupSelected\[tagSelectionKey\(group\.name, item\.tag\)\]\)/)
+})
 function payload(folder, revision) {
   const files = {
     'remoteEntry.js': `export const init = () => {}; export const dynamicLoadingCss = () => {}; export const get = () => import('./view-${revision}.mjs');\n`,
@@ -66,7 +88,9 @@ test('shipped Config and Page load through shared Vue and all generated CSS stay
     }
     const forwarding = await import(pathToFileURL(path.join(root, 'dist/assets/remoteEntry.js')).href)
     assert.equal(forwarding.get, remote.get)
-    assert(links.length >= 3)
+    const expectedCss = Object.keys(manifest.files).filter(name => name.endsWith('.css'))
+    assert(expectedCss.length > 0)
+    assert.deepEqual([...new Set(links.map(href => new URL(href).pathname.split('/').at(-1)))].sort(), expectedCss.sort())
     for (const href of links) {
       assert(href.startsWith(new URL('./', entry).href), href)
       assert(fs.existsSync(new URL(href)), href)
@@ -94,7 +118,6 @@ test('shipped Config and Page mount with populated overview without runtime exce
     if (url === 'user/current') return { is_superuser: true, is_active: true }
     if (url.endsWith('/permissions')) return { can_manage: true }
     if (url.endsWith('/overview')) return overview
-    if (url.endsWith('/diagnostics')) return {}
     if (url.endsWith('/upload_limit_status')) return {}
     return []
   }, post: async (...args) => { writes.push(args); throw new Error('Unexpected write') } }
@@ -119,6 +142,7 @@ test('shipped Config and Page mount with populated overview without runtime exce
       app.config.errorHandler = error => errors.push(String(error))
       app.config.warnHandler = warning => warnings.push(warning)
       for (const name of uiNames) app.component(name, { inheritAttrs: false, setup(_props, { attrs, slots }) {
+        if (name === 'VMenu') return () => vue.h(name, attrs, slots.activator?.({ props: {} }))
         return () => vue.h(name, attrs, name === 'VDialog' && !attrs.modelValue ? [] : Object.values(slots).flatMap(slot => slot()))
       } })
       try {

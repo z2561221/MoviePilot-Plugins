@@ -8,7 +8,6 @@ from types import SimpleNamespace
 
 import pytest
 
-
 PLUGIN_DIR = Path(
     os.environ.get("DOWNLOADMANAGERLOCAL_PLUGIN_DIR")
     or Path(__file__).resolve().parents[1]
@@ -131,6 +130,9 @@ def test_poll_result_distinguishes_success_empty_from_api_error():
     tuple_error = adapter.poll_downloader(
         FakeDownloader((None, "authentication failed")), "qb", "qbittorrent"
     )
+    no_response = adapter.poll_downloader(
+        FakeDownloader((None, None)), "qb", "qbittorrent"
+    )
     raised = adapter.poll_downloader(
         FakeDownloader(error=TimeoutError("timeout")), "tr", "transmission"
     )
@@ -141,6 +143,9 @@ def test_poll_result_distinguishes_success_empty_from_api_error():
     assert tuple_error.success is False
     assert tuple_error.items == ()
     assert "authentication failed" in tuple_error.error
+    assert no_response.success is False
+    assert no_response.items == ()
+    assert no_response.error
     assert raised.success is False
     assert "timeout" in raised.error
 

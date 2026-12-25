@@ -5,13 +5,22 @@ from time import time
 
 from ..model.sync_delete import (
     BLOCKS_KEY,
+    MEDIA_EXTENSIONS,
     PLAN_VERSION,
     DeleteRejected,
+    DeleteSkipped,
     fingerprint,
     mapped_scope,
     text,
 )
-from .sync_delete_planner import check_source_download_references, relation_records
+from ..model.sync_delete_review import side_effect_rejection
+from .sync_delete_planner import (
+    check_history_plan,
+    check_sidecar_references,
+    check_source_download_references,
+    relation_records,
+    require_completed_task,
+)
 
 
 class DeleteExecutor:
@@ -29,6 +38,7 @@ class DeleteExecutor:
         self.plan = None
         self.record_ids = set()
         self.source_validator = None
+        self.source_paths = set()
 
     def _check(self):
         """每个原检查点都复验本轮配置及停止信号。"""
@@ -38,12 +48,30 @@ class DeleteExecutor:
         """每个原保存点都确认当前任务状态持久化。"""
         self.runtime.save(self.job)
 
-    def _source_check(self, *, required=False):
+    def _begin_write(self):
+        """写前持久化结果未知标记，外部异常不能被降级为无需处理。"""
+        self._check()
+        self.job["side_effect_operation"] = "external_write_pending"
+        if not self.job.get("side_effects_started"):
+            self.job["side_effects_started"] = True
+            self._save()
+
+    def _source_check(self, *, required=False, target=None):
         """源删除通道复核任务和文件，下载记录不能绕过此通道验证。"""
         if self.source_validator is not None:
-            self.source_validator(self.plugin, self.plan, self.adapter)
+            self.source_validator(self.plugin, self.plan, self.adapter, target=target)
         elif required:
             raise DeleteRejected("下载记录清单缺少源删除通道验证")
+
+    def _check_tasks_complete(self):
+        """实体写入前再次确认任务身份与完成态。"""
+        for task in self.plan["tasks"]:
+            if task["status"] == "removed":
+                continue
+            current = self.adapter.torrent(task["downloader"], task["id"])
+            if current is None or current["identity"] != task["identity"]:
+                raise DeleteSkipped("关联下载任务身份消失或变化，停止旧删除任务")
+            require_completed_task(current)
 
     def _prepare(self):
         """开始处理，复验或生成计划，并在执行实体前保存关联清单。"""
@@ -56,6 +84,7 @@ class DeleteExecutor:
                 raise DeleteRejected("旧事件缺少当前版本或配置快照，不能直接重试")
             self.job["plan"] = self.plan_builder(self.plugin, self.job["event"], self.config, self.adapter)
         self.plan = self.job["plan"]
+        self.source_paths = {item["path"] for item in self.plan["source_files"]}
         if self.plan.get("version") != PLAN_VERSION:
             raise DeleteRejected("旧版本删除计划需人工核验，不能直接重试")
         if self.plan["config_fingerprint"] != fingerprint(self.config):
@@ -72,21 +101,55 @@ class DeleteExecutor:
                 continue
             scope = mapped_scope(scope_path, self.config)
             if self.adapter.lookup("local", scope["local_path"], scope["local"]) is not None:
-                raise DeleteRejected("媒体库路径重新出现，停止旧删除任务")
+                raise DeleteSkipped("媒体库路径重新出现，停止旧删除任务")
         for target in self.plan["cloud_files"] + self.plan["source_files"]:
             current = self.adapter.lookup(target["storage"], target["path"], target["root"])
             if target["status"] in {"deleted", "absent"} and current is not None:
-                raise DeleteRejected("已处理路径出现新文件，停止旧任务重试")
+                raise DeleteSkipped("已处理路径出现新文件，停止旧任务重试")
             if current is not None and current.get("identity") != target.get("identity"):
-                raise DeleteRejected("文件身份已变化，停止旧删除任务")
+                raise DeleteSkipped("文件身份已变化，停止旧删除任务")
         self.record_ids = {record["id"] for record in self.plan["records"]}
+        check_history_plan(self.plan, self.adapter, self.job.get("records_done", ()))
         for target in self.plan["source_files"]:
             if any(row["id"] not in self.record_ids for row in self.adapter.histories(source=target["path"])):
-                raise DeleteRejected("源文件已有其它整理记录引用，停止旧任务重试")
+                raise DeleteSkipped("源文件已有其它整理记录引用，停止旧任务重试")
         check_source_download_references(self.plan, self.adapter)
+        newly_retained_files = False
         for task in self.plan["tasks"]:
-            if task["status"] == "removed" and self.adapter.torrent(task["downloader"], task["id"]) is not None:
-                raise DeleteRejected("已移除的下载任务被重建，停止旧任务重试")
+            current = self.adapter.torrent(task["downloader"], task["id"])
+            if current is None:
+                if task["status"] == "removed":
+                    continue
+                raise DeleteSkipped("关联下载任务消失，身份无法复核")
+            if task["status"] == "removed":
+                raise DeleteSkipped("已移除的下载任务被重建，停止旧任务重试")
+            if current["identity"] != task["identity"]:
+                raise DeleteSkipped("关联下载任务身份已变化，停止旧任务重试")
+            require_completed_task(current)
+            previous_files, current_files = set(task["files"]), set(current["files"])
+            if not previous_files.issubset(current_files):
+                raise DeleteSkipped("关联下载任务文件清单减少，停止旧任务重试")
+            delete_files = set(task.get("delete_files") or ())
+            if not delete_files:
+                delete_files = self.source_paths & previous_files
+            if not delete_files.issubset(current_files):
+                raise DeleteSkipped("待删文件已不属于关联下载任务，停止旧任务重试")
+            remaining = [path for path in current_files - delete_files
+                         if PurePosixPath(path).suffix.lower() in MEDIA_EXTENSIONS
+                         and self.adapter.lookup("local", path, self.adapter.source_root(path)) is not None]
+            newly_retained_files = newly_retained_files or any(
+                path not in previous_files for path in remaining)
+            action = "pause" if remaining or not self.config["sync_delete_torrents"] else task["action"]
+            if task.get("action") == "pause":
+                action = "pause"
+            if task["files"] != sorted(current_files) or task.get("remaining") != len(remaining) or task["action"] != action:
+                task.update(files=sorted(current_files), remaining=len(remaining), action=action)
+                self._save()
+        if newly_retained_files:
+            for task in self.plan["tasks"]:
+                if task["action"] != "pause":
+                    task["action"] = "pause"
+                    self._save()
         if self.plan.get("channel") == "download":
             from .source_delete import check_source_plan
 
@@ -104,9 +167,11 @@ class DeleteExecutor:
         if self.plugin.get_data(BLOCKS_KEY) != blocks:
             raise DeleteRejected("自动任务避让标记保存失败")
         for task in self.plan["tasks"]:
-            self._check()
             if task["status"] != "removed":
+                self._begin_write()
                 self.adapter.pause(task)
+                task["status"] = "paused"
+                self._save()
 
     def _delete_files(self):
         """按原网盘/本地顺序逐文件复核并保存，不合并删除检查点。"""
@@ -114,14 +179,17 @@ class DeleteExecutor:
             for target in self.plan[key]:
                 self._check()
                 if target["status"] not in {"deleted", "absent"}:
-                    if key == "source_files" and any(
-                            row["id"] not in self.record_ids for row in self.adapter.histories(source=target["path"])):
-                        raise DeleteRejected("源文件已有其它整理记录引用，停止删除")
                     if key == "source_files":
-                        check_source_download_references(self.plan, self.adapter)
-                    self._source_check()
-                    self.adapter.delete_file(target)
-                    target["status"] = "deleted"
+                        self._check_tasks_complete()
+                        if self.source_validator is None:
+                            check_source_download_references({**self.plan, "source_files": [target]}, self.adapter)
+                        check_sidecar_references(self.plan, self.adapter, target=target)
+                    check_history_plan(self.plan, self.adapter, self.job.get("records_done", ()),
+                                       source_target=target if key == "source_files" else None)
+                    self._source_check(target=target)
+                    self._begin_write()
+                    outcome = self.adapter.delete_file(target)
+                    target["status"] = outcome if outcome in {"deleted", "absent"} else "deleted"
                     self._save()
 
     def _prune_parents(self):
@@ -139,7 +207,27 @@ class DeleteExecutor:
             if task["status"] == "removed":
                 continue
             if task["action"] == "remove":
+                check_history_plan(self.plan, self.adapter, self.job.get("records_done", ()))
+                current = self.adapter.torrent(task["downloader"], task["id"])
+                if current is None or current["identity"] != task["identity"]:
+                    raise DeleteSkipped("删除前关联任务身份消失或变化，停止删除")
+                require_completed_task(current)
+                delete_files = set(task.get("delete_files") or ())
+                if not delete_files:
+                    delete_files = self.source_paths.intersection(task["files"])
+                if not delete_files.issubset(set(current["files"])):
+                    raise DeleteSkipped("删除前待删文件不再属于关联任务")
+                retained = [path for path in set(current["files"]) - delete_files
+                            if PurePosixPath(path).suffix.lower() in MEDIA_EXTENSIONS
+                            and self.adapter.lookup("local", path, self.adapter.source_root(path)) is not None]
+                if retained:
+                    task.update(files=sorted(current["files"]), remaining=len(retained), action="pause")
+                    self.adapter.pause(task)
+                    task["status"] = "paused"
+                    self._save()
+                    continue
                 self._source_check()
+                self._begin_write()
                 self.adapter.remove(task)
                 task["status"] = "removed"
             else:
@@ -155,6 +243,7 @@ class DeleteExecutor:
             self._source_check(required=True)
             done = self.job.setdefault("download_records_done", [])
             if record["id"] not in done:
+                self._begin_write()
                 self.adapter.mark_download_record_deleted(record)
                 done.append(record["id"])
                 self._save()
@@ -166,7 +255,8 @@ class DeleteExecutor:
             if src not in self.job["sources_marked"]:
                 for record in self.plan["source_record_snapshots"].get(src, []):
                     if self.adapter.lookup("local", src, self.adapter.source_root(src)) is not None:
-                        raise DeleteRejected("已删除源路径出现新文件，保留新下载记录")
+                        raise DeleteSkipped("已删除源路径出现新文件，保留新下载记录")
+                    self._begin_write()
                     self.adapter.mark_download_record_deleted(record)
                 self.job["sources_marked"].append(src)
                 self._save()
@@ -177,6 +267,8 @@ class DeleteExecutor:
             for record in self.plan["records"]:
                 self._check()
                 if record["id"] not in self.job["records_done"]:
+                    check_history_plan(self.plan, self.adapter, self.job.get("records_done", ()))
+                    self._begin_write()
                     self.adapter.delete_record(record)
                     self.job["records_done"].append(record["id"])
                     self._save()
@@ -191,7 +283,7 @@ class DeleteExecutor:
             if task["status"] == "removed" and blocks.get(key, {}).get("job_id") == self.job["id"]:
                 blocks.pop(key, None)
         self.plugin.save_data(BLOCKS_KEY, blocks)
-        self.job.update(state="skipped" if self.plan.get("skip_reason") else "completed", updated_at=time(), error="")
+        self.job.update(state="completed", updated_at=time(), error="")
         self._save()
         self.log.info(f"同步删除{'无需处理' if self.job['state'] == 'skipped' else '完成'} {_log_target(self.job)}："
                       f"{self.plan.get('skip_reason') or _log_result(self.job)}")
@@ -200,6 +292,15 @@ class DeleteExecutor:
         """按原顺序推进阶段，任何失败交还运行队列结算。"""
         self._prepare()
         self._verify_resume()
+        if self.plan.get("skip_reason"):
+            blocks = self.plugin.get_data(BLOCKS_KEY)
+            rejection = side_effect_rejection(self.job, {} if blocks is None else blocks)
+            if rejection:
+                raise DeleteRejected(rejection)
+            self.job.update(state="skipped", skip_reason=self.plan["skip_reason"], error="", updated_at=time())
+            self._save()
+            self.log.info(f"同步删除无需处理 {_log_target(self.job)}：{self.job['skip_reason']}")
+            return
         self._pause_tasks()
         self._delete_files()
         self._prune_parents()

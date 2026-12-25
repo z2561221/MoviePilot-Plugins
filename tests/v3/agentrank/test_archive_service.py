@@ -1,7 +1,9 @@
 """AgentRank archive feedback, restore, and atomic cleanup tests."""
 
 import importlib
+import queue
 import sys
+import threading
 from pathlib import Path
 from types import ModuleType
 
@@ -46,6 +48,37 @@ class FakePlugin:
             self.fail_delete_key = None
             raise RuntimeError("injected delete failure")
         self.data.pop(key, None)
+
+
+def _track_lock_attempt(monkeypatch, repository, thread_name, lock_kind, outcomes):
+    """Record whether one worker acquires or blocks on a shared repository lock."""
+    locks = repository._locks
+    original_lock = locks.lock
+    reported = False
+
+    def tracked_lock(kind, profile_scope=""):
+        lock = original_lock(kind, profile_scope)
+        if threading.current_thread().name != thread_name or kind != lock_kind:
+            return lock
+
+        class LockProbe:
+            def __enter__(self):
+                nonlocal reported
+                acquired = lock.acquire(blocking=False)
+                if not reported:
+                    outcomes.put(("lock", acquired))
+                    reported = True
+                if not acquired:
+                    lock.acquire()
+                return self
+
+            def __exit__(self, exc_type, exc_value, traceback):
+                lock.release()
+                return False
+
+        return LockProbe()
+
+    monkeypatch.setattr(locks, "lock", tracked_lock)
 
 
 def _board(profile_id="alice", username="alice"):
@@ -222,3 +255,199 @@ def test_profile_cleanup_leaves_archive_history_and_global_config_untouched():
     assert "archive:profile:alice" in plugin.data
     assert "run_history:profile:alice" in plugin.data
     assert plugin.data["plugin_global_config"] == {"enabled": True}
+
+
+def test_restore_and_concurrent_ignore_are_serialized(monkeypatch):
+    """恢复期间并发忽略必须在最新榜单上执行并保留两边的结果。"""
+    repository = AgentRankRepository(FakePlugin())
+    repository.save_board(_board())
+    service = ArchiveService(repository)
+    assert service.ignore("alice", "c2").changed is True
+    board_loaded = threading.Event()
+    release_restore = threading.Event()
+    outcomes = queue.Queue()
+    _track_lock_attempt(
+        monkeypatch, repository, "ignorer", "board_archive", outcomes
+    )
+    original_load = repository.load_board
+
+    def pause_restore_read(profile_id):
+        board = original_load(profile_id)
+        if threading.current_thread().name == "restorer":
+            board_loaded.set()
+            if not release_restore.wait(timeout=5):
+                raise TimeoutError("restore read was not released")
+        return board
+
+    monkeypatch.setattr(repository, "load_board", pause_restore_read)
+    results = {}
+    errors = []
+
+    def restore():
+        try:
+            results["restore"] = service.restore("alice", "c2")
+        except BaseException as error:
+            errors.append(error)
+
+    def ignore():
+        try:
+            results["ignore"] = service.ignore("alice", "c1")
+        except BaseException as error:
+            errors.append(error)
+
+    restorer = threading.Thread(target=restore, name="restorer")
+    ignorer = threading.Thread(target=ignore, name="ignorer")
+    restorer.start()
+    assert board_loaded.wait(timeout=5)
+    ignorer.start()
+    lock_outcome = outcomes.get(timeout=5)
+    release_restore.set()
+    restorer.join(timeout=5)
+    ignorer.join(timeout=5)
+
+    assert not restorer.is_alive()
+    assert not ignorer.is_alive()
+    assert errors == []
+    assert lock_outcome == ("lock", False)
+    assert results["restore"].changed is True
+    assert results["ignore"].changed is True
+    assert [item.candidate_id for item in repository.load_board("alice").recommendations] == [
+        "c2",
+        "c3",
+    ]
+    assert [entry.candidate_id for entry in repository.load_archive("alice").entries] == [
+        "c1"
+    ]
+
+
+def test_delete_archive_and_restore_are_serialized(monkeypatch):
+    """归档删除与恢复重叠时只允许先获得锁的一项成功。"""
+    repository = AgentRankRepository(FakePlugin())
+    repository.save_board(_board())
+    service = ArchiveService(repository)
+    assert service.ignore("alice", "c2").changed is True
+    archive_loaded = threading.Event()
+    release_delete = threading.Event()
+    outcomes = queue.Queue()
+    _track_lock_attempt(
+        monkeypatch, repository, "restorer", "board_archive", outcomes
+    )
+    original_load = repository.load_archive
+
+    def pause_delete_read(profile_id):
+        archive = original_load(profile_id)
+        thread_name = threading.current_thread().name
+        if thread_name == "deleter":
+            archive_loaded.set()
+            if not release_delete.wait(timeout=5):
+                raise TimeoutError("archive delete read was not released")
+        elif thread_name == "restorer":
+            outcomes.put(("load", None))
+        return archive
+
+    monkeypatch.setattr(repository, "load_archive", pause_delete_read)
+    results = {}
+    errors = []
+
+    def delete():
+        try:
+            results["delete"] = service.delete_archive("alice", "c2")
+        except BaseException as error:
+            errors.append(error)
+
+    def restore():
+        try:
+            results["restore"] = service.restore("alice", "c2")
+        except BaseException as error:
+            errors.append(error)
+
+    deleter = threading.Thread(target=delete, name="deleter")
+    restorer = threading.Thread(target=restore, name="restorer")
+    deleter.start()
+    assert archive_loaded.wait(timeout=5)
+    restorer.start()
+    first_outcome = outcomes.get(timeout=5)
+    release_delete.set()
+    deleter.join(timeout=5)
+    restorer.join(timeout=5)
+
+    assert not deleter.is_alive()
+    assert not restorer.is_alive()
+    assert errors == []
+    assert first_outcome == ("lock", False)
+    assert results["delete"].changed is True
+    assert results["restore"].changed is False
+    assert [item.candidate_id for item in repository.load_board("alice").recommendations] == [
+        "c1",
+        "c3",
+    ]
+    assert repository.load_archive("alice").entries == []
+
+
+def test_clear_profile_serializes_with_concurrent_profile_and_board_save(monkeypatch):
+    """清理完成后等待中的推荐提交可写入新画像及榜单。"""
+    repository = AgentRankRepository(FakePlugin())
+    repository.save_profile(
+        UserProfile(profile_id="alice", username="alice", summary="old")
+    )
+    repository.save_board(_board())
+    service = ArchiveService(repository)
+    profile_loaded = threading.Event()
+    release_clear = threading.Event()
+    outcomes = queue.Queue()
+    _track_lock_attempt(
+        monkeypatch, repository, "writer", "board_archive", outcomes
+    )
+    original_load = repository.load_profile
+
+    def pause_clear_read(profile_id):
+        profile = original_load(profile_id)
+        if threading.current_thread().name == "clearer":
+            profile_loaded.set()
+            if not release_clear.wait(timeout=5):
+                raise TimeoutError("profile clear read was not released")
+        return profile
+
+    monkeypatch.setattr(repository, "load_profile", pause_clear_read)
+    results = {}
+    errors = []
+
+    def clear():
+        try:
+            results["clear"] = service.clear_profile("alice")
+        except BaseException as error:
+            errors.append(error)
+
+    def save_new_state():
+        try:
+            results["save"] = repository.save_profile_and_board(
+                UserProfile(
+                    profile_id="alice", username="alice", summary="new"
+                ),
+                RecommendationBoard(
+                    profile_id="alice",
+                    username="alice",
+                    run_id="run-new",
+                    status="success",
+                ),
+            )
+        except BaseException as error:
+            errors.append(error)
+
+    clearer = threading.Thread(target=clear, name="clearer")
+    writer = threading.Thread(target=save_new_state, name="writer")
+    clearer.start()
+    assert profile_loaded.wait(timeout=5)
+    writer.start()
+    lock_outcome = outcomes.get(timeout=5)
+    release_clear.set()
+    clearer.join(timeout=5)
+    writer.join(timeout=5)
+
+    assert not clearer.is_alive()
+    assert not writer.is_alive()
+    assert errors == []
+    assert lock_outcome == ("lock", False)
+    assert results["clear"].changed is True
+    assert repository.load_profile("alice").summary == "new"
+    assert repository.load_board("alice").run_id == "run-new"

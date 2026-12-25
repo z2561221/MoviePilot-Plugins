@@ -1,18 +1,26 @@
 <script setup>
 import { isApiRequestCancellation } from './api'
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useDisplay } from 'vuetify'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
   state: { type: Object, required: true },
+  initialMessage: { type: String, default: '' },
 })
 const emit = defineEmits(['update:modelValue', 'pending-change'])
 const { smAndDown } = useDisplay()
 const draft = ref('')
 const localError = ref('')
 const messageList = ref(null)
-const pollTimer = ref(null)
+let pollTimer = null
+let session = 0
+let pollRevision = 0
+
+function captureSession() {
+  const revision = session
+  return () => props.modelValue && revision === session
+}
 
 const messages = computed(() => props.state.conversation.value?.messages || [])
 const commands = computed(() => props.state.conversation.value?.commands || [])
@@ -24,28 +32,23 @@ const canSend = computed(() => draft.value.trim().length > 0 && !sendOperation.v
 const hasPendingMessages = computed(() => messages.value.some(item => ['queued', 'processing'].includes(item.status)))
 
 function stopPolling() {
-  if (pollTimer.value) clearTimeout(pollTimer.value)
-  pollTimer.value = null
+  pollRevision += 1
+  if (pollTimer !== null) clearTimeout(pollTimer)
+  pollTimer = null
 }
 
-async function pollConversation() {
-  if (!props.modelValue || !hasPendingMessages.value) {
-    stopPolling()
-    return
-  }
-  try { await props.state.loadConversation({ markRead: true }) } catch (_) { /* 保留共享可重试错误。 */ }
-  if (!hasPendingMessages.value) {
-    stopPolling()
-    await scrollToEnd()
-    return
-  }
-  pollTimer.value = setTimeout(pollConversation, 1500)
-}
-
-function startPolling() {
+function startPolling(delay = 500) {
   stopPolling()
   if (!hasPendingMessages.value || !props.modelValue) return
-  pollTimer.value = setTimeout(pollConversation, 500)
+  const revision = pollRevision
+  pollTimer = setTimeout(async () => {
+    if (revision !== pollRevision || !props.modelValue) return
+    pollTimer = null
+    try { await props.state.loadConversation({ markRead: true }) } catch (_) { /* 共享状态提供重试。 */ }
+    if (revision !== pollRevision || !props.modelValue) return
+    if (hasPendingMessages.value) startPolling(1500)
+    else await scrollToEnd()
+  }, delay)
 }
 
 function close() {
@@ -59,66 +62,81 @@ function formatTime(value) {
 }
 
 async function scrollToEnd() {
+  const current = captureSession()
   await nextTick()
-  if (messageList.value) messageList.value.scrollTop = messageList.value.scrollHeight
+  if (current() && messageList.value) messageList.value.scrollTop = messageList.value.scrollHeight
 }
 
 async function load() {
-  try {
-    await Promise.all([props.state.loadConversation({ markRead: true }), props.state.loadPendingCenter()])
-    await scrollToEnd()
-    startPolling()
-  } catch (_) {
-    // 共享状态保存可见错误和重试动作。
-  }
+  const current = captureSession()
+  stopPolling()
+  await Promise.allSettled([props.state.loadConversation({ markRead: true }), props.state.loadPendingCenter()])
+  if (!current()) return
+  startPolling()
+  await scrollToEnd()
+}
+
+function handleEnter(event) {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  void send()
 }
 
 async function send() {
-  const value = draft.value.trim()
-  if (!value) return
-  localError.value = ''
-  try {
-    await props.state.sendConversationMessage(value)
-    draft.value = ''
-    emit('pending-change')
-    await scrollToEnd()
-    startPolling()
-  } catch (error) {
-    if (isApiRequestCancellation(error)) return
-    localError.value = error?.message || '消息发送失败，草稿已保留'
-    try { await props.state.loadConversation({ markRead: true }) } catch (_) { /* 对话读取错误由共享状态展示。 */ }
-    await scrollToEnd()
-  }
+  if (!canSend.value || !props.modelValue) return
+  const text = draft.value
+  await submitMessage(() => props.state.sendConversationMessage(text.trim()), text)
 }
 
 async function retryMessage(messageId) {
+  if (props.state.operationState(`conversation:retry:${messageId}`).loading) return
+  await submitMessage(() => props.state.retryConversationMessage(messageId))
+}
+
+async function submitMessage(submit, text) {
+  const current = captureSession()
   localError.value = ''
   try {
-    await props.state.retryConversationMessage(messageId)
+    const result = await submit()
+    if (!current() || !result) return
+    if (text === draft.value) draft.value = ''
     emit('pending-change')
-    await scrollToEnd()
-    startPolling()
   } catch (error) {
-    if (isApiRequestCancellation(error)) return
-    localError.value = error?.message || '重试失败'
+    if (!current() || isApiRequestCancellation(error)) return
+    localError.value = error?.message || (text ? '消息发送失败，草稿已保留' : '重试失败')
     try { await props.state.loadConversation({ markRead: true }) } catch (_) { /* 对话读取错误由共享状态展示。 */ }
+    if (!current()) return
   }
+  startPolling()
+  await scrollToEnd()
 }
 
 async function respondCommand(command, action) {
+  const current = captureSession()
+  if (props.state.operationState(`conversation-command:${command.command_id}`).loading) return
   localError.value = ''
   try {
-    await props.state.respondConversationCommand(command.command_id, action)
-    emit('pending-change')
+    const result = await props.state.respondConversationCommand(command.command_id, action)
+    if (current() && result) emit('pending-change')
   } catch (error) {
-    if (isApiRequestCancellation(error)) return
+    if (!current() || isApiRequestCancellation(error)) return
     localError.value = error?.message || '待执行操作失败'
   }
 }
 
-watch(() => props.modelValue, open => { if (open) load(); else stopPolling() }, { immediate: true })
-watch(() => messages.value.length, () => { if (props.modelValue) scrollToEnd() })
-onUnmounted(stopPolling)
+watch(() => props.modelValue, open => {
+  session += 1
+  stopPolling()
+  if (!open) return
+  localError.value = ''
+  if (!draft.value.trim() && props.initialMessage) draft.value = props.initialMessage
+  void load()
+}, { immediate: true, flush: 'sync' })
+watch(() => messages.value.length, () => { if (props.modelValue) void scrollToEnd() })
+onBeforeUnmount(() => {
+  session += 1
+  stopPolling()
+})
 </script>
 
 <template>
@@ -133,7 +151,7 @@ onUnmounted(stopPolling)
     <VCard class="ar-chat">
       <VToolbar density="compact" class="ar-chat__toolbar">
         <VAvatar color="primary" variant="tonal" size="34" class="ms-3 me-3"><VIcon icon="mdi-forum-outline" /></VAvatar>
-        <div>
+        <div class="ar-chat__heading">
           <div class="ar-chat__title">{{ agentName }}</div>
           <div class="ar-chat__subtitle">{{ props.state.selectedUsername.value || '当前画像' }}</div>
         </div>
@@ -149,7 +167,7 @@ onUnmounted(stopPolling)
       <div ref="messageList" class="ar-chat__messages">
         <VAlert v-if="conversationOperation.error" type="error" variant="tonal" density="compact" class="mb-3">
           {{ conversationOperation.error.message }}
-          <template #append><VBtn variant="text" size="small" @click="props.state.retryOperation('conversation')">重试</VBtn></template>
+          <template #append><VBtn variant="text" size="small" @click="load">重试</VBtn></template>
         </VAlert>
         <div v-if="!messages.length && !conversationOperation.loading" class="ar-chat__empty">
           <VIcon icon="mdi-forum-outline" size="34" color="primary" />
@@ -203,7 +221,7 @@ onUnmounted(stopPolling)
           max-rows="5"
           maxlength="1000"
           hide-details
-          @keydown.enter.exact.prevent="send"
+          @keydown.enter.exact="handleEnter"
         />
         <VBtn icon="mdi-send" color="primary" variant="flat" aria-label="发送消息" :loading="sendOperation.loading" :disabled="!canSend" @click="send" />
       </div>
@@ -218,6 +236,8 @@ onUnmounted(stopPolling)
 :global(.ar-chat-dialog) { width: min(820px, calc(100vw - 32px)); height: min(760px, calc(100dvh - 32px)); max-height: calc(100dvh - 32px); margin: 16px; overflow: hidden; }
 .ar-chat { width: 100%; height: 100%; min-height: 0; max-height: 100%; display: flex; flex-direction: column; overflow: hidden; border-radius: 10px; }
 .ar-chat__toolbar { flex: 0 0 auto; background: rgb(var(--v-theme-surface)); }
+.ar-chat__heading { min-width: 0; }
+.ar-chat__title, .ar-chat__subtitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ar-chat__title { font-size: 15px; font-weight: 700; }
 .ar-chat__subtitle { color: rgba(var(--v-theme-on-surface), .58); font-size: 11px; }
 .ar-chat__messages { flex: 1 1 0; min-height: 0; overflow-y: auto; padding: 16px; }

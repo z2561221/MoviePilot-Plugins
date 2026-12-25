@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import AppPage from './components/AppPage.vue'
 import Config from './components/Config.vue'
 import Dashboard from './components/Dashboard.vue'
@@ -57,7 +57,7 @@ const config = {
   discovery_sources: { douban: true, tmdb_movies: true, tmdb_tv: true, bangumi: true, anilist: true },
   weights,
   minimum_samples: 5,
-  candidate_pool_size: 100,
+  candidate_pool_size: 15,
   confidence_threshold: 0.6,
   action_mode: 'notify',
   interaction_mode: 'auto',
@@ -353,12 +353,21 @@ function previewFeedback(kind, candidateId) {
   }
 }
 
+let completionTimer = null
+function stopPreviewRun() {
+  if (completionTimer !== null) window.clearTimeout(completionTimer)
+  completionTimer = null
+}
+watch(status, stopPreviewRun, { flush: 'sync' })
+onBeforeUnmount(stopPreviewRun)
+
 const api = {
   async get(path, request = {}) { return { success: true, message: '', data: dataFor(path, request.params || {}) } },
   async post(path, payload = {}) {
     if (path.endsWith('refresh')) {
+      stopPreviewRun()
       status.value = 'running'
-      window.setTimeout(() => { status.value = 'success' }, 3500)
+      completionTimer = window.setTimeout(() => { status.value = 'success' }, 3500)
       return { success: true, message: '', data: dataFor('run-progress', payload) }
     }
     if (path.endsWith('feedback')) return { success: true, message: '', data: previewFeedback(payload.kind, payload.candidate_id) }
@@ -422,7 +431,7 @@ const componentProps = computed(() => view.value === 'config'
         <VSelect v-model="status" :items="statuses" label="状态" density="compact" variant="outlined" hide-details />
       </div>
       <div class="preview-stage">
-        <component :is="activeComponent" :key="`${view}-${status}`" v-bind="componentProps" />
+        <component :is="activeComponent" :key="`${view}-${status}`" v-bind="componentProps" plugin-id="AgentRank" />
       </div>
     </VMain>
   </VApp>
@@ -431,7 +440,7 @@ const componentProps = computed(() => view.value === 'config'
 <style>
 html, body, #preview { min-height: 100%; margin: 0; overflow-x: hidden; }
 .preview-main { min-height: 100dvh; background: rgb(var(--v-theme-background)); }
-.preview-controls { position: sticky; top: 0; z-index: 100; display: grid; grid-template-columns: repeat(2, minmax(0, 180px)); justify-content: center; gap: 8px; padding: 8px; background: rgba(var(--v-theme-surface), .96); border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); }
+.preview-controls { position: sticky; top: 0; z-index: 100; display: grid; grid-template-columns: repeat(2, minmax(0, 180px)); justify-content: center; gap: 8px; padding: 8px; background: rgba(var(--v-theme-on-surface), .04); backdrop-filter: blur(12px); border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); }
 .preview-stage { display: flex; justify-content: center; min-width: 0; padding: 8px; }
 @media (max-width: 390px) {
   .preview-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 6px; }

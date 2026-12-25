@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import threading
 import time
-from dataclasses import asdict, dataclass, field
 from typing import Any
 from weakref import WeakValueDictionary
 
+from ..adapter.auto_delete import binding_of
+from ..adapter.speed_poll import poll_speed_tasks
+from ..model.speed_monitor import SESSION_ACTIVE, SpeedMonitorSession, _float, _int
 from ..model.state import (
     SPEED_MONITOR_ALERTS_KEY,
     SPEED_MONITOR_BASELINES_KEY,
-    SPEED_MONITOR_SCHEMA_VERSION,
     SPEED_MONITOR_SESSIONS_KEY,
     SpeedMonitorStateMigrationError,
     load_speed_monitor_items,
@@ -19,7 +20,6 @@ from ..model.state import (
     trim_health_samples,
     trim_terminal_records,
 )
-from ..adapter.auto_delete import binding_of
 from ..utils.config import (
     is_speed_monitor_active,
     is_speed_monitor_category_excluded,
@@ -32,107 +32,17 @@ from ..utils.torrent_adapter import (
     poll_downloader,
     poll_error,
 )
-from .speed_decision import evaluate_speed_anomaly, resolve_reference_speed
 from .speed_baseline import record_health_sample, reset_downloader_baseline
-from .speed_notification import dispatch_pending_speed_alerts
-
+from .speed_decision import evaluate_speed_anomaly, resolve_reference_speed
+from .speed_notification import (
+    dispatch_pending_speed_alerts,
+    queue_speed_terminal,
+    settle_speed_alert,
+)
 
 SUPPORTED_DOWNLOADER_TYPES = {"qbittorrent", "transmission"}
-SESSION_ACTIVE = "active"
 
 
-@dataclass
-class SpeedMonitorSession:
-    """可持久化且从插件首次观察开始计时的下载任务会话。"""
-
-    downloader_id: str
-    downloader_type: str
-    torrent_hash: str
-    name: str
-    total_bytes: int
-    start_downloaded_bytes: int
-    start_remaining_bytes: int
-    last_downloaded_bytes: int
-    first_observed_at: float
-    last_observed_at: float
-    last_effective_at: float
-    last_valid_sample_at: float
-    last_success_poll_at: float
-    effective_seconds: float
-    last_state: str
-    target_identity: list = field(default_factory=list)
-    anomaly_epoch: int = 0
-    anomaly_active: bool = False
-    status: str = SESSION_ACTIVE
-    terminal_at: float = 0.0
-    terminal_reason: str = ""
-    had_error: bool = False
-    had_anomaly: bool = False
-    sample_eligible: bool = False
-    completion_stats: dict = field(default_factory=dict)
-    current_speed_bps: float = 0.0
-    consecutive_abnormal_samples: int = 0
-    decision: dict = field(default_factory=dict)
-    schema_version: int = SPEED_MONITOR_SCHEMA_VERSION
-
-    def to_dict(self) -> dict:
-        """转换为可由 MoviePilot 插件数据接口保存的字典。"""
-        return asdict(self)
-
-    @classmethod
-    def from_dict(cls, value: dict) -> "SpeedMonitorSession":
-        """从已迁移字典恢复速度监控会话。"""
-        if not isinstance(value, dict):
-            raise SpeedMonitorStateMigrationError("session item must be a dict")
-        downloader_id = str(value.get("downloader_id") or "").strip()
-        torrent_hash = str(value.get("torrent_hash") or "").strip().lower()
-        if not downloader_id or not torrent_hash:
-            raise SpeedMonitorStateMigrationError("session identity is incomplete")
-        first_observed_at = _float(value.get("first_observed_at"))
-        last_observed_at = _float(value.get("last_observed_at"), first_observed_at)
-        last_effective_at = _float(value.get("last_effective_at"), last_observed_at)
-        last_state = str(value.get("last_state") or TORRENT_ACTIVE)
-        return cls(
-            downloader_id=downloader_id,
-            downloader_type=str(value.get("downloader_type") or ""),
-            torrent_hash=torrent_hash,
-            name=str(value.get("name") or ""),
-            total_bytes=_int(value.get("total_bytes")),
-            start_downloaded_bytes=_int(value.get("start_downloaded_bytes")),
-            start_remaining_bytes=_int(value.get("start_remaining_bytes")),
-            last_downloaded_bytes=_int(value.get("last_downloaded_bytes")),
-            first_observed_at=first_observed_at,
-            last_observed_at=last_observed_at,
-            last_effective_at=last_effective_at,
-            last_valid_sample_at=_float(value.get("last_valid_sample_at")),
-            last_success_poll_at=_float(value.get("last_success_poll_at"), last_observed_at),
-            effective_seconds=_float(value.get("effective_seconds")),
-            last_state=last_state,
-            target_identity=list(value.get("target_identity") or []),
-            anomaly_epoch=_int(value.get("anomaly_epoch")),
-            anomaly_active=bool(value.get("anomaly_active", False)),
-            status=str(value.get("status") or SESSION_ACTIVE),
-            terminal_at=_float(value.get("terminal_at")),
-            terminal_reason=str(value.get("terminal_reason") or ""),
-            had_error=bool(value.get("had_error", False)),
-            had_anomaly=bool(value.get("had_anomaly", False)),
-            sample_eligible=bool(value.get("sample_eligible", False)),
-            completion_stats=(
-                dict(value.get("completion_stats"))
-                if isinstance(value.get("completion_stats"), dict)
-                else {}
-            ),
-            current_speed_bps=_float(value.get("current_speed_bps")),
-            consecutive_abnormal_samples=_int(
-                value.get("consecutive_abnormal_samples")
-            ),
-            decision=(
-                dict(value.get("decision"))
-                if isinstance(value.get("decision"), dict)
-                else {}
-            ),
-            schema_version=SPEED_MONITOR_SCHEMA_VERSION,
-        )
 
 
 class SpeedMonitorRuntime:
@@ -149,6 +59,7 @@ class SpeedMonitorRuntime:
         self._lock = threading.RLock()
         self.downloader_locks: dict[str, threading.RLock] = {}
         self.session_locks: WeakValueDictionary = WeakValueDictionary()
+        self.notification_io: dict[int, int] = {}
         self.sessions = dict(sessions or {})
         self.baselines = dict(baselines or {})
         self.alerts = dict(alerts or {})
@@ -166,20 +77,8 @@ class SpeedMonitorRuntime:
             return self.session_locks.setdefault(session_key, threading.RLock())
 
 
-def _float(value: Any, default: float = 0.0) -> float:
-    """安全转换持久化浮点字段。"""
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
 
 
-def _int(value: Any, default: int = 0) -> int:
-    """安全转换持久化整数字段。"""
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
 
 
 def _session_key(downloader_id: str, torrent_hash: str) -> str:
@@ -235,6 +134,16 @@ def ensure_speed_monitor_runtime(plugin: Any) -> SpeedMonitorRuntime:
 
 def _trim_runtime(runtime: SpeedMonitorRuntime, now: float) -> None:
     """裁剪终态会话、已处理告警和每下载器健康样本窗口。"""
+    for alert in runtime.alerts.values():
+        if (isinstance(alert, dict) and alert.get("status") == "confirming"
+                and float(alert.get("expires_at") or 0) <= now):
+            alert.update(
+                status="expired",
+                last_action="confirmation_expired",
+                updated_at=now,
+                handled_at=now,
+            )
+            alert.pop("confirmation_nonce", None)
     session_items = trim_terminal_records(
         {key: session.to_dict() for key, session in runtime.sessions.items()},
         now=now,
@@ -250,7 +159,8 @@ def _trim_runtime(runtime: SpeedMonitorRuntime, now: float) -> None:
         now=now,
         active_statuses=("pending", "notified", "confirming"),
         timestamp_field="handled_at",
-    )
+    ) | {key: alert for key, alert in runtime.alerts.items() if isinstance(alert, dict) and
+         (alert.get("terminal_delivery", {}).get("sent") or id(alert) in runtime.notification_io)}
     for downloader_id, baseline in list(runtime.baselines.items()):
         if not isinstance(baseline, dict):
             continue
@@ -260,14 +170,31 @@ def _trim_runtime(runtime: SpeedMonitorRuntime, now: float) -> None:
 
 def persist_speed_monitor_runtime(plugin: Any, runtime: SpeedMonitorRuntime, now: float) -> None:
     """清理并保存速度监控会话、基准和告警状态。"""
-    _trim_runtime(runtime, now)
-    save_speed_monitor_items(
-        plugin,
-        SPEED_MONITOR_SESSIONS_KEY,
-        {key: session.to_dict() for key, session in runtime.sessions.items()},
-    )
-    save_speed_monitor_items(plugin, SPEED_MONITOR_BASELINES_KEY, runtime.baselines)
-    save_speed_monitor_items(plugin, SPEED_MONITOR_ALERTS_KEY, runtime.alerts)
+    with runtime._lock:
+        _trim_runtime(runtime, now)
+        save_speed_monitor_items(
+            plugin,
+            SPEED_MONITOR_SESSIONS_KEY,
+            {key: session.to_dict() for key, session in runtime.sessions.items()},
+        )
+        save_speed_monitor_items(plugin, SPEED_MONITOR_BASELINES_KEY, runtime.baselines)
+        save_speed_monitor_items(plugin, SPEED_MONITOR_ALERTS_KEY, runtime.alerts)
+
+
+def _deliver_speed_notifications(plugin, runtime, generation, observed_at):
+    """扫描锁释放后处理通知；先持久化终态，再尝试撤回和投递。"""
+    dispatch_pending_speed_alerts(plugin, runtime, observed_at)
+    if _monitor_stopped(plugin, runtime, generation):
+        return
+    persist_speed_monitor_runtime(plugin, runtime, observed_at)
+    changed = False
+    for alert in list(runtime.alerts.values()):
+        if _monitor_stopped(plugin, runtime, generation):
+            return
+        if isinstance(alert, dict) and alert.get("terminal_delivery"):
+            changed |= settle_speed_alert(plugin, runtime, alert, generation)
+    if changed and not _monitor_stopped(plugin, runtime, generation):
+        persist_speed_monitor_runtime(plugin, runtime, observed_at)
 
 
 def stop_speed_monitor_runtime(plugin: Any) -> None:
@@ -337,6 +264,7 @@ def _close_anomaly_cycle(
     if isinstance(alert, dict) and alert.get("status") in {
         "pending", "notified", "confirming"
     }:
+        queue_speed_terminal(runtime, alert, session, status)
         alert["status"] = str(status or "recovered")
         alert["handled_at"] = observed_at
         alert["updated_at"] = observed_at
@@ -686,7 +614,11 @@ def scan_speed_monitor(plugin: Any, now: float | None = None) -> dict:
                 _mark_downloader_error(runtime, downloader_id)
                 continue
             previous_result = runtime.last_poll_results.get(downloader_id)
-            result = poll_downloader(service.instance, downloader_id, downloader_type)
+            tracked = [session.torrent_hash for session in list(runtime.sessions.values())
+                       if session.downloader_id == downloader_id and session.status == SESSION_ACTIVE]
+            result = poll_speed_tasks(service.instance, downloader_id, downloader_type, tracked,
+                                      poller=poll_downloader,
+                                      stopped=lambda: _monitor_stopped(plugin, runtime, generation))
             if _monitor_stopped(plugin, runtime, generation):
                 return {**summary, "service_status": "stopped"}
             runtime.last_poll_results[downloader_id] = result
@@ -707,7 +639,8 @@ def scan_speed_monitor(plugin: Any, now: float | None = None) -> dict:
                 )
                 if key:
                     seen_keys.add(key)
-                    _evaluate_session(plugin, runtime, key, snapshot, observed_at)
+                    with runtime.session_lock(key):
+                        _evaluate_session(plugin, runtime, key, snapshot, observed_at)
                 if created:
                     summary["created_sessions"] += 1
             for key, session in list(runtime.sessions.items()):
@@ -719,9 +652,7 @@ def scan_speed_monitor(plugin: Any, now: float | None = None) -> dict:
                     _finish_session(runtime, key, "missing", observed_at)
     if _monitor_stopped(plugin, runtime, generation):
         return {**summary, "service_status": "stopped"}
-    dispatch_pending_speed_alerts(plugin, runtime, observed_at)
-    if not _monitor_stopped(plugin, runtime, generation):
-        persist_speed_monitor_runtime(plugin, runtime, observed_at)
+    _deliver_speed_notifications(plugin, runtime, generation, observed_at)
     summary["active_sessions"] = sum(
         session.status == SESSION_ACTIVE
         for session in runtime.sessions.values()
@@ -871,14 +802,13 @@ def handle_download_added_event(
                 bool(previous_result and not previous_result.success),
                 binding_of(service),
             )
-            _evaluate_session(plugin, runtime, key, snapshot, observed_at)
+            with runtime.session_lock(key):
+                _evaluate_session(plugin, runtime, key, snapshot, observed_at)
 
     if _monitor_stopped(plugin, runtime, generation):
         return {"handled": False, "reason": "monitor stopped", "created_sessions": 0,
                 "active_sessions": 0, "errors": {}}
-    dispatch_pending_speed_alerts(plugin, runtime, observed_at)
-    if not _monitor_stopped(plugin, runtime, generation):
-        persist_speed_monitor_runtime(plugin, runtime, observed_at)
+    _deliver_speed_notifications(plugin, runtime, generation, observed_at)
     return {
         "handled": snapshot is not None,
         "found": snapshot is not None,

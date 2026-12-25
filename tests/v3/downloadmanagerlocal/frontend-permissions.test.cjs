@@ -116,3 +116,22 @@ test('a failed session check is never retained as a successful cache entry', asy
   assert.deepEqual(await getManagementPermission(api), { can_manage: true })
   assert.equal(state.requests, 2)
 })
+
+test('host API proxies reuse one response interceptor while identity changes and forbidden responses invalidate shared permission', async () => {
+  const { api, state } = authenticatedClient()
+  const view = () => new Proxy(api, { get(target, key) {
+    const value = Reflect.get(target, key)
+    return typeof value === 'function' ? (...args) => value.apply(target, args) : value
+  } })
+  for (let index = 0; index < 4; index++) assert.deepEqual(await getManagementPermission(view()), { can_manage: true })
+  assert.equal(state.failureHandlers.length, 1)
+  assert.equal(state.requests, 1)
+  state.identity = 'session-b'
+  state.user.is_superuser = false
+  assert.deepEqual(await getManagementPermission(view()), { can_manage: false })
+  assert.equal(state.requests, 2)
+  await assert.rejects(state.failureHandlers[0]({ response: { status: 403 } }))
+  assert.deepEqual(await getManagementPermission(view()), { can_manage: false })
+  assert.equal(state.requests, 3)
+  assert.equal(state.failureHandlers.length, 1)
+})

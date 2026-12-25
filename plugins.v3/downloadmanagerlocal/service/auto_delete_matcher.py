@@ -65,6 +65,8 @@ def match_rule(rule: Rule, torrent: Snapshot, now: float, *, compiled=None, basi
         return result("unknown", "正则匹配超时，停止该任务判定")
 
     conditions = rule.conditions
+    if conditions.upload_kib_max is not None and not torrent.actively_seeding:
+        return result("no_match", "任务当前不在实际做种状态，不能累计低速证据")
     values = (
         ("ratio", float("inf") if torrent.ratio_state == "infinite" else torrent.ratio,
          conditions.ratio_min, conditions.ratio_max, "分享率"),
