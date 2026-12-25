@@ -1,21 +1,21 @@
 {
   "schema_version": 1,
-  "revision": "111ec21abadb1e60f38de5eea3ee59d2a96f30efbac4355513b182c440889769",
-  "path": "dist/assets/r111ec21abadb1e60f38de5eea3ee59d2a96f30efbac4355513b182c440889769",
+  "revision": "4e2eab64a40093cb0ce2d0da388f4b7f234af75b064120fbac4b09410d5f7c38",
+  "path": "dist/assets/r4e2eab64a40093cb0ce2d0da388f4b7f234af75b064120fbac4b09410d5f7c38",
   "files": {
     "PageActionDialog-C5WqkG8g.css": "67bb12820d90f2a1ab504bd2cf56c8eb54b81b73a8d46b24fb5b6e5678eb65d5",
     "PageActionDialog-lDD7-YV3.js": "3bd47b26b7227e08bbe6cdf6095ffa8e23c590bcbdc043ed94c4990614599b9c",
-    "__federation_expose_AppPage-Bcxt-tqC.css": "0990f40fefaca8eeb8358c621a45a0bac4ba9ceabd4253ec6651884b4953ce7a",
-    "__federation_expose_AppPage-Ciq_9MdV.js": "3449039c595e7ee1edf98b9e50d5bab4f05de6f13dd45bafb4fb7587b6c07c20",
+    "__federation_expose_AppPage-BcyHykVW.js": "67f5527d5b34549ba235fc936eb3d07ad294d9d96d3ceb7913161e0504c2cd32",
+    "__federation_expose_AppPage-Cwufff3R.css": "f513dfb208fc62c350bdc486d73a12c020f85be1d1524af1c31baf3385a94bd7",
     "__federation_expose_Config-D_iGPkCm.js": "eb13dd5e3b44c9cc4661335ccad4cabc3827ec95bd6cd2d19852fe59c4828138",
     "__federation_expose_Config-QwVay0LG.css": "8efdc42dd45eb7e5ea3d06b9a89592639b141d9b2d021e5ce8bade4b464c72f2",
     "__federation_expose_Dashboard-LGJmfyRk.css": "e811c315c9918c8ccfd5204b4fcfa657bbf37ddd747ba2bab1dd8d6abffd534b",
-    "__federation_expose_Dashboard-qfiI-eI6.js": "dc8f92b8618ea25519d02527df2a4b115bd3977cf8476de0909e48d1c07fb0fc",
+    "__federation_expose_Dashboard-o2PQ2Dgn.js": "f90c598b0a883d225855dabf4f0d7848573bd657656087c9d7cd9c32356730c1",
+    "__federation_expose_Page-CRHvGdzt.js": "f7068f9b4ba3042d9940d91a74eb54173626e3f956dbce7fa4b372b6b9986a28",
     "__federation_expose_Page-CnfACsvF.css": "8493be7fefbfc5b384425c77734f13b35126691ed87f03829c204e6bfe267da8",
-    "__federation_expose_Page-Comu_37_.js": "f2b482137ffcc61aefd601740f9feffa2e371bf7d653d9d7903aad9b0d19df35",
     "__federation_fn_import-JrT3xvdd.js": "4776b5a84c2055e4a6907ebf7377f6abd86f26b7d520d685a13b40d5aa8538aa",
     "host-D0BJb-ZJ.js": "a4dec099d7c934b3cd1f29f195d34522f7c1c66ebfdcbd6231e0290b7c9a6df8",
-    "mediaPresentation-B8KcUp7p.js": "1ec6feae9916d3f8840d7a4b7d93fd155e7ad75a0ed11b80274a1a3351d062a4",
-    "remoteEntry.js": "ad12d4b6f51d3542f652df5d338c6086427c0ddcd36296d4113fd24085b2d5e9"
+    "mediaPresentation-DF6qNHvw.js": "7973a8c045574778625a2c93b73c8967c9eff8d9ec415f87509e9efc79d0a720",
+    "remoteEntry.js": "2d24a2c8f995eceba00a010534a2432a04c4cd97e237906803d61c2f957f8fb5"
   }
 }
