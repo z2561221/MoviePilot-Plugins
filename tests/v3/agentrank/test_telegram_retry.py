@@ -144,7 +144,7 @@ def _session(repository, event):
     return repository.load_telegram_retry_session(event["text"].split(":")[1])
 
 
-def test_failure_notice_adds_button_without_changing_original_reason(setup_retry):
+def test_failure_notice_adds_button_without_changing_original_reason(setup_retry, rich_notifications):
     """画像失败通知同时保留错误摘要和原榜单状态。"""
     plugin, repository, service, _ = setup_retry
     NotificationService(plugin, retry_service=service).send_failure(
@@ -158,13 +158,14 @@ def test_failure_notice_adds_button_without_changing_original_reason(setup_retry
     assert len(plugin.messages) == 1
     message = plugin.messages[0]
     assert "画像 Agent 调用失败" in message["text"]
-    assert "旧榜单：已保留" in message["text"]
+    board_status = "原有榜单：已保留" if rich_notifications else "旧榜单：已保留"
+    assert board_status in message["text"]
     assert message["buttons"][0][0]["text"] == "🔄 重试"
     token = message["buttons"][0][0]["callback_data"].split(":")[1]
     assert repository.load_telegram_retry_session(token).profile_id == PROFILE
 
 
-def test_retry_is_bound_to_recipient_and_survives_service_recreation(setup_retry):
+def test_retry_is_bound_to_recipient_and_survives_service_recreation(setup_retry, rich_notifications):
     """越权点击不改原卡片，重建服务后重复点击仍只运行一次。"""
     plugin, repository, service, calls = setup_retry
     event = _notice(service)
@@ -179,7 +180,8 @@ def test_retry_is_bound_to_recipient_and_survives_service_recreation(setup_retry
     assert _session(repository, event).status == "submitted"
     assert plugin.chain.edits[-1]["message_id"] == "42"
     assert plugin.chain.edits[-1]["buttons"] == []
-    assert "状态：重试中" in plugin.chain.edits[-1]["text"]
+    status = "运行状态：进行中" if rich_notifications else "状态：重试中"
+    assert status in plugin.chain.edits[-1]["text"]
     assert len(plugin.messages) == 1
 
     recreated = TelegramRunRetryService(
@@ -349,10 +351,10 @@ def _runtime(plugin, orchestrator, service):
 
 @pytest.mark.parametrize("unhandled", [False, True])
 def test_sync_callback_updates_progress_and_failure_on_original_notice(
-    setup_retry, unhandled
+    setup_retry, unhandled, rich_notifications
 ):
     """同步回调启动任务，阶段和再次失败全部编辑初始消息。"""
-    plugin, _, service, _ = setup_retry
+    plugin, repository, service, _ = setup_retry
     entered, release = threading.Event(), threading.Event()
     sources = []
 
@@ -403,7 +405,12 @@ def test_sync_callback_updates_progress_and_failure_on_original_notice(
         final = plugin.chain.edits[-1]
         assert final["buttons"][0][0]["text"] == "🔄 重试"
         assert "状态：重试中" not in final["text"]
-        assert "retry-failed" in final["text"]
+        assert _session(repository, event).run_id == "retry-failed"
+        if rich_notifications:
+            assert "运行状态：重试失败" in final["text"] and "retry-failed" not in final["text"]
+            assert "异常原因" in final["metadata"]["telegram_rich_message"]
+        else:
+            assert "retry-failed" in final["text"]
         assert final["buttons"][0][0]["callback_data"].endswith(":1")
         assert runtime.run_progress(PROFILE)["active"] is False
     finally:

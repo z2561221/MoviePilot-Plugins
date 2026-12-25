@@ -4,6 +4,7 @@ import asyncio
 import importlib
 import inspect
 import json
+import queue
 import threading
 import time
 from datetime import datetime, timezone
@@ -39,6 +40,9 @@ queue_service_module = importlib.import_module(
 understanding_service_module = importlib.import_module(
     f"{PACKAGE_NAME}.service.feedback_understanding"
 )
+profile_preferences_service_module = importlib.import_module(
+    f"{PACKAGE_NAME}.service.profile_preferences"
+)
 
 RecommendationBoard = board_module.RecommendationBoard
 RecommendationItem = board_module.RecommendationItem
@@ -59,6 +63,7 @@ FeedbackQueueService = queue_service_module.FeedbackQueueService
 FeedbackUnderstandingService = (
     understanding_service_module.FeedbackUnderstandingService
 )
+ProfilePreferenceService = profile_preferences_service_module.ProfilePreferenceService
 
 HOME_PROFILE = "emby:home:user-1"
 REMOTE_PROFILE = "emby:remote:user-1"
@@ -231,6 +236,37 @@ def _interaction_payload(plugin):
     }
 
 
+def _track_lock_attempt(monkeypatch, repository, thread_name, lock_kind, outcomes):
+    """Record the target thread's first nonblocking attempt on a shared lock."""
+    locks = repository._locks
+    original_lock = locks.lock
+    reported = False
+
+    def tracked_lock(kind, profile_scope=""):
+        lock = original_lock(kind, profile_scope)
+        if threading.current_thread().name != thread_name or kind != lock_kind:
+            return lock
+
+        class LockProbe:
+            def __enter__(self):
+                nonlocal reported
+                acquired = lock.acquire(blocking=False)
+                if not reported:
+                    outcomes.put(("lock", acquired))
+                    reported = True
+                if not acquired:
+                    lock.acquire()
+                return self
+
+            def __exit__(self, exc_type, exc_value, traceback):
+                lock.release()
+                return False
+
+        return LockProbe()
+
+    monkeypatch.setattr(locks, "lock", tracked_lock)
+
+
 def test_detail_opened_retry_keeps_original_consumption_and_signal(monkeypatch):
     """不同时间重复打开同条详情成功，计数及信号衰减起点不变。"""
     plugin = FakePlugin()
@@ -306,6 +342,131 @@ def test_consumption_retry_keeps_original_short_term_signal(monkeypatch, kind):
     assert replay["short_term"]["created"] is False
     assert replay["short_term"]["signal"] == first["short_term"]["signal"]
     assert len(plugin._repository.load_short_term_signals(HOME_PROFILE)) == 1
+
+
+def test_concurrent_board_consumption_updates_keep_both_changes(monkeypatch):
+    """曝光与详情并发更新同一记录时，后写入者基于最新值合并。"""
+    plugin = FakePlugin()
+    repository = plugin._repository
+    first_read_complete = threading.Event()
+    release_first_read = threading.Event()
+    lock_outcomes = queue.Queue()
+    _track_lock_attempt(
+        monkeypatch, repository, "consumption-second", "feedback", lock_outcomes
+    )
+    original_load = repository.load_board_consumption
+
+    def pause_first_read(profile_id, run_id, board_revision):
+        result = original_load(profile_id, run_id, board_revision)
+        if threading.current_thread().name == "consumption-first":
+            first_read_complete.set()
+            if not release_first_read.wait(timeout=5):
+                raise TimeoutError("first consumption read was not released")
+        return result
+
+    monkeypatch.setattr(repository, "load_board_consumption", pause_first_read)
+    errors = []
+    results = []
+
+    def record_exposure():
+        try:
+            results.append(
+                repository.record_board_exposure(
+                    HOME_PROFILE,
+                    "run-concurrent",
+                    1,
+                    ["tmdb:1"],
+                    "2026-12-20T00:00:00+00:00",
+                )
+            )
+        except BaseException as error:
+            errors.append(error)
+
+    def record_detail():
+        try:
+            results.append(
+                repository.record_board_detail_opened(
+                    HOME_PROFILE,
+                    "run-concurrent",
+                    1,
+                    "tmdb:1",
+                    "2026-12-20T00:00:01+00:00",
+                )
+            )
+        except BaseException as error:
+            errors.append(error)
+
+    first = threading.Thread(target=record_exposure, name="consumption-first")
+    second = threading.Thread(target=record_detail, name="consumption-second")
+    first.start()
+    assert first_read_complete.wait(timeout=5)
+    second.start()
+    outcome = lock_outcomes.get(timeout=5)
+    release_first_read.set()
+    first.join(timeout=5)
+    second.join(timeout=5)
+
+    assert not first.is_alive()
+    assert not second.is_alive()
+    assert errors == []
+    assert outcome == ("lock", False)
+    consumption = repository.load_board_consumption(HOME_PROFILE, "run-concurrent", 1)
+    assert consumption.exposed_candidate_ids == ("tmdb:1",)
+    assert consumption.detail_open_count == 1
+    assert consumption.detail_opened_candidate_ids == ("tmdb:1",)
+
+
+def test_concurrent_profile_tag_additions_keep_both_tags(monkeypatch):
+    """两个并发人工标签更新串行读改写，不覆盖另一请求新增的标签。"""
+    plugin = FakePlugin()
+    repository = plugin._repository
+    service = ProfilePreferenceService(repository)
+    first_read_complete = threading.Event()
+    release_first_read = threading.Event()
+    outcomes = queue.Queue()
+    _track_lock_attempt(
+        monkeypatch, repository, "tag-second", "feedback", outcomes
+    )
+    original_load = repository.load_profile_preferences
+
+    def pause_first_read(profile_id):
+        result = original_load(profile_id)
+        thread_name = threading.current_thread().name
+        if thread_name == "tag-first":
+            first_read_complete.set()
+            if not release_first_read.wait(timeout=5):
+                raise TimeoutError("first profile preference read was not released")
+        elif thread_name == "tag-second":
+            outcomes.put(("load", None))
+        return result
+
+    monkeypatch.setattr(repository, "load_profile_preferences", pause_first_read)
+    errors = []
+
+    def add_tag(tag):
+        try:
+            service.update(HOME_PROFILE, "positive", "add", tag)
+        except BaseException as error:
+            errors.append(error)
+
+    first = threading.Thread(target=add_tag, args=("冷门佳作",), name="tag-first")
+    second = threading.Thread(target=add_tag, args=("悬疑",), name="tag-second")
+    first.start()
+    assert first_read_complete.wait(timeout=5)
+    second.start()
+    outcome = outcomes.get(timeout=5)
+    release_first_read.set()
+    first.join(timeout=5)
+    second.join(timeout=5)
+
+    assert not first.is_alive()
+    assert not second.is_alive()
+    assert errors == []
+    assert outcome == ("lock", False)
+    assert repository.load_profile_preferences(HOME_PROFILE).custom_tags == [
+        "冷门佳作",
+        "悬疑",
+    ]
 
 
 def test_route_table_covers_frontend_contract_and_every_route_is_bearer():
@@ -517,6 +678,57 @@ def test_attribution_routes_accept_any_logged_in_user_for_configured_profile():
         ("verify", HOME_PROFILE),
         ("opened", HOME_PROFILE, "tmdb:movie:1"),
     ]
+
+
+def test_lazy_conversation_uses_service_factory_and_caches_adapter(monkeypatch):
+    """迁移后仍延迟解析适配器，完整传递配置且仅装配一次。"""
+    adapter_module = importlib.import_module(f"{PACKAGE_NAME}.adapter.agent")
+    calls = []
+    adapter = object()
+
+    def factory():
+        calls.append(True)
+        return adapter
+
+    monkeypatch.setattr(adapter_module, "AgentRankAgentAdapter", factory)
+    plugin = FakePlugin()
+    plugin._config.update({
+        "conversation_message_limit": 37,
+        "agent_display_name": "  实验室   推荐员  ",
+        "persona_preset": "custom",
+        "persona_prompt": "先说明可核对的证据。",
+    })
+    controller = AgentRankApiController(plugin)
+    service = controller._conversation_service()
+    assert service is plugin._conversation
+    assert controller._conversation_service() is service
+    assert calls == [True]
+    assert service._repository is plugin._repository
+    assert service._agent_adapter is adapter
+    assert service._plugin is plugin
+    assert service._message_limit == 37
+    assert service._agent_name == "实验室 推荐员"
+    assert service._persona_prompt == plugin._config["persona_prompt"]
+    assert service.started is False
+
+
+def test_lazy_conversation_checks_repository_before_adapter_creation(monkeypatch):
+    """仓储未就绪保持 503，提前注入的会话仍直接复用。"""
+    adapter_module = importlib.import_module(f"{PACKAGE_NAME}.adapter.agent")
+
+    def forbidden_factory():
+        raise AssertionError("adapter must not be created")
+
+    monkeypatch.setattr(adapter_module, "AgentRankAgentAdapter", forbidden_factory)
+    plugin = FakePlugin()
+    plugin._repository = None
+    controller = AgentRankApiController(plugin)
+    with pytest.raises(ApiContractError) as caught:
+        controller._conversation_service()
+    assert caught.value.status_code == 503
+    assert caught.value.code == "runtime_unavailable"
+    plugin._conversation = object()
+    assert controller._conversation_service() is plugin._conversation
 
 
 def test_conversation_endpoints_allow_profiles_and_pass_actor_privilege():

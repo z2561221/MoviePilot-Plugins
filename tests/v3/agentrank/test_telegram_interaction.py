@@ -2,8 +2,8 @@
 
 import importlib
 import sys
+import threading
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -12,11 +12,7 @@ from app.schemas.types import MessageType, NotificationChannel
 sdk_module = importlib.import_module("app.sdk")
 
 
-PLUGIN_DIR = Path(__file__).resolve().parents[3] / "plugins.v3" / "agentrank"
-PACKAGE_NAME = "agentrank_telegram_interaction_test"
-
-package = sys.modules.setdefault(PACKAGE_NAME, ModuleType(PACKAGE_NAME))
-package.__path__ = [str(PLUGIN_DIR)]
+PACKAGE_NAME = "app.plugins.agentrank"
 
 NOTIFICATION_CONFIGS = [
     SimpleNamespace(
@@ -37,8 +33,8 @@ class ServiceConfigHelper:
         return list(NOTIFICATION_CONFIGS)
 
 
-class Notification:
-    """接收宿主 Notification 载荷的测试替身。"""
+class Message:
+    """接收宿主 Message 载荷的测试替身。"""
 
     def __init__(self, **kwargs):
         self.__dict__.update(kwargs)
@@ -48,7 +44,7 @@ class Notification:
 def isolated_notification_stubs(monkeypatch):
     """仅在本用例中替换通知发送及渠道配置，保留宿主类型。"""
     monkeypatch.setattr(
-        importlib.import_module("app.schemas.message"), "Notification", Notification
+        importlib.import_module("app.schemas.message"), "Message", Message
     )
     monkeypatch.setattr(
         importlib.import_module("app.sdk.services"), "ServiceConfigHelper", ServiceConfigHelper
@@ -527,6 +523,91 @@ def test_pending_independent_keys_follow_profile_reset_boundaries():
     assert repository.load_telegram_pending_session("token-bob") is None
 
 
+@pytest.mark.parametrize(
+    "reset_method",
+    [
+        "reset_learning_data",
+        "reset_all_profile_data",
+    ],
+)
+def test_profile_reset_serializes_pending_session_creation(monkeypatch, reset_method):
+    """Reset holds the pending-session lock through its atomic delete window."""
+    response = SimpleNamespace(
+        success=True,
+        message_id=908,
+        chat_id="1001",
+        source="Telegram",
+    )
+    plugin, repository, _, service, _ = _service(direct_result=response)
+    notice = _question_notice()
+    assert service.start_pending(username="alice", notice=notice) is True
+    old_session = repository.load_telegram_pending_session("token123")
+    racing_session = TelegramPendingSession.from_dict(
+        {**old_session.to_dict(), "token": "token-racing"}
+    )
+    atomic_entered = threading.Event()
+    release_atomic = threading.Event()
+    atomic_finished = threading.Event()
+    writer_started = threading.Event()
+    writer_finished = threading.Event()
+    save_after_atomic = []
+    original_atomic = repository._data_store.atomic_update
+    original_save_data = plugin.save_data
+
+    def pause_reset_atomic(*args, **kwargs):
+        if threading.current_thread().name == "pending-resetter":
+            atomic_entered.set()
+            if not release_atomic.wait(timeout=5):
+                raise TimeoutError("reset atomic update was not released")
+            result = original_atomic(*args, **kwargs)
+            atomic_finished.set()
+            return result
+        return original_atomic(*args, **kwargs)
+
+    def record_pending_save(key=None, value=None):
+        if key == repository._telegram_pending_session_key("token-racing"):
+            save_after_atomic.append(atomic_finished.is_set())
+        return original_save_data(key=key, value=value)
+
+    monkeypatch.setattr(repository._data_store, "atomic_update", pause_reset_atomic)
+    monkeypatch.setattr(plugin, "save_data", record_pending_save)
+    reset_errors = []
+
+    def reset_profile():
+        try:
+            getattr(repository, reset_method)("alice")
+        except BaseException as error:
+            reset_errors.append(error)
+
+    def save_racing_session():
+        writer_started.set()
+        try:
+            repository.save_telegram_pending_session(racing_session)
+        finally:
+            writer_finished.set()
+
+    resetter = threading.Thread(target=reset_profile, name="pending-resetter")
+    resetter.start()
+    if not atomic_entered.wait(timeout=5):
+        resetter.join(timeout=1)
+        pytest.fail(f"reset did not enter atomic persistence: {reset_errors!r}")
+    writer = threading.Thread(target=save_racing_session)
+    writer.start()
+    assert writer_started.wait(timeout=5)
+    completed_while_reset_locked = writer_finished.wait(timeout=0.05)
+    release_atomic.set()
+    resetter.join(timeout=5)
+    writer.join(timeout=5)
+
+    assert not resetter.is_alive()
+    assert not writer.is_alive()
+    assert completed_while_reset_locked is False
+    assert reset_errors == []
+    assert save_after_atomic == [True]
+    assert repository.load_telegram_pending_session("token123") is None
+    assert repository.load_telegram_pending_session("token-racing") is not None
+
+
 def test_pending_direct_message_pins_plugin_source_when_agent_config_is_first():
     """定向消息不能因智能体配置排在前面而绕过插件来源。"""
     previous = list(NOTIFICATION_CONFIGS)
@@ -859,7 +940,7 @@ def test_pending_startup_normalizes_open_session_without_message_identity():
     assert plugin.chain.delete_calls == []
 
 
-def test_pending_cross_device_delete_failure_edits_message_without_buttons():
+def test_pending_cross_device_delete_failure_edits_message_without_buttons(rich_notifications):
     """已有消息身份时，渠道删除失败仍原地移除交互按钮。"""
     response = SimpleNamespace(
         success=True,
@@ -875,7 +956,9 @@ def test_pending_cross_device_delete_failure_edits_message_without_buttons():
     assert service.start_pending(username="alice", notice=notice) is True
 
     assert service.resolve_pending_item(notice.item) == 1
-    assert plugin.chain.edit_calls[-1]["title"] == "克里斯蒂娜 · 已处理"
+    title = "榜单中心·待办事项" if rich_notifications else "克里斯蒂娜 · 已处理"
+    assert plugin.chain.edit_calls[-1]["title"] == title
+    assert "其他终端处理" in plugin.chain.edit_calls[-1]["text"]
     assert plugin.chain.edit_calls[-1]["buttons"] is None
 
 
@@ -955,6 +1038,40 @@ def test_resolved_pending_session_is_not_resent_after_service_recreation():
     assert len(plugin.chain.direct_calls) == sent_count
 
 
+def test_reopened_pending_item_sends_a_new_actionable_card():
+    response = SimpleNamespace(
+        success=True,
+        message_id=907,
+        chat_id="1001",
+        source="Telegram",
+    )
+    plugin, repository, subscription, service, _ = _service(
+        direct_result=response
+    )
+    notice = _question_notice()
+    assert service.start_pending(username="alice", notice=notice) is True
+    assert service.resolve_pending_item(notice.item) == 1
+    sent_count = len(plugin.chain.direct_calls)
+
+    reopened_notice = PendingNotice(
+        item=notice.item,
+        actor_id=notice.actor_id,
+        reopened=True,
+    )
+    reopened = TelegramSelectionService(
+        plugin=plugin,
+        repository=repository,
+        subscription_service=subscription,
+        config={},
+        target_adapter=FakeTargetAdapter(),
+        token_factory=lambda: "token-reopened",
+    )
+
+    assert reopened.start_pending(username="alice", notice=reopened_notice) is True
+    assert len(plugin.chain.direct_calls) == sent_count + 1
+    assert repository.load_telegram_pending_session("token-reopened").status == "open"
+
+
 def test_target_adapter_resolves_direct_moviepilot_user_mapping():
     """MP 用户已绑定 Telegram 时直接使用该用户 ID。"""
     user_oper = FakeUserOper({"alice": {"telegram_userid": 1001}})
@@ -1004,20 +1121,20 @@ def test_start_sends_linked_compact_top_list_with_horizontal_cover():
     assert (
         '<code>01</code> <a href="https://www.themoviedb.org/movie/1">'
         '第一部电影</a> · 2025\n'
-        '<b>推荐：</b>第一部推荐理由'
+        '第一部推荐理由'
     ) in message["text"]
     assert (
         '<code>02</code> <a href="https://www.themoviedb.org/tv/2">'
         '第二部剧集</a> · 2026\n'
-        '<b>推荐：</b>第二部推荐理由'
+        '第二部推荐理由'
     ) in message["text"]
     assert (
-        '<b>推荐：</b>第一部推荐理由\n\n'
+        '第一部推荐理由\n\n'
         '<code>02</code> <a href="https://www.themoviedb.org/tv/2">'
     ) in message["text"]
     assert "\n\n\n" not in message["text"]
     assert "<b>简介：</b>" not in message["text"]
-    assert "完整简介见插件详情" in message["text"]
+    assert "点击编号选择" not in message["text"]
     assert message["parse_mode"] == "HTML"
     assert "92%" not in message["text"]
     assert "88%" not in message["text"]
@@ -1029,7 +1146,7 @@ def test_start_sends_linked_compact_top_list_with_horizontal_cover():
     assert " · 影 · " not in message["text"]
     assert " · 剧 · " not in message["text"]
     assert "科幻/群像" not in message["text"]
-    assert "确认 0" in str(message["buttons"])
+    assert "确认订阅（0）" in str(message["buttons"])
     assert ":t:0" in str(message["buttons"])
     assert ":t:1" in str(message["buttons"])
     assert ":p" not in str(message["buttons"])
@@ -1066,7 +1183,7 @@ def test_oversized_board_is_limited_to_five_items():
     assert message["text"].count("<code>") == 5
     assert "\n　　" not in message["text"]
     assert "日本动画" not in message["text"]
-    assert message["text"].count("<b>推荐：</b>") == 5
+    assert "推荐：" not in message["text"]
     assert "<b>简介：</b>" not in message["text"]
     assert "较长推荐理由会在标签后按客户端宽度自然换行" in message["text"]
     assert "较长剧情简介会在标签后按客户端宽度自然换行" not in message["text"]
@@ -1078,6 +1195,9 @@ def test_missing_tmdb_id_keeps_plain_title_and_cover():
     plugin, _, _, service, _ = _service()
     board = _board()
     board.recommendations[0].source_ids.pop("tmdb")
+    board.recommendations[0].media_source = "douban"
+    board.recommendations[0].media_id = "douban-only"
+    board.recommendations[0].candidate_id = "douban:movie:1"
 
     service.start("alice", "alice", board)
 
@@ -1108,7 +1228,7 @@ def test_number_toggle_and_clear_update_single_original_message():
     session = repository.load_telegram_session("token123")
     assert session.selected_ids == ["tmdb:2"]
     assert "✓02" in str(plugin.messages[-1]["buttons"])
-    assert "确认 1" in str(plugin.messages[-1]["buttons"])
+    assert "确认订阅（1）" in str(plugin.messages[-1]["buttons"])
 
     service.handle_callback(_event("t:0"))
     session = repository.load_telegram_session("token123")
@@ -1119,8 +1239,9 @@ def test_number_toggle_and_clear_update_single_original_message():
     service.handle_callback(_event("e"))
     session = repository.load_telegram_session("token123")
     assert session.selected_ids == []
-    assert "已清空本轮选择" in plugin.messages[-1]["text"]
-    assert "确认 0" in str(plugin.messages[-1]["buttons"])
+    assert "已选 <b>0</b>" in plugin.messages[-1]["text"]
+    assert "✓" not in plugin.messages[-1]["text"]
+    assert "确认订阅（0）" in str(plugin.messages[-1]["buttons"])
     assert all(
         message["mtype"] is MessageType.Plugin for message in plugin.messages
     )
@@ -1131,9 +1252,9 @@ def test_number_toggle_and_clear_update_single_original_message():
     )
 
 
-def test_confirm_subscribes_only_selected_items_and_is_idempotent():
+def test_confirm_subscribes_only_selected_items_and_is_idempotent(rich_notifications):
     """最终确认只处理已选作品，重复点击不会再次订阅。"""
-    plugin, repository, subscription, service, _ = _service()
+    plugin, repository, subscription, service, _ = _service(use_run_module=True)
     service.start("alice", "alice", _board())
     service.handle_callback(_event("t:0"))
     service.handle_callback(_event("t:1"))
@@ -1144,32 +1265,37 @@ def test_confirm_subscribes_only_selected_items_and_is_idempotent():
         ("alice", "tmdb:1", 0.6),
         ("alice", "tmdb:2", 0.6),
     ]
-    assert "本轮订阅处理完成" in plugin.messages[-1]["text"]
-    assert "已创建" in plugin.messages[-1]["text"]
-    assert "已存在" in plugin.messages[-1]["text"]
-    assert plugin.messages[-1]["buttons"] is None
     assert repository.load_telegram_session("token123").status == "completed"
-    assert plugin.chain.delete_calls[-1]["message_id"] == 77
-    assert plugin.chain.delete_calls[-1]["chat_id"] == "1001"
-    assert plugin.messages[-1].get("original_message_id") is None
+    assert not plugin.chain.delete_calls
+    receipt = plugin.chain.edit_calls[-1]
+    assert receipt["message_id"] == 77 and receipt["chat_id"] == "1001"
+    assert receipt["title"] == "榜单中心·订阅回执"
+    assert "已创建" in receipt["text"] and "已存在" in receipt["text"]
+    assert receipt["buttons"] is None
+    if rich_notifications:
+        assert "订阅明细" in receipt["metadata"]["telegram_rich_message"]
+        assert receipt["parse_mode"] == "HTML"
+    else:
+        assert "metadata" not in receipt and "<b>" not in receipt["text"]
 
     service.handle_callback(_event("c"))
     assert len(subscription.calls) == 2
-    assert "不会重复提交" in plugin.messages[-1]["text"]
+    assert len(plugin.chain.edit_calls) == 1 and not plugin.chain.delete_calls
 
 
-def test_terminal_interaction_falls_back_to_edit_without_buttons_when_delete_fails():
-    """删除原 Telegram 卡片失败时原地编辑为无按钮终态。"""
-    plugin, repository, _, service, _ = _service(delete_result=False)
+def test_receipt_edit_failure_never_deletes_or_reposts():
+    """旧宿主的原卡回执编辑失败也不能重发、删卡或重复订阅。"""
+    plugin, repository, subscription, service, _ = _service()
+    plugin.chain.edit_result = False
     service.start("alice", "alice", _board())
     service.handle_callback(_event("t:0"))
-
+    posted = len(plugin.messages)
     service.handle_callback(_event("c"))
-
+    service.handle_callback(_event("c"))
     assert repository.load_telegram_session("token123").status == "completed"
-    assert plugin.chain.delete_calls[-1]["message_id"] == 77
-    assert plugin.messages[-1]["original_message_id"] == 77
-    assert plugin.messages[-1]["buttons"] is None
+    assert len(subscription.calls) == len(plugin.chain.edit_calls) == 1
+    assert not plugin.chain.delete_calls and len(plugin.messages) == posted
+    assert plugin.chain.edit_calls[0]["buttons"] is None
 
 
 def test_profile_id_scopes_telegram_confirmation_while_username_is_display_only():
@@ -1217,7 +1343,18 @@ def test_telegram_start_rejects_cross_profile_board():
     assert subscription.calls == []
 
 
-def test_legacy_telegram_session_without_profile_id_is_stale_and_cannot_subscribe():
+def _assert_terminal_notice(plugin, rich_notifications, reason, prior_posts=1):
+    """成功删除旧选片卡后，富文本宿主直接结束，旧宿主补发终态说明。"""
+    assert plugin.chain.delete_calls[-1]["message_id"] == 77
+    if rich_notifications:
+        assert not plugin.chain.edit_calls
+        assert len(plugin.messages) == prior_posts
+        assert plugin.messages[0]["notice_type"] == "board_selection"
+    else:
+        assert reason in plugin.messages[-1]["text"]
+
+
+def test_legacy_telegram_session_without_profile_id_is_stale_and_cannot_subscribe(rich_notifications):
     """缺失稳定画像身份的旧会话不得借显示名继续订阅。"""
     plugin, repository, subscription, service, _ = _service()
     service.start("alice", "alice", _board())
@@ -1229,7 +1366,7 @@ def test_legacy_telegram_session_without_profile_id_is_stale_and_cannot_subscrib
 
     assert repository.load_telegram_session("token123").status == "stale"
     assert subscription.calls == []
-    assert "缺少稳定画像身份" in plugin.messages[-1]["text"]
+    _assert_terminal_notice(plugin, rich_notifications, "缺少稳定画像身份")
 
 
 def test_empty_confirmation_keeps_session_open_and_prompts_selection():
@@ -1246,7 +1383,7 @@ def test_empty_confirmation_keeps_session_open_and_prompts_selection():
     assert "第二部剧集" in plugin.messages[-1]["text"]
 
 
-def test_wrong_user_stale_board_and_expired_session_are_rejected():
+def test_wrong_user_stale_board_and_expired_session_are_rejected(rich_notifications):
     """越权、旧榜单和过期会话都不能进入订阅安全链。"""
     plugin, repository, subscription, service, clock = _service()
     service.start("alice", "alice", _board())
@@ -1260,7 +1397,7 @@ def test_wrong_user_stale_board_and_expired_session_are_rejected():
     repository.save_board(_board(run_id="run-2"))
     service.handle_callback(_event("t"))
     assert repository.load_telegram_session("token123").status == "stale"
-    assert "榜单已失效" in plugin.messages[-1]["text"]
+    _assert_terminal_notice(plugin, rich_notifications, "榜单已失效", prior_posts=2)
     assert subscription.calls == []
 
     plugin2, repository2, subscription2, service2, clock2 = _service()
@@ -1268,7 +1405,7 @@ def test_wrong_user_stale_board_and_expired_session_are_rejected():
     clock2[0] += timedelta(hours=25)
     service2.handle_callback(_event("t"))
     assert repository2.load_telegram_session("token123").status == "expired"
-    assert "超过 24 小时" in plugin2.messages[-1]["text"]
+    _assert_terminal_notice(plugin2, rich_notifications, "超过 24 小时")
     assert subscription2.calls == []
 
 
@@ -1281,7 +1418,7 @@ def test_missing_telegram_mapping_returns_summary_fallback_signal():
     assert subscription.calls == []
 
 
-def test_disabled_plugin_and_closed_session_cannot_subscribe():
+def test_disabled_plugin_and_closed_session_cannot_subscribe(rich_notifications):
     """插件停用或会话关闭后，旧按钮不再进入订阅安全链。"""
     plugin, repository, subscription, service, _ = _service()
     service.start("alice", "alice", _board())
@@ -1290,7 +1427,7 @@ def test_disabled_plugin_and_closed_session_cannot_subscribe():
     service.handle_callback(_event("t"))
 
     assert repository.load_telegram_session("token123").status == "disabled"
-    assert "插件当前已停用" in plugin.messages[-1]["text"]
+    _assert_terminal_notice(plugin, rich_notifications, "插件当前已停用")
     assert subscription.calls == []
 
     plugin2, repository2, subscription2, service2, _ = _service()
@@ -1299,7 +1436,7 @@ def test_disabled_plugin_and_closed_session_cannot_subscribe():
     service2.handle_callback(_event("t"))
 
     assert repository2.load_telegram_session("token123").status == "cancelled"
-    assert "已经关闭" in plugin2.messages[-1]["text"]
+    _assert_terminal_notice(plugin2, rich_notifications, "已经关闭")
     assert subscription2.calls == []
 
 
@@ -1342,7 +1479,7 @@ def test_pending_question_buttons_answer_directly_and_reject_wrong_user():
     rendered = str(first)
     assert "人物" in rendered and "关闭问询" in rendered
     assert "1 天后" not in rendered and "不提醒" not in rendered
-    assert "打开详情" in rendered
+    assert "查看详情" in rendered
     assert "mp-user-1" not in rendered
     assert "profile_id" not in rendered
 

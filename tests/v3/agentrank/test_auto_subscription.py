@@ -199,7 +199,7 @@ def test_batch_continues_across_created_existing_and_failed_items():
     ]
     assert len(chain.exists_calls) == 3
     assert len(chain.add_calls) == 2
-    assert all(call["username"] == "Agent榜单中心" for call in chain.add_calls)
+    assert all(call["username"] == "榜单中心" for call in chain.add_calls)
 
 
 def test_animation_movie_subscribes_with_recognized_moviepilot_base_type():
@@ -260,7 +260,10 @@ def test_runtime_marks_board_and_latest_history_on_partial_auto_failure():
     )
     chain = SequencedChain(
         exists_results=[False, False],
-        add_results=[(1, "ok"), (None, "failed")],
+        add_results=[
+            (1, "ok"),
+            (None, "token=hidden https://private.invalid/v1 failed"),
+        ],
     )
     service = _service(repository, chain)
     board = repository.load_board(PROFILE_ID)
@@ -310,4 +313,6 @@ def test_runtime_marks_board_and_latest_history_on_partial_auto_failure():
     history = repository.load_run_history(PROFILE_ID)[0]
     assert history.status == "subscription_partial_failed"
     assert history.metrics["subscription_failure_count"] == 1
-    assert history.errors == ["tmdb:2: failed"]
+    assert history.errors == ["tmdb:2: [已脱敏凭据] [已脱敏地址] failed"]
+    assert "hidden" not in str(history.errors)
+    assert "private.invalid" not in str(history.errors)

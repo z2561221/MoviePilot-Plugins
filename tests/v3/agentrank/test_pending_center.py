@@ -335,6 +335,7 @@ def test_question_answer_and_close_never_return_raw_event_or_implicitly_learn():
     assert len(reopened_notices) == 1
     assert reopened_notices[0].item.item_id == question.question_id
     assert reopened_notices[0].actor_id == "mp-user-1"
+    assert reopened_notices[0].reopened is True
     assert center.list_items(PROFILE_ID, view="pending")["total"] == 1
 
 

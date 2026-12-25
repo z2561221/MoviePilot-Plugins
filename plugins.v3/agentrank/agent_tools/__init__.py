@@ -1,4 +1,4 @@
-"""Agent榜单中心四个只读 Agent 工具。"""
+"""榜单中心四个只读 Agent 工具。"""
 
 from .context import TRUSTED_CONTEXT_KEY, AgentRankTrustedContext, build_trusted_context
 

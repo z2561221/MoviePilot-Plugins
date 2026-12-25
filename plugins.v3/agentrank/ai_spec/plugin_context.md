@@ -1,4 +1,4 @@
-# Agent榜单中心稳定上下文
+# 榜单中心稳定上下文
 
 ## 插件定位
 
@@ -12,11 +12,13 @@
 
 - `init_plugin()` 委托 `service/lifecycle.py::initialize_plugin()`：规范化配置、执行存储迁移、探测 Playback Reporting 硬依赖并创建 `AgentRankRuntime`。
 - `get_service()` 委托运行时返回周期榜单服务；计划由 `schedule_enabled` 和 `cron` 控制。
-- `EventType.MessageAction` 只处理当前实例 ID 的 Telegram 回调；运行重试交给 `service/telegram_retry.py`，榜单与待办按钮继续使用原交互服务。
+- `get_notification_types()` 为纯静态声明（`model/notification_types.py::build_notification_types()`），不读取实例配置、仓储、磁盘或外部服务，向支持 `app.sdk.notification`（`ContentType.PluginMessage`）的 MoviePilot v3.3.6+ 宿主声明 `board_selection`、`board_summary`、`run_failure`、`run_retry`、`pending_notice`、`subscription_receipt` 六类结构化通知与脱敏样本；旧宿主返回空列表并自动回退原发送路径。
+- 通知路径通过 `model/notification.py` 构造纯数据卡片、`adapter/notification.py` 统一收敛宿主配置/深链/`Message`/同步投递与原消息编辑：`send_confirmation` 摘要回退、`send_failure`、`send_pending` 回退走结构化 `rich_content`；`telegram_retry` 的已完成名单随「查看榜单」按钮绑定原消息进行结构化编辑，其他状态调用 `edit_message`，无按钮终态附带 `telegram_wait_for_edit_interval` 元数据；`start_pending` 直发取 `message_id` 后优先严格补挂富文本按钮并保留原地编辑回退；无按钮终态绝不走 `post_message(..., buttons=None)`；重试及待办的回退编辑、订阅回执通过 `telegram_rich_message` 携带富文本表格。确认订阅只编辑原消息并移除按钮，已完成会话忽略迟到点击，主动关闭才清理选片卡。今日策展与榜单摘要从同一卡片生成显式 Telegram HTML：编号、片名和年份以普通字号加粗 TMDB 链接独立显示，不能使用放大字号的标题标签；每部作品的「推荐：」「简介：」仍保留在各自展开的引用说明框内，不合并或折叠简介；避免原生结构化链接集中进入字段表。正式消息保留可序列化的 `rich_message`/`html` 与纯文本回退，静态样本通过原生内容对象的公开 `render` 接口使用同一构造器，其他四类继续使用原生结构化通知。单页榜首图选片（`telegram_interaction._single_page_payload` / `_post`）保留图片 + 1024 字符 HTML caption 回退与 `[5, 3]` 编号按钮，富文本首发及点选更新均带横向封面。
+- `EventType.MessageAction` 只处理当前实例 ID 的 Telegram 回调；运行重试交给 `service/telegram_retry.py`，榜单与待办按钮继续使用原交互服务（待办子域拆至 `service/telegram_pending.py`）。
 - `get_sidebar_nav()` 在插件启用且 `discovery_page_enabled=true` 时提供发现区入口。
-- Vue 联邦暴露 `./Page`、`./Config`、`./Dashboard` 和 `./AppPage`，构建产物必须完整保留在 `dist/assets`。
-- 前端 API 由 `controller/routes.py::build_api_routes()` 统一注册，端点绑定位于 `controller/endpoints.py`，并全部声明为 `auth: "bear"`。浏览器端只能使用宿主注入的 `api` 客户端，且必须以宿主传入的 `pluginId` 组装当前实例路由。
-- 推荐卡片的原生订阅类型与 TMDB 详情路径共用 `nativeMediaType`：优先读取 `candidate_id` 的 `tmdb:movie:` / `tmdb:tv:` 身份，再读取条目或 metadata 的 `mp_media_type`，最后使用 `media_type` 回退。`anime` 是推荐分类，不能覆盖已确定的电影身份。原生订阅拒绝、取消或异常时停止；仅在宿主未提供原生入口时转入插件订阅链。
+- Vue 联邦暴露 `./Page`、`./Config`、`./Dashboard` 和 `./AppPage`，资产探测位于 `adapter/frontend_assets.py`，构建产物必须完整保留在 `dist/assets`。配置页遵循 UI 标准 2.0（同源顶栏、紧凑侧栏、按需 `?` 帮助、App 端配置主动回填、桌面端零滚动条），并通过 `hostEntry.js` 与 `AppPage.vue` 透传 `layout` 动态宽度协议（配置页 `76rem`、详情页 `84rem`）。
+- 前端 API 由 `controller/routes.py::build_api_routes()` 统一注册，端点绑定位于 `controller/endpoints.py`，并全部声明为 `auth: "bear"`；API 懒创建对话服务统一通过 `service/conversation_factory.py` 组装，严禁 controller 绕层直调 adapter/storage。浏览器端只能使用宿主注入的 `api` 客户端，且必须以宿主传入的 `pluginId` 组装当前实例路由。
+- 推荐卡片的原生订阅类型与 TMDB 详情路径共用 `nativeMediaType`：优先读取 `candidate_id` 的 `tmdb:movie:` / `tmdb:tv:` 身份，再读取条目或 metadata 的 `mp_media_type`，最后使用 `media_type` 回退。`anime` 是推荐分类，不能覆盖已确定的电影身份。原生订阅拒绝、取消或异常时停止；仅在宿主未提供原生入口时转入插件订阅链（默认宿主 `SubscribeChain` 由 `adapter/subscription.py::default_subscribe_chain()` 封装）。
 
 ## 性能读取边界
 
@@ -33,11 +35,12 @@
 - `service/board_history.py` 通过四个只读仓库入口生成分页和比较摘要。controller 负责鉴权、快照序列化和响应组装，保留所有原有 DTO 字段、历史回退和跨页统计。
 - `service/lifecycle.py` 停止旧 runtime 后调用仓库 `release_read_caches()`。关闭的缓存禁止迟到读取重新发布数据；持久化读取仍可用，重新初始化使用新的 repository/cache。普通停用和 reload 不迁移或删除持久化数据。
 
-## 推荐输入与存储叶子边界
+## 推荐输入、分层拆分与存储叶子边界
 
-- `RecommendationOrchestrator` 保留注入入口、运行登记/释放、检索/排序及最终提交协调；输入阶段委托 `service/recommendation_input.py`。`RecommendationRunContext` 只共享身份、起点时间和 metrics/errors，`RecommendationInputs` 返回播放、策略、记忆、画像、偏好五个原对象，不复制快照。
-- `service/recommendation_support.py` 维护角色调用、脱敏指标、阶段进度、重试及运行历史结算。输入阶段保留原 probe 降级、policy 复核、画像缓存与校验失败顺序；Agent 调用预算和失败保留旧榜单的入口沿用。
-- `storage/data.py` 统一插件数据读取、模型/作用域校验、恢复日志、逐键回读和反向回退；`storage/telegram.py` 只依赖该设施和 RepositoryLocks，维护选择、重试 CAS 与待确认会话。Repository 保留兼容方法；跨记录原子保存继续由原协调者调用同一数据设施，不拆成独立保存。
+- 静态分层由 `tests/static/test_agentrank_service_boundaries.py` 强制守护：`model` 禁止反向导入上层或执行磁盘 I/O（默认提示词常量下沉至 `model/prompt_defaults.py`，`service/prompt.py` 原名重导出）；`controller` 禁止绕过 `service` 直调 `adapter`/`storage`；`service` 禁止直连宿主链、配置、服务或 HTTP/DB 客户端（统一经 `adapter/` 封装）；`storage` 禁止导入 `service`/`controller`/`adapter`。
+- `RecommendationOrchestrator` 保留注入入口、运行登记/释放与阶段主线编排，内部按阶段拆分为 `service/recommendation_input.py`、`service/recommendation_support.py`、`service/recommendation_retrieval.py`、`service/recommendation_tournament.py`、`service/recommendation_ranking.py`、`service/recommendation_finalize.py` 与 `service/recommendation_state.py`。`RecommendationRunContext` 只共享身份、起点时间和 metrics/errors，`RecommendationInputs` 返回播放、策略、记忆、画像、偏好五个原对象，不复制快照。
+- `RecommendationValidator`（`service/validation.py`）与 `ConversationService`（`service/conversation.py`）分别拆出 `service/validation_{common,evidence,profile}.py` 与 `service/conversation_{reply,context,actions}.py`，所有既有门面方法、错误码与测试导入保持兼容。
+- `storage/data.py` 统一插件数据读取、模型/作用域校验、恢复日志、逐键回读和反向回退；`AgentRankRepository`（`storage/repository.py`）作为统一门面，将各数据子域下沉至 `storage/{board,candidate,profile,feedback,memory,conversation,analysis}_store.py` 与 `storage/telegram.py`，全部共用 `PluginDataStore` 与 `RepositoryLocks`。跨记录原子保存及原有锁顺序（榜单锁 -> 画像锁 -> Telegram 锁）继续保持不变。
 
 ## 推荐主链
 

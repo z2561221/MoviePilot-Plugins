@@ -1,6 +1,6 @@
 <script setup>
 import { isApiRequestCancellation } from './api'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useDisplay } from 'vuetify'
 
 const props = defineProps({
@@ -11,6 +11,8 @@ const props = defineProps({
 })
 const emit = defineEmits(['update:modelValue', 'submitted'])
 const { smAndDown } = useDisplay()
+let session = 0
+onBeforeUnmount(() => { session += 1 })
 const comment = ref('')
 const localError = ref('')
 
@@ -19,20 +21,26 @@ const operation = computed(() => props.state.operationState(`analysis-comment:${
 const canSubmit = computed(() => comment.value.trim().length >= 2 && !operation.value.loading)
 
 watch(
-  () => [props.modelValue, props.judgment?.label, props.item?.candidate_id],
+  () => [props.modelValue, props.judgment, props.item?.candidate_id, props.item?.analysis_id],
   ([open]) => {
+    session += 1
     if (!open) return
     comment.value = ''
     localError.value = ''
     props.state.clearOperationError(`analysis-comment:${candidateId.value}`)
   },
+  { flush: 'sync' },
 )
 
 function close() {
   emit('update:modelValue', false)
 }
 
-async function submit() {
+async function submit(event) {
+  if (!props.modelValue || event?.isComposing || operation.value.loading) return
+  const revision = session
+  const draft = comment.value
+  localError.value = ''
   const value = comment.value.trim()
   if (value.length < 2) {
     localError.value = '请写下需要纠正的具体内容'
@@ -41,10 +49,11 @@ async function submit() {
   const label = String(props.judgment?.label || 'Agent判断')
   try {
     const result = await props.state.commentOnAnalysis(candidateId.value, `【${label}】${value}`)
+    if (!result || revision !== session) return
     emit('submitted', result)
-    close()
+    if (draft === comment.value) close()
   } catch (error) {
-    if (isApiRequestCancellation(error)) return
+    if (revision !== session || isApiRequestCancellation(error)) return
     localError.value = error?.message || '评论提交失败'
   }
 }
@@ -71,7 +80,7 @@ async function submit() {
       <VCardText class="ar-comment__body">
         <div class="ar-comment__label">{{ judgment?.label || 'Agent判断' }}</div>
         <div class="ar-comment__judgment">{{ judgment?.content || '当前判断内容未返回' }}</div>
-        <VTextarea
+        <VTextarea hide-details="auto"
           v-model="comment"
           label="你的评论"
           placeholder="指出哪里不准确，并写下你真实的偏好或原因"

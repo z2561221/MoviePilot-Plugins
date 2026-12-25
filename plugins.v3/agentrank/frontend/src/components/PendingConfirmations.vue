@@ -15,6 +15,11 @@ const activeView = ref('pending')
 const bodyRef = ref(null)
 const loadedViews = reactive({ pending: false, resolved: false })
 let visibilityTimer = null
+let viewRevision = 0
+function captureView() {
+  const revision = viewRevision
+  return () => props.modelValue && revision === viewRevision
+}
 
 const center = computed(() => activeView.value === 'resolved'
   ? props.state.processedCenter.value
@@ -60,12 +65,14 @@ function formatTime(value) {
 }
 
 async function load(view = activeView.value) {
+  if (!props.modelValue || operation.value.loading) return
+  const current = captureView()
   if (view === activeView.value) localError.value = ''
   try {
-    await props.state.loadPendingCenter(view)
-    loadedViews[view] = true
+    const result = await props.state.loadPendingCenter(view)
+    if (result && current()) loadedViews[view] = true
   } catch (error) {
-    if (isApiRequestCancellation(error)) return
+    if (!current() || isApiRequestCancellation(error)) return
     if (view === activeView.value) {
       localError.value = error?.message || '待处理项目读取失败'
     }
@@ -80,25 +87,32 @@ function resetBodyScroll() {
 async function switchView(value) {
   if (activeView.value === value) return
   activeView.value = value
+  viewRevision += 1
+  const current = captureView()
   await nextTick()
+  if (!current()) return
   resetBodyScroll()
   void load(value)
 }
 
 async function respond(item, action, options = {}) {
+  if (!props.modelValue || itemOperation(item).loading) return
+  const current = captureView()
   localError.value = ''
   try {
-    await props.state.respondPending(item, action, options)
+    const result = await props.state.respondPending(item, action, options)
+    if (!current() || !result) return
+    delete answers[item.item_id]
     emit('changed')
   } catch (error) {
-    if (isApiRequestCancellation(error)) return
+    if (!current() || isApiRequestCancellation(error)) return
     localError.value = error?.message || '待处理操作失败'
   }
 }
 
 function answerQuestion(item) {
   const answer = answerState(item)
-  const customAnswer = answer.customAnswer.trim()
+  const customAnswer = (answer.customAnswer || '').trim()
   if (!answer.optionId && !customAnswer) {
     localError.value = '请选择一个答案或填写自定义回答'
     return
@@ -111,11 +125,12 @@ function reopenQuestion(item) {
 }
 
 function stopVisibilityHeartbeat() {
-  if (visibilityTimer) window.clearInterval(visibilityTimer)
+  if (visibilityTimer !== null) window.clearInterval(visibilityTimer)
   visibilityTimer = null
 }
 
 watch(() => props.modelValue, open => {
+  viewRevision += 1
   stopVisibilityHeartbeat()
   if (!open) return
   void nextTick(resetBodyScroll)
@@ -124,7 +139,10 @@ watch(() => props.modelValue, open => {
     if (activeView.value === 'pending') load('pending')
   }, 15000)
 }, { immediate: true })
-onBeforeUnmount(stopVisibilityHeartbeat)
+onBeforeUnmount(() => {
+  viewRevision += 1
+  stopVisibilityHeartbeat()
+})
 </script>
 
 <template>
@@ -149,7 +167,7 @@ onBeforeUnmount(stopVisibilityHeartbeat)
       </VToolbar>
       <VDivider />
 
-      <VTabs :model-value="activeView" density="compact" color="primary" grow @update:model-value="switchView">
+      <VTabs class="ar-pending__tabs" :model-value="activeView" density="compact" color="primary" grow @update:model-value="switchView">
         <VTab value="pending">待办事项</VTab>
         <VTab value="resolved">处理记录</VTab>
       </VTabs>
@@ -208,6 +226,7 @@ onBeforeUnmount(stopVisibilityHeartbeat)
                 v-if="activeView === 'pending' && item.item_type === 'question'"
                 size="small"
                 variant="text"
+                :disabled="itemOperation(item).loading"
                 @click="respond(item, 'close')"
               >关闭问询</VBtn>
               <VBtn
@@ -215,6 +234,7 @@ onBeforeUnmount(stopVisibilityHeartbeat)
                 size="small"
                 variant="text"
                 color="error"
+                :disabled="itemOperation(item).loading"
                 @click="respond(item, 'reject')"
               >{{ item.item_type === 'proposal' ? '拒绝采纳' : '拒绝执行' }}</VBtn>
               <VBtn
@@ -262,7 +282,7 @@ onBeforeUnmount(stopVisibilityHeartbeat)
 <style scoped>
 .ar-pending { height: min(760px, calc(100dvh - 32px)); min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-radius: 10px; }
 .ar-pending__toolbar { flex: 0 0 auto; background: rgb(var(--v-theme-surface)); }
-.ar-pending :deep(.v-tabs) { flex: 0 0 auto; }
+.ar-pending .ar-pending__tabs { flex: 0 0 auto; }
 .ar-pending__title { font-size: 15px; font-weight: 700; }
 .ar-pending__subtitle { color: rgba(var(--v-theme-on-surface), .58); font-size: 11px; }
 .ar-pending__body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 16px; }

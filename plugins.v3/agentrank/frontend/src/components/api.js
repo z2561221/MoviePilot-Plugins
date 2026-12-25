@@ -17,7 +17,7 @@ export function unwrapResponse(response) {
   const payload = response
   if (!isResponseEnvelope(payload)) return payload
   if (payload && typeof payload === 'object' && payload.success === false) {
-    const error = new Error(payload.message || 'Agent榜单请求失败')
+    const error = new Error(payload.message || '榜单中心请求失败')
     error.code = 'request_failed'
     throw error
   }
@@ -46,7 +46,7 @@ export function extractFastApiDetail(detail) {
 /**
  * 统一提取 Axios/FastAPI/普通异常中的可读错误。
  */
-export function normalizeApiError(error, fallback = 'Agent榜单请求失败') {
+export function normalizeApiError(error, fallback = '榜单中心请求失败') {
   if (isApiRequestCancellation(error)) return error
   const envelope = error?.response?.data
   const detail = envelope?.data?.detail ?? envelope?.detail
@@ -74,10 +74,10 @@ function pluginApiPath(pluginId, path = '') {
 /**
  * 调用当前插件实例的 GET 接口，并通过 injected client 自动携带 bearer。
  */
-export async function getPluginApi(api, pluginId, path, params = {}) {
+export async function getPluginApi(api, pluginId, path, params = {}, options = {}) {
   if (!api?.get) throw new Error('MoviePilot 插件 API 未就绪')
   try {
-    return unwrapResponse(await api.get(pluginApiPath(pluginId, path), { params }))
+    return unwrapResponse(await api.get(pluginApiPath(pluginId, path), { ...options, params }))
   } catch (error) {
     throw normalizeApiError(error)
   }
@@ -86,10 +86,10 @@ export async function getPluginApi(api, pluginId, path, params = {}) {
 /**
  * 调用当前插件实例的 POST 接口，并通过 injected client 自动携带 bearer。
  */
-export async function postPluginApi(api, pluginId, path, payload = {}) {
+export async function postPluginApi(api, pluginId, path, payload = {}, options = {}) {
   if (!api?.post) throw new Error('MoviePilot 插件 API 未就绪')
   try {
-    return unwrapResponse(await api.post(pluginApiPath(pluginId, path), payload))
+    return unwrapResponse(await api.post(pluginApiPath(pluginId, path), payload, options))
   } catch (error) {
     throw normalizeApiError(error)
   }

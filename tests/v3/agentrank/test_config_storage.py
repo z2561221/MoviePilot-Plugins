@@ -130,6 +130,29 @@ def test_discovery_page_defaults_on_and_candidate_pool_defaults_to_fifteen():
     assert any("notification_type" in item for item in invalid_notice["_validation_errors"])
 
 
+def test_boolean_config_strings_are_parsed_instead_of_truthy_coerced():
+    config = normalize_config(
+        {
+            "enabled": "false",
+            "onlyonce": "false",
+            "schedule_enabled": "false",
+            "notify": "false",
+            "playback_enabled": "false",
+        }
+    )
+
+    assert config["enabled"] is False
+    assert config["onlyonce"] is False
+    assert config["schedule_enabled"] is False
+    assert config["notify"] is False
+    assert config["playback_enabled"] is False
+    assert config["_validation_errors"] == []
+
+    invalid = normalize_config({"enabled": "not-a-bool"})
+    assert invalid["enabled"] is False
+    assert any("enabled must be a boolean" in item for item in invalid["_validation_errors"])
+
+
 def test_non_privacy_defaults_follow_current_runtime_without_private_identity():
     """新装默认复制当前非隐私设置，但不固化任何 Emby 私有身份。"""
     defaults = default_config()

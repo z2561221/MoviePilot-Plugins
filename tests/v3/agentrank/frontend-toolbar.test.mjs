@@ -21,7 +21,7 @@ function fixture(api) {
     scheduleRunProgressPoll() {}, isApiRequestCancellation,
   }
   const actions = new Function(...Object.keys(context),
-    'let pageUnmounted = false;\n' + handlers +
+    'let pageUnmounted = false; let profileRevision = 0; ' + source.slice(source.indexOf('function captureProfile()'), source.indexOf('const recommendations =')) + '\n' + handlers +
     '\nreturn { refreshPageData, handleRefresh, leave: () => { pageUnmounted = true } }')(...Object.values(context))
   return { ...context, ...actions, stop: () => scope.stop() }
 }

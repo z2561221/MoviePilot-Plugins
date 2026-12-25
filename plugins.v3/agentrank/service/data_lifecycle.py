@@ -906,7 +906,7 @@ class DataLifecycleService:
             "profile_id": target,
             "confirmation_token": token,
             "expires_at": expires.isoformat(),
-            "warning": "该令牌仅用于确认删除 AgentRank 自有数据，不会删除 MoviePilot 订阅或媒体库。",
+            "warning": "该令牌仅用于确认删除榜单中心自有数据，不会删除 MoviePilot 订阅或媒体库。",
         }
 
     def reset_full(

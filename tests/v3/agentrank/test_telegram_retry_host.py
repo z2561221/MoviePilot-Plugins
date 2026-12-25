@@ -23,6 +23,7 @@ def host_edit_clock(monkeypatch):
     )
     host_time = SimpleNamespace(**vars(time))
     host_time.monotonic = lambda: clock.now
+    host_time.sleep = lambda seconds: setattr(clock, "now", clock.now + seconds)
     monkeypatch.setattr(telegram_module, "time", host_time, raising=False)
     return clock
 
@@ -55,7 +56,9 @@ class RecordingBot:
 
 
 @pytest.mark.parametrize("original_kind", ["text", "caption", "missing"])
-def test_real_host_edit_path_never_creates_followup_message(setup_retry, original_kind, host_edit_clock):
+def test_real_host_edit_path_never_creates_followup_message(
+    setup_retry, original_kind, host_edit_clock, rich_notifications,
+):
     """经过真实宿主分发与客户端，即使按钮清空或编辑失败也只发送一次。"""
     plugin, _, service, calls = setup_retry
     bot = RecordingBot(original_kind)
@@ -94,7 +97,7 @@ def test_real_host_edit_path_never_creates_followup_message(setup_retry, origina
         "run_id": "retry-run",
         "message": "正在分析 <候选>&结果",
     }
-    if hasattr(client, "_reserve_edit"):
+    if hasattr(client, "_reserve_edit") and not rich_notifications:
         assert service.update_progress(retry_cases.PROFILE, key, progress) is False
         assert len(bot.text_edits) == 1
         assert len(bot.sent) == len(plugin.messages) == 1
@@ -116,10 +119,23 @@ def test_real_host_edit_path_never_creates_followup_message(setup_retry, origina
     assert len(bot.sent) == len(plugin.messages) == 1
     assert {edit["message_id"] for edit in bot.text_edits} == {42}
     assert {edit["chat_id"] for edit in bot.text_edits} == {"1001"}
-    assert {edit["parse_mode"] for edit in bot.text_edits} == {"HTML"}
-    assert "&lt;候选&gt;&amp;结果" in bot.text_edits[1]["text"]
+    rich_edits = [edit for edit in bot.text_edits if edit.get("rich_message")]
+    html_edits = [edit for edit in bot.text_edits if not edit.get("rich_message")]
+    if rich_notifications:
+        assert len(rich_edits) == 3
+        assert "<table>" in rich_edits[0]["rich_message"]["html"]
+        assert "&lt;候选&gt;&amp;结果" in rich_edits[1]["rich_message"]["html"]
+        assert len(html_edits) == (0 if original_kind == "text" else 3)
+    else:
+        assert not rich_edits
+        assert len(html_edits) == 3
+    if html_edits:
+        assert {edit["parse_mode"] for edit in html_edits} == {"HTML"}
+        assert "&lt;候选&gt;&amp;结果" in html_edits[1]["text"]
     if original_kind == "caption":
-        assert len(bot.caption_edits) == len(bot.text_edits)
+        assert len(bot.caption_edits) == len(html_edits)
+        assert {edit["message_id"] for edit in bot.caption_edits} == {42}
+        assert "排序校验失败" in bot.caption_edits[-1]["caption"]
     if original_kind != "missing":
         edits = bot.caption_edits or bot.text_edits
         assert edits[-1]["reply_markup"] is not None

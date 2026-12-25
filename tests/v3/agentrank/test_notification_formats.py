@@ -71,6 +71,7 @@ def test_five_item_caption_and_edit_fit_host_and_telegram_limits(monkeypatch, fi
     session.selected_ids = session.candidate_ids[:2]
     service._post(session, board, {"original_message_id": 11, "original_chat_id": "1001"}, field * 120)
     for message in messages:
+        assert message["title"] == "榜单中心·今日策展"
         caption = _caption(message)
         assert len(caption) < 1024
         parser = CaptionParser()
@@ -79,7 +80,9 @@ def test_five_item_caption_and_edit_fit_host_and_telegram_limits(monkeypatch, fi
         assert not parser.tags
         assert len("".join(parser.text).encode("utf-16-le")) // 2 <= 1024
         assert message["text"].count("<code>") == 5
-        assert message["text"].count("<b>推荐：</b>") == 5
+        assert "推荐：" not in message["text"]
+        lines = message["text"].splitlines()
+        assert all(lines[i + 1].strip() for i, line in enumerate(lines) if line.startswith("<code>"))
         assert "完整简介完整简介" not in message["text"]
         assert [len(row) for row in message["buttons"]] == [5, 3]
         assert message["image"].endswith("backdrop.jpg")
@@ -87,8 +90,8 @@ def test_five_item_caption_and_edit_fit_host_and_telegram_limits(monkeypatch, fi
     assert messages[1]["original_message_id"] == 11
 
 
-def test_summary_routes_html_only_to_telegram_and_saves_plain_history(monkeypatch):
-    """混合渠道分别获得 HTML 和纯文本，消息中心只记录一次。"""
+def test_summary_routes_html_only_to_telegram_and_saves_plain_history(monkeypatch, rich_notifications):
+    """新宿主统一分发一份结构化消息，旧宿主分流后只保留一份历史。"""
     from app.sdk.services import ServiceConfigHelper
 
     monkeypatch.setattr(ServiceConfigHelper, "get_notification_configs", lambda: [
@@ -105,6 +108,16 @@ def test_summary_routes_html_only_to_telegram_and_saves_plain_history(monkeypatc
         )],
     )
     NotificationService(plugin).send_confirmation("alice", board)
+    if rich_notifications:
+        assert len(messages) == 1
+        message = messages[0]
+        assert message["notice_type"] == "board_summary" and "source" not in message
+        assert message["rich_content"] is None
+        assert message["rich_message_format"] == "html"
+        assert "A < B & C" in message["text"] and "<b>" not in message["text"]
+        assert '<blockquote>推荐：值得看 &lt;很好&gt;<br>简介：完整简介</blockquote>' in message["rich_message"]
+        assert '<blockquote expandable>' not in message["rich_message"]
+        return
     assert len(messages) == 3
     telegram, wechat, history = messages
     assert telegram["source"] == "tg" and telegram["parse_mode"] == "HTML"

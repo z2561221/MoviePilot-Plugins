@@ -54,6 +54,22 @@ build_analysis_comment_prompt = prompt_module.build_analysis_comment_prompt
 build_conversation_prompt = prompt_module.build_conversation_prompt
 
 
+@pytest.mark.parametrize("name", [
+    "AGENT_DISPLAY_NAME_DEFAULT", "CONTINUATION_COPY_GUIDANCE",
+    "DEFAULT_AGENT_PROMPT", "DEFAULT_COPY_PROMPT", "DEFAULT_CRITIC_PROMPT",
+    "DEFAULT_PERSONA_PROMPT", "DEFAULT_PROFILE_PROMPT", "DEFAULT_RANKING_PROMPT",
+    "LEGACY_DEFAULT_AGENT_PROMPT", "LEGACY_PLAYBACK_DEFAULT_AGENT_PROMPT",
+    "LEGACY_SUBSCRIPTION_DEFAULT_AGENT_PROMPT", "PERSONA_PRESET_NAMES",
+    "PERSONA_PROMPT_PRESETS", "configured_agent_display_name", "effective_persona_prompt",
+])
+def test_prompt_defaults_reexports_preserve_original_objects(name):
+    """旧 service 导入仍得到同一对象，配置无需反向依赖 service。"""
+    defaults = importlib.import_module(f"{PACKAGE_NAME}.model.prompt_defaults")
+    assert getattr(prompt_module, name) is getattr(defaults, name)
+    if hasattr(config_module, name):
+        assert getattr(config_module, name) is getattr(defaults, name)
+
+
 def _support_context():
     """构造可重放的同策略补位上下文。"""
     profile_id = "emby:home:user-1"
@@ -1573,23 +1589,18 @@ def test_fallback_reason_never_projects_profile_tag_onto_candidate():
 
 def test_recommendation_copy_validation_and_templates_never_slice_text():
     """推荐文案校验与模板函数不得用字符串切片伪造三十字总结。"""
-    tree = ast.parse((PLUGIN_DIR / "service" / "validation.py").read_text(encoding="utf-8"))
-    targets = {
-        node.name: node
-        for node in tree.body
-        if isinstance(node, ast.FunctionDef)
-        and node.name
-        in {
-            "is_complete_recommendation_copy",
-            "fallback_summary",
-            "fallback_reason",
-        }
-    }
-    assert set(targets) == {
+    target_names = {
         "is_complete_recommendation_copy",
         "fallback_summary",
         "fallback_reason",
     }
+    targets = {}
+    for rel in ("validation.py", "validation_common.py"):
+        tree = ast.parse((PLUGIN_DIR / "service" / rel).read_text(encoding="utf-8"))
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name in target_names:
+                targets[node.name] = node
+    assert set(targets) == target_names
     for function in targets.values():
         assert not any(
             isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice)

@@ -4,6 +4,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
 from tests._bootstrap import prepare_v3_backend
 
 
@@ -23,3 +25,14 @@ if MODULE_NAME not in sys.modules:
     module = importlib.util.module_from_spec(spec)
     sys.modules[MODULE_NAME] = module
     spec.loader.exec_module(module)
+
+
+notification = importlib.import_module(f"{MODULE_NAME}.model.notification")
+
+
+@pytest.fixture(params=("legacy", "rich") if notification.supports_rich_plugin_notice() else ("legacy",))
+def rich_notifications(request, monkeypatch):
+    """有原生富文本 SDK 时同时验收两条路径，旧宿主另有独立的 SDK 替身测试。"""
+    if request.param == "legacy":
+        monkeypatch.setattr(notification, "ContentType", None)
+    return request.param == "rich"
