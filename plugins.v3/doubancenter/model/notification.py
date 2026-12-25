@@ -399,8 +399,10 @@ def _observation_links(*, media_type, douban_id='', tmdb_id='', imdb_id='', bang
     clean_douban = extract_douban_id(douban_id) or extract_douban_id(source_link)
     if clean_douban:
         add(f'豆瓣:{clean_douban}', f'https://movie.douban.com/subject/{clean_douban}/')
-    elif is_safe_http_url(source_link) and 'douban.com' in (urlsplit(source_link).hostname or '').lower():
-        add('豆瓣', source_link)
+    else:
+        source_host = (urlsplit(source_link).hostname or '').lower() if is_safe_http_url(source_link) else ''
+        if source_host == 'douban.com' or source_host.endswith('.douban.com'):
+            add('豆瓣', source_link)
 
     clean_tmdb = extract_numeric_id(tmdb_id)
     if clean_tmdb:

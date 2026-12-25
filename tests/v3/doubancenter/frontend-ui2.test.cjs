@@ -535,8 +535,10 @@ test('Dashboard optional pending read cannot delay the core, and late decision r
 test('Discovery filters ranks/status/type/search and deduplicates aggregate posters before rendering', async () => {
   const paths = [], posts = []
   const duplicate = { title: 'Shared film', year: '2026', media_source: 'tmdb', media_id: '1', media_type: 'movie', radar_status: 'new', tmdbid: 1 }
-  const ranks = { first: [duplicate, { title: 'Library TV', type: 'tv', tmdbid: 2, radar_status: 'in_library' }],
-    second: [{ ...duplicate }, { title: 'Watching TV', type: 'tv', tmdbid: 3, radar_status: 'observing' }, { title: 'Subscribed film', type: 'movie', tmdbid: 4, radar_status: 'subscribed' }] }
+  const seasonOne = { title: 'Multi-season show', year: '2026', media_source: 'tmdb', media_id: '9', media_type: 'tv', season: 1, radar_status: 'new' }
+  const ranks = { first: [duplicate, { title: 'Library TV', type: 'tv', tmdbid: 2, radar_status: 'in_library' }, seasonOne],
+    second: [{ ...duplicate }, { ...seasonOne }, { ...seasonOne, season: 2 },
+      { title: 'Watching TV', type: 'tv', tmdbid: 3, radar_status: 'observing' }, { title: 'Subscribed film', type: 'movie', tmdbid: 4, radar_status: 'subscribed' }] }
   const f = await fixture('discovery/DiscoveryContent.vue', { sourcePluginId: 'DoubanCenter', api: {
     get: async url => { paths.push(url); return ok(url.endsWith('/permissions') ? { can_manage: true } : url.includes('rank_history?') ? ranks : { rank_options: [{ value: 'first', title: '榜一' }, { value: 'second', title: '榜二' }] }) },
     post: async url => { posts.push(url); return ok({}) },
@@ -547,11 +549,14 @@ test('Discovery filters ranks/status/type/search and deduplicates aggregate post
     assert.equal(f.state.props.sourcePluginId, 'DoubanCenter')
     assert.equal(paths.some(url => url.includes('folio_data')), false)
     assert.ok(paths.some(url => url.endsWith('rank_history?scope=discovery&limit=30')))
-    assert.equal(f.byClass('dc-discovery-card').length, 4)
-    assert.equal(f.byClass('dc-multi-rank').length, 1)
+    assert.equal(f.byClass('dc-discovery-card').length, 6)
+    assert.equal(f.byClass('dc-multi-rank').length, 2)
     assert.equal(d.aggregatedItems.find(item => item.title === 'Shared film').rankKeys.length, 2)
-    d.activeRankKey = 'first'; await tick(); assert.equal(f.byClass('dc-discovery-card').length, 2)
-    d.activeRankKey = ''; d.hideProcessed = true; await tick(); assert.equal(f.byClass('dc-discovery-card').length, 2)
+    const tvSeasons = d.aggregatedItems.filter(item => item.media_id === '9')
+    assert.deepEqual(Array.from(tvSeasons, item => item.season), [1, 2])
+    assert.equal(tvSeasons[0].rankKeys.length, 2)
+    d.activeRankKey = 'first'; await tick(); assert.equal(f.byClass('dc-discovery-card').length, 3)
+    d.activeRankKey = ''; d.hideProcessed = true; await tick(); assert.equal(f.byClass('dc-discovery-card').length, 4)
     d.statusFilter = 'observing'; await tick(); assert.equal(d.visibleItems[0].title, 'Watching TV')
     d.typeFilter = 'movie'; await tick(); assert.equal(f.byClass('dc-discovery-card').length, 0)
     d.hideProcessed = false; d.statusFilter = ''; d.typeFilter = 'movie'; d.search = 'shared'; await tick()
@@ -565,6 +570,23 @@ test('Discovery filters ranks/status/type/search and deduplicates aggregate post
     assert.equal(d.closeOverlays(), true)
     await d.quickSubscribe(item)
     assert.equal(posts.length, 1); assert.match(posts[0], /subscribe\?/)
+  } finally { f.close() }
+})
+
+test('Dashboard keeps different seasons distinct but aggregates the same season', async () => {
+  const seasonOne = { title: 'Multi-season show', year: '2026', media_source: 'tmdb', media_id: '9', media_type: 'tv', season: 1, radar_status: 'new' }
+  const ranks = { first: [seasonOne], second: [{ ...seasonOne }, { ...seasonOne, season: 2 }] }
+  const api = { get: async url => {
+    if (url.endsWith('/permissions')) return ok({ can_manage: true })
+    if (url.endsWith('/config')) return ok({ dashboard_rank_keys: ['first', 'second'] })
+    if (url.endsWith('/rank_history')) return ok(ranks)
+    return ok({})
+  } }
+  const f = await fixture('Dashboard.vue', { api })
+  try {
+    await f.state.load(); await tick()
+    const seasons = f.state.allRankItems.filter(item => item.media_id === '9')
+    assert.deepEqual(Array.from(seasons, item => item.season), [1, 2])
   } finally { f.close() }
 })
 

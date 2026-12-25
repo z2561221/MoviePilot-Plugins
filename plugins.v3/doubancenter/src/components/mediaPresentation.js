@@ -10,8 +10,12 @@ export function observationProgress(item) {
 
 export function mediaIdentity(item) {
   const type = ['tv', '电视剧', '剧集'].includes(item?.media_type || item?.type) ? 'tv' : 'movie'
-  if (item?.media_source && item?.media_id) return `${type}:${item.media_source}:${item.media_id}`
-  if (item?.tmdbid || item?.tmdb_id) return `${type}:tmdb:${item.tmdbid || item.tmdb_id}`
-  if (item?.douban_id || item?.subject_id) return `${type}:douban:${item.douban_id || item.subject_id}`
-  return `${type}:title:${item?.title || item?.subject_name || ''}:${item?.year || ''}`
+  const season = type === 'tv' && item?.season !== undefined && item?.season !== null && String(item.season).trim() !== ''
+    ? String(item.season).trim() : ''
+  let identity
+  if (item?.media_source && item?.media_id) identity = type + ':' + item.media_source + ':' + item.media_id
+  else if (item?.tmdbid || item?.tmdb_id) identity = type + ':tmdb:' + (item.tmdbid || item.tmdb_id)
+  else if (item?.douban_id || item?.subject_id) identity = type + ':douban:' + (item.douban_id || item.subject_id)
+  else identity = type + ':title:' + (item?.title || item?.subject_name || '') + ':' + (item?.year || '')
+  return identity + (season ? ':season:' + season : '')
 }

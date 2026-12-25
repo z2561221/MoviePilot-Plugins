@@ -486,6 +486,18 @@ def test_observation_entry_card_matches_host_subscribe_style_with_douban_link_an
     assert '季号' not in {f.label for f in douban_cover.content().fields}
 
 
+@pytest.mark.parametrize(('source_link', 'expected_label'), [
+    ('https://douban.com/item/without-id', '豆瓣'),
+    ('https://www.douban.com/item/without-id', '豆瓣'),
+    ('https://movie.douban.com/item/without-id', '豆瓣'),
+    ('https://douban.com.attacker.example/item/without-id', '条目详情'),
+    ('https://www.douban.com.attacker.example/item/without-id', '条目详情'),
+])
+def test_observation_source_link_only_trusts_douban_host_suffix(source_link, expected_label):
+    links = fmt._observation_links(media_type='movie', source_link=source_link)
+    assert links == ((expected_label, source_link),)
+
+
 def test_observation_notice_supplements_tmdb_cover_and_douban_overview(rich, plugin):
     item = create_observation(plugin, season=None, unique='dc2_rank:https://www.douban.com/doubanapp/dispatch/movie/36449422')
     row = plugin.data['coming_history'][0]
