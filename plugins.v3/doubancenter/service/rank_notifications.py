@@ -3,6 +3,7 @@
 import datetime
 import secrets
 import time
+from dataclasses import replace
 
 from app.schemas.types import MediaSource, MediaType, MessageType, NotificationChannel
 from app.sdk.logging import logger
@@ -364,10 +365,14 @@ def _send_pending(plugin, rank: dict) -> None:
             storage.save_rank_history(plugin, rank["key"], history)
             continue
         days = int(getattr(plugin, "_observe_days", 0))
-        card = build_observation_card_for_item(
-            plugin, item, rank_name=rank.get("name") or rank["key"],
-            days=days, deadline=observation_deadline(item, days), link=link,
-        )
+        try:
+            card = build_observation_card_for_item(
+                plugin, item, rank_name=rank.get("name") or rank["key"],
+                days=days, deadline=observation_deadline(item, days), link=link,
+            )
+        except Exception as error:
+            logger.warning(f"豆瓣中心：单条观察卡片构建失败（{type(error).__name__}），已跳过并继续后续条目")
+            continue
         failed = False
         for route in routes:
             route_key = f"{route['id']}:{route['name']}"
@@ -377,7 +382,11 @@ def _send_pending(plugin, rank: dict) -> None:
                 "source": route["name"], "mtype": mtype,
                 "card": card,
             }
-            # Telegram 富文本已含卡片入口，宿主会把额外的 link 再附成一个「查看详情」。
+            # 正文只放作品链接；插件详情入口统一交由显式 link 或 Telegram v3.3.6 宿主默认补全生成一次。
+            if link:
+                payload["card"] = replace(
+                    card, links=tuple((label, url) for label, url in card.links if url != link),
+                )
             if route["type"] != "telegram" or not supports_rich_plugin_notice():
                 payload["link"] = link
             if route["type"] == "telegram" and actor and route["id"]:

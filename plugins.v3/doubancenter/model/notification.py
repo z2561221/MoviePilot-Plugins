@@ -4,8 +4,9 @@ import html
 import keyword
 import math
 import re
+import unicodedata
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from dataclasses import field as data_field
 from urllib.parse import urlsplit
 
@@ -134,12 +135,20 @@ _CJK_RE = re.compile(r'[\u3400-\u4dbf\u4e00-\u9fff]')
 
 
 def is_safe_http_url(value) -> bool:
-    """校验可供通知渠道外链或拉图的安全 http(s) 地址，拒绝空白与凭据。"""
-    raw = str(value or '').strip()
-    if not raw or any(ch.isspace() or ch == '\\' or ord(ch) < 32 for ch in raw):
+    """对齐宿主链接校验，拒绝异常端口、凭据、控制字符及首尾空白。"""
+    raw = str(value or '')
+    if not raw or raw != raw.strip() or any(
+        ch.isspace() or ch == '\\' or unicodedata.category(ch) == 'Cc' for ch in raw
+    ):
         return False
-    parsed = urlsplit(raw)
-    return parsed.scheme in ('http', 'https') and bool(parsed.hostname) and not parsed.username and not parsed.password
+    try:
+        parsed = urlsplit(raw)
+        hostname = parsed.hostname
+        _ = parsed.port
+    except ValueError:
+        return False
+    return (parsed.scheme in ('http', 'https') and bool(hostname)
+            and parsed.username is None and parsed.password is None)
 
 
 def is_hotlink_protected_image(value) -> bool:
@@ -383,7 +392,7 @@ def _observation_links(*, media_type, douban_id='', tmdb_id='', imdb_id='', bang
 
     def add(label, url):
         """校验安全地址并去重后加入链接元组。"""
-        if label and is_safe_http_url(url) and url not in seen_urls:
+        if label and len(str(url or '')) <= 180 and is_safe_http_url(url) and url not in seen_urls:
             seen_urls.add(url)
             links.append((label, url))
 
@@ -420,6 +429,12 @@ def build_observation_entry_card(*, title, rank_name, days, deadline, media_type
                                  douban_id='', tmdb_id='', imdb_id='', bangumi_id='', source_link=''):
     """对齐宿主添加订阅富文本卡片样式，保留插件来源标识、剧集季号与豆瓣跳转链接。"""
     title_year = _format_title_year(title, year)
+    year_match = re.search(r'\((?:19|20)\d{2}\)$', title_year)
+    if year_match:
+        year_suffix = year_match.group(0)
+        title_year = field(title_year[:-len(year_suffix)], 120) + ' ' + year_suffix
+    else:
+        title_year = field(title_year, 128)
     explicit_season_tag = _format_season_tag(season)
     display_season_tag = explicit_season_tag or ('S01' if media_kind(media_type) == 'tv' else '')
     heading = f'{title_year} {explicit_season_tag}' if explicit_season_tag else title_year
@@ -435,7 +450,7 @@ def build_observation_entry_card(*, title, rank_name, days, deadline, media_type
     clean_tmdb = extract_numeric_id(tmdb_id)
     clean_imdb = extract_imdb_id(imdb_id)
     clean_bangumi = extract_numeric_id(bangumi_id)
-    safe_image = str(image or '').strip()
+    safe_image = str(image or '')
     if not (is_safe_http_url(safe_image) and not is_hotlink_protected_image(safe_image)):
         safe_image = ''
 
@@ -488,7 +503,7 @@ def build_observation_entry_card(*, title, rank_name, days, deadline, media_type
         'deadline': clean_deadline,
         'status': 'observing',
     }
-    return Card(
+    return _bound_observation_card(Card(
         title=f'⏳ {heading}｜豆瓣中心·订阅待定',
         notice_type='observation_entry',
         fields=card_fields,
@@ -496,7 +511,47 @@ def build_observation_entry_card(*, title, rank_name, days, deadline, media_type
         links=card_links,
         variables=variables,
         image=safe_image,
-    )
+    ))
+
+
+def _bound_observation_card(card: Card) -> Card:
+    """将带封面的待定卡控制在 Telegram caption 阈值内，保留标题、作品链接和按钮。"""
+    # Telegram caption 上限为 1024 个 UTF-16 单元，按 HTML 转义后的正文计数并为宿主默认入口留余量。
+    # post_message 不提供可依赖的分段消息 ID 集合，因此待定卡必须在发送前保持单条。
+    limit = 760
+    fields = list(card.fields)
+    blocks = list(card.blocks)
+    while utf16_length(html.escape(card.title + card.plain_text(), quote=False)) > limit:
+        excess = utf16_length(html.escape(card.title + card.plain_text(), quote=False)) - limit
+        if blocks:
+            title, text, collapsed = blocks[0]
+            escaped_length = utf16_length(html.escape(text, quote=False))
+            shorter = field(text, max(0, utf16_length(text) - excess - 8 * max(1, escaped_length // max(1, utf16_length(text)))))
+            blocks = [] if not shorter else [(title, shorter, collapsed), *blocks[1:]]
+        elif any(label == '参演' for label, _value, _wide in fields):
+            fields = [row for row in fields if row[0] != '参演']
+        elif any(label == '题材' for label, _value, _wide in fields):
+            fields = [row for row in fields if row[0] != '题材']
+        elif any(label == '平台' for label, _value, _wide in fields):
+            fields = [row for row in fields if row[0] != '平台']
+        elif any(label == '到期' for label, _value, _wide in fields):
+            fields = [row for row in fields if row[0] != '到期']
+        elif any(label == '榜单' for label, _value, _wide in fields):
+            fields = [row for row in fields if row[0] != '榜单']
+        elif fields:
+            index = max(range(len(fields)), key=lambda row_index: utf16_length(fields[row_index][1]))
+            label, value, wide = fields[index]
+            escaped_length = utf16_length(html.escape(value, quote=False))
+            expansion = max(1, escaped_length // max(1, utf16_length(value)))
+            shortened = field(value, max(0, utf16_length(value) - excess * expansion - 8 * expansion))
+            if shortened == value:
+                fields.pop(index)
+            else:
+                fields[index] = (label, shortened, wide)
+        else:
+            break
+        card = replace(card, fields=tuple(fields), blocks=tuple(blocks))
+    return card
 
 
 def build_observation_action_card(*, status, message, title='', rank_name='', media_type=None,

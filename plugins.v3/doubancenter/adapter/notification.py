@@ -63,31 +63,63 @@ def post_card(plugin, *, mtype, card, source=None, channel=None,
 
 
 def edit_or_reply_card(plugin, *, data, mtype, card, buttons=None,
-                       edit=True, before_post=None):
-    """先编辑原 Telegram 卡，失败只发无按钮回执；注入检查保留业务代次边界。"""
-    if edit:
-        edit_message = getattr(getattr(plugin, "chain", None), "run_module", None)
-        if callable(edit_message):
-            payload = {
-                "channel": NotificationChannel.Telegram, "source": data["source"],
-                "message_id": data["original_message_id"], "chat_id": data["original_chat_id"],
-                "title": card.title, "text": card.plain_text(),
-                "parse_mode": "plain", "buttons": buttons,
+                       edit=True, before_post=None, retract=False, allow_reply=True):
+    """清理原 Telegram 卡并返回 deleted/edited/failed；失败不影响已完成业务。"""
+    run_module = getattr(getattr(plugin, "chain", None), "run_module", None)
+    cleanup_requested = edit
+    if cleanup_requested and callable(run_module):
+        payload = {
+            "channel": NotificationChannel.Telegram, "source": data["source"],
+            "message_id": data["original_message_id"], "chat_id": data["original_chat_id"],
+            "title": card.title, "text": card.plain_text(),
+            "parse_mode": "plain", "buttons": buttons,
+        }
+        if fmt.supports_rich_plugin_notice():
+            payload["metadata"] = {
+                "telegram_rich_message": card.telegram_edit_source(),
+                "telegram_wait_for_edit_interval": buttons is None,
             }
-            if fmt.supports_rich_plugin_notice():
-                payload["metadata"] = {
-                    "telegram_rich_message": card.telegram_edit_source(),
-                    "telegram_wait_for_edit_interval": buttons is None,
-                }
+        attempts = [("edit_message", payload)]
+        if retract:
+            attempts.insert(0, ("delete_message", None))
+        for method, arguments in attempts:
             try:
-                if edit_message("edit_message", **payload) is True:
-                    return
-            except Exception:
-                logger.warning("豆瓣中心：原观察卡片编辑失败，改为无按钮回执")
+                if method == "delete_message":
+                    arguments = {
+                        "channel": NotificationChannel.Telegram, "source": data["source"],
+                        "message_id": int(data["original_message_id"]),
+                        "chat_id": int(data["original_chat_id"]),
+                    }
+                if run_module(method, **arguments) is True:
+                    return "deleted" if method == "delete_message" else "edited"
+            except Exception as error:
+                if method == "delete_message":
+                    logger.warning(f"豆瓣中心：原观察卡片撤回失败（{type(error).__name__}），改为原地编辑")
+                else:
+                    logger.warning(f"豆瓣中心：原观察卡片编辑失败（{type(error).__name__}）")
+            else:
+                if method == "delete_message":
+                    logger.warning("豆瓣中心：原观察卡片撤回返回 False/None，改为原地编辑")
+                else:
+                    logger.warning("豆瓣中心：原观察卡片编辑返回 False/None")
+            if method == "delete_message" and before_post is not None:
+                before_post()
+        logger.warning("豆瓣中心：原观察卡片清理最终失败，保留已完成业务状态并等待有界清理重试")
+        if retract:
+            return "failed"
+    elif cleanup_requested:
+        logger.warning("豆瓣中心：原观察卡片清理最终失败（宿主缺少可调用的 run_module），保留已完成业务状态并等待有界清理重试")
+        if retract:
+            return "failed"
+    if cleanup_requested and not allow_reply:
+        return "failed"
+    if retract:
+        return "failed"
     if before_post is not None:
         before_post()
-    return plugin.post_message(
+    plugin.post_message(
         channel=NotificationChannel.Telegram, source=data["source"], userid=str(data["userid"]),
         targets={"telegram_userid": str(data["userid"])}, mtype=mtype, buttons=None,
         **_card_payload(card),
     )
+    return "failed" if cleanup_requested else None

@@ -11,6 +11,7 @@ from dataclasses import FrozenInstanceError, dataclass, field
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
+from urllib.parse import urlsplit
 
 import pytest
 from app.plugins.doubancenter import DoubanCenter
@@ -51,6 +52,17 @@ class NotificationBlock:
 class NotificationLink:
     label: str
     url: str
+
+    def __post_init__(self):
+        """用宿主 NotificationLink 契约拒绝无效地址，防止插件漏做边界校验。"""
+        if (not self.url or self.url != self.url.strip()
+                or any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in self.url)):
+            raise ValueError('invalid URL whitespace or control character')
+        parsed = urlsplit(self.url)
+        _ = parsed.port
+        if (parsed.scheme not in ('http', 'https') or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None):
+            raise ValueError('invalid notification URL')
 
 
 @dataclass
@@ -226,6 +238,106 @@ def test_utf16_truncation_preserves_emoji_and_limit(limit):
     assert fmt.utf16_length('😀') == 2
 
 
+@pytest.mark.parametrize('url', [
+    'https://[broken/',
+    'https://example.com:99999/',
+    'https://example.com:abc/',
+    'https://user@example.com/item',
+    'https://example.com/item\nnext',
+    ' https://example.com/item',
+    'https://example.com/item ',
+])
+def test_host_notification_link_and_cover_url_contract_rejects_malformed_values(rich, url):
+    assert not fmt.is_safe_http_url(url)
+    with pytest.raises(ValueError):
+        NotificationLink('bad', url)
+    card = fmt.build_observation_entry_card(
+        title='安全校验', rank_name='即将上映', days=3, deadline='2026-12-25',
+        source_link=url, image=url,
+    )
+    assert card.image == ''
+    assert all(link.url != url for link in card.links)
+
+
+def test_pending_card_stays_under_telegram_caption_limit_and_keeps_core_links(rich):
+    card = fmt.build_observation_entry_card(
+        title='作品' * 120, rank_name='榜单' * 80, days=365, deadline='期限' * 80,
+        media_type='tv', season=3, year='2027', category='类型' * 60,
+        vote_average=8.6, networks=['平台' * 80, '第二平台' * 40],
+        genres=['题材' * 80, '第二题材' * 40], actors=['演员' * 60] * 5,
+        overview='简介😀' * 300, image='https://image.example/poster.jpg',
+        douban_id='35295960', tmdb_id='1079091', imdb_id='tt1234567', bangumi_id='12345',
+    )
+    content = card.content()
+    rendered_units = fmt.utf16_length(card.title + content.plain_text())
+    assert rendered_units <= 1024
+    assert fmt.utf16_length(fmt.html.escape(card.title + content.plain_text(), quote=False)) + 128 <= 1024
+    assert fmt.utf16_length(card.title + content.plain_text()) < 1024
+    assert 'S03' in card.title and '2027' in card.title
+    assert {link.label.split(':', 1)[0] for link in content.links} == {'豆瓣', 'TMDB', 'IMDb', 'Bangumi'}
+    with pytest.raises(ValueError):
+        NotificationLink('bad', 'https://example.com:99999/')
+
+
+def test_telegram_host_default_link_is_the_only_plugin_details_entry(rich, plugin, monkeypatch):
+    plugin_link = 'https://mp.test/#/plugins?tab=installed&id=DoubanCenter'
+    monkeypatch.setattr(adapter, 'detail_link', lambda _plugin: plugin_link)
+
+    def host_post_message(**payload):
+        if payload.get('link') is None:
+            payload['text'] += f'\n查看详情：{plugin_link}'
+        plugin.messages.append(payload)
+
+    monkeypatch.setattr(plugin, 'post_message', host_post_message)
+    send_notice(plugin)
+    payload = plugin.messages[-1]
+    assert 'link' not in payload
+    assert all('/#/plugins' not in item.url for item in payload['rich_content'].links)
+    assert payload['text'].count(plugin_link) == 1
+    assert 'https://www.themoviedb.org/tv/42' in payload['text']
+
+    legacy_body = payload['rich_content'].plain_text() + '\n' + plugin_link
+    assert legacy_body.count(plugin_link) == 1
+
+
+def test_legacy_host_keeps_explicit_plugin_link_without_card_duplicate(rich, plugin, monkeypatch):
+    plugin_link = 'https://mp.test/#/plugins?tab=installed&id=DoubanCenter'
+    monkeypatch.setattr(fmt, 'ContentType', None)
+    monkeypatch.setattr(adapter, 'detail_link', lambda _plugin: plugin_link)
+    send_notice(plugin)
+    payload = plugin.messages[-1]
+    assert payload['link'] == plugin_link
+    assert plugin_link not in payload['text']
+    assert 'https://www.themoviedb.org/tv/42' in payload['text']
+
+
+def test_send_pending_keeps_legacy_link_during_rich_capability_downgrade(rich, plugin, monkeypatch):
+    plugin_link = 'https://mp.test/#/plugins?tab=installed&id=DoubanCenter'
+    monkeypatch.setattr(fmt, 'ContentType', None)
+    monkeypatch.setattr(adapter, 'detail_link', lambda _plugin: plugin_link)
+    send_notice(plugin)
+    assert plugin.messages[-1]['link'] == plugin_link
+
+
+def test_pending_card_build_error_skips_bad_item_and_sends_later_item(rich, plugin, monkeypatch):
+    create_observation(plugin, unique='dc2_coming:bad-card')
+    create_observation(plugin, unique='dc2_coming:good-card')
+    original_builder = notices.build_observation_card_for_item
+    built = []
+
+    def build(plugin_arg, item, **kwargs):
+        built.append(item['unique'])
+        if len(built) == 1:
+            raise ValueError('invalid card field')
+        return original_builder(plugin_arg, item, **kwargs)
+
+    monkeypatch.setattr(notices, 'build_observation_card_for_item', build)
+    notices._send_pending(plugin, RANK)
+    assert len(built) == 2
+    assert built[0] != built[1]
+    assert len(plugin.messages) == 1
+
+
 def test_cards_escape_only_at_edit_boundary_and_remain_frozen(rich):
     card = fmt.build_observation_action_card(
         title='<作品>&😀 | [文字](https://example.test)', season=0, rank_name='<榜单>&',
@@ -279,11 +391,17 @@ def test_all_five_business_notifications_reach_rich_host(rich, plugin, monkeypat
     assert entry['source'] == ROUTE['name'] and entry['userid'] == '123456'
     assert [(item.label, item.url) for item in entry['rich_content'].links] == [
         ('TMDB:42', 'https://www.themoviedb.org/tv/42'),
-        ('打开订阅待定区', 'https://mp.test/#/plugins?id=NoticePlugin'),
     ]
     assert 'link' not in entry
-    monkeypatch.setattr(plugin.chain, 'run_module', lambda *_args, **_kwargs: False)
+    edit_calls = []
+
+    def fail_edit(name, **payload):
+        edit_calls.append(name)
+        return False
+
+    monkeypatch.setattr(plugin.chain, 'run_module', fail_edit)
     assert actions.handle_callback(plugin, callback(plugin, 'r'))
+    assert edit_calls == ['edit_message'] and plugin.deletes == []
     assert_rich(plugin.messages[-1], 'observation_action')
     assert '状态：已移出' in plugin.messages[-1]['text']
     assert not plugin.messages[-1]['rich_content'].blocks
@@ -459,6 +577,7 @@ def test_terminal_action_edits_table_and_removes_buttons(rich, plugin, monkeypat
     assert session['title'] == '<作品>&😀' and session['season'] == item['season']
     monkeypatch.setattr(actions, '_execute', lambda *_args: {'success': True, 'message': '完成 <OK>&'})
     assert actions.handle_callback(plugin, event)
+    assert plugin.deletes == []
     edit = plugin.edits[-1]
     assert edit['parse_mode'] == 'plain' and edit['buttons'] is None
     assert edit['metadata']['telegram_wait_for_edit_interval'] is True
@@ -487,13 +606,14 @@ def test_edit_failure_posts_only_noninteractive_rich_receipt(rich, plugin, monke
     monkeypatch.setattr(plugin.chain, 'run_module', fail if failure != 'missing' else None)
     monkeypatch.setattr(actions, '_execute', lambda *_args: {'success': not retry_buttons, 'message': '处理结果'})
     assert actions.handle_callback(plugin, event)
+    assert plugin.deletes == []
     assert len(plugin.messages) == 2
     reply = plugin.messages[-1]
     assert_rich(reply, 'observation_action')
     assert reply['buttons'] is None
     assert reply['targets'] == {'telegram_userid': '123456'}
     if calls:
-        assert calls[0][0] == 'edit_message'
+        assert all(name == 'edit_message' for name, _payload in calls)
         assert bool(calls[0][1]['buttons']) is retry_buttons
         assert calls[0][1]['parse_mode'] == 'plain'
         assert 'telegram_rich_message' in calls[0][1]['metadata']
@@ -526,6 +646,7 @@ def test_rich_stale_or_unauthorized_callbacks_never_expose_summary(rich, plugin,
     monkeypatch.setattr(actions, '_execute', lambda *_args: pytest.fail('失效通知不得执行业务'))
     actions.handle_callback(plugin, event)
     assert before == plugin.data
+    assert plugin.deletes == []
     assert '私有' not in repr(plugin.edits) + repr(plugin.messages[1:])
     if changed in ('actor', 'source_id'):
         assert plugin.edits == [] and len(plugin.messages) == 1
@@ -554,7 +675,7 @@ def test_rich_busy_reply_preserves_original_card_and_hides_summary(rich, plugin,
         finally:
             release.set()
         future.result(timeout=3)
-    assert plugin.data == before and plugin.edits == []
+    assert plugin.data == before and plugin.edits == [] and plugin.deletes == []
     assert_rich(plugin.messages[-1], 'observation_action')
     assert plugin.messages[-1]['buttons'] is None
     assert '私有' not in repr(plugin.messages[-1])
@@ -574,6 +695,7 @@ def test_rich_uncertain_exception_is_not_retried_and_hides_exception(rich, plugi
     assert actions.handle_callback(plugin, event)
     assert attempts == [1] and session_for(plugin, event)['state'] == 'uncertain'
     assert all(edit['buttons'] is None for edit in plugin.edits)
+    assert plugin.deletes == []
     assert 'sensitive-value' not in repr(plugin.edits)
 
 
@@ -592,6 +714,7 @@ def test_action_result_hides_cookie_values_in_html_and_fallback(rich, plugin, mo
 
     monkeypatch.setattr(plugin.chain, 'run_module', failed_edit)
     assert actions.handle_callback(plugin, event)
+    assert plugin.deletes == []
     assert_rich(plugin.messages[-1], 'observation_action')
     output = repr(plugin.edits) + repr(plugin.messages[1:])
     for secret in ('private-value', 'private-custom', 'another-secret'):
@@ -609,6 +732,7 @@ def test_lifecycle_stop_during_edit_prevents_fallback_after_restart(rich, plugin
 
     monkeypatch.setattr(plugin.chain, 'run_module', stop)
     actions.handle_callback(plugin, event)
+    assert plugin.deletes == []
     assert len(plugin.messages) == 1
     assert session_for(plugin, event)['state'] == 'done'
 

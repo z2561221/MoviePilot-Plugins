@@ -15,6 +15,7 @@ from . import lifecycle, rank_notifications
 
 SESSIONS_KEY = "observation_action_sessions"
 MAX_SESSIONS = 2048
+MAX_CLEANUP_ATTEMPTS = 3
 CALLBACK = re.compile(r"^dco:([A-Za-z0-9_-]{16}):([sr])$")
 
 
@@ -58,8 +59,9 @@ def prepare_buttons(plugin, item: dict, route: dict, actor: str) -> list[list[di
 
 
 def _reply(plugin, data: dict, text: str, *, token: str = "", edit: bool = True,
-           session: dict = None, status: str = "请核验", completed: bool = False) -> None:
-    """只将已核验操作的摘要交给卡片，忙碌与失效回执不携带观察内容。"""
+           session: dict | None = None, status: str = "请核验", completed: bool = False,
+           retract: bool = False, allow_reply: bool = True) -> str | None:
+    """只将已核验操作摘要交给卡片，并返回原卡清理结果。"""
     text = redact_credentials(text, (getattr(plugin, "_folio_cookie", ""),))
     summary = session if edit and session else {}
     card = build_observation_action_card(
@@ -69,19 +71,53 @@ def _reply(plugin, data: dict, text: str, *, token: str = "", edit: bool = True,
     )
 
     def before_post():
-        """在编辑失败后的独立投递边界再次检查发起时的运行代次。"""
+        """在撤回回退或编辑失败后的投递边界再次检查发起时的运行代次。"""
         lifecycle.checkpoint(plugin)
 
     try:
         lifecycle.checkpoint(plugin)
-        notification_adapter.edit_or_reply_card(
+        return notification_adapter.edit_or_reply_card(
             plugin, data=data, mtype=rank_notifications.resolve_notification_type(plugin), card=card,
             buttons=_buttons(plugin, token) if token else None, edit=edit, before_post=before_post,
+            retract=retract, allow_reply=allow_reply,
         )
     except lifecycle.RunStopped:
         raise
     except Exception as error:
         logger.warning(f"豆瓣中心：观察操作回执提交失败（{type(error).__name__}），请以订阅待定区状态为准")
+        return "failed" if edit else None
+
+
+def _cleanup_matches(plugin, session: dict, data: dict) -> bool:
+    """重试前核对原消息身份及观察条目完整指纹，避免碰到新周期卡片。"""
+    message_id = str(data.get("original_message_id") or "")
+    chat_id = str(data.get("original_chat_id") or "")
+    if (message_id != str(session.get("cleanup_message_id") or "")
+            or chat_id != str(session.get("cleanup_chat_id") or "")):
+        return False
+    _history, item = _current_item(plugin, session)
+    expected = session.get("cleanup_fingerprint")
+    return (item is not None and expected == session.get("fingerprint")
+            and fingerprint(item) == expected)
+
+
+def _retry_cleanup(plugin, sessions: dict, session: dict, data: dict) -> None:
+    """只重试原卡清理，业务状态保持 done 且永不重新执行订阅。"""
+    if (session.get("cleanup_state") not in ("pending", "failed")
+            or int(session.get("cleanup_attempts") or 0) >= MAX_CLEANUP_ATTEMPTS
+            or not _cleanup_matches(plugin, session, data)):
+        return
+    session["cleanup_state"] = "pending"
+    session["cleanup_attempts"] = int(session.get("cleanup_attempts") or 0) + 1
+    storage.write_dict(plugin, SESSIONS_KEY, sessions)
+    outcome = _reply(
+        plugin, data, session.get("result") or "操作已完成", session=session,
+        status=session.get("cleanup_status") or "已完成", completed=True,
+        retract=session.get("cleanup_retract") is True,
+        allow_reply=(session["cleanup_attempts"] == 1 and session.get("cleanup_retract") is not True),
+    )
+    session["cleanup_state"] = outcome if outcome in ("deleted", "edited") else "failed"
+    storage.write_dict(plugin, SESSIONS_KEY, sessions)
 
 
 def _current_item(plugin, session: dict):
@@ -111,6 +147,7 @@ def _settle_subscription(plugin, session: dict, status: str) -> None:
 
 
 def _execute(plugin, session: dict, item: dict, action: str) -> dict:
+    """执行已认领的订阅或移出动作，并显式标记新订阅成功后的原卡撤回。"""
     from . import dashboard
 
     if action == "r":
@@ -127,8 +164,10 @@ def _execute(plugin, session: dict, item: dict, action: str) -> dict:
     if status in ("success", "existing"):
         _settle_subscription(plugin, session, status)
         return {"success": True, "status": "已订阅" if status == "success" else "已存在",
-                "message": "已确认订阅，已移出待定列表" if status == "success" else "订阅已存在，已移出待定列表"}
-    return {"success": False, "message": result.get("message") or "订阅未成功，仍保留在订阅待定区"}
+                "message": "已确认订阅，已移出待定列表" if status == "success" else "订阅已存在，已移出待定列表",
+                "retract": action == "s" and status == "success"}
+    return {"success": False, "retract": False,
+            "message": result.get("message") or "订阅未成功，仍保留在订阅待定区"}
 
 
 def _handle_locked(plugin, data: dict, token: str, action: str) -> bool:
@@ -151,7 +190,12 @@ def _handle_locked(plugin, data: dict, token: str, action: str) -> bool:
         _reply(plugin, data, "这条通知已过期，请打开插件订阅待定区处理。")
         return True
     if session.get("state") != "open":
-        if session.get("state") != "done":
+        if session.get("state") == "done":
+            if _cleanup_matches(plugin, session, data):
+                cleanup_data = dict(data)
+                cleanup_data["userid"] = session["userid"]
+                _retry_cleanup(plugin, sessions, session, cleanup_data)
+        else:
             _reply(plugin, data, session.get("result") or "该操作已受理或结果待核验，不会重复提交；请查看订阅待定区。")
         return True
     history, item = _current_item(plugin, session)
@@ -165,10 +209,12 @@ def _handle_locked(plugin, data: dict, token: str, action: str) -> bool:
     # 先认领动作。异常可能发生在宿主写入之后，未知结果不能自动恢复成可重试。
     session["state"] = "processing"
     storage.write_dict(plugin, SESSIONS_KEY, sessions)
+    retract = False
     try:
         result = _execute(plugin, session, item, action)
         lifecycle.checkpoint(plugin)
         success = result.get("success") is True
+        retract = action == "s" and success and result.get("retract") is True
         session["state"] = "done" if success else "open"
         session["result"] = str(result.get("message") or "操作未完成")
         status = (result.get("status") or ("已移出" if action == "r" else "已订阅")) if success else "未完成"
@@ -178,10 +224,23 @@ def _handle_locked(plugin, data: dict, token: str, action: str) -> bool:
         session.update(state="uncertain", result="处理结果未确认，请在 MoviePilot 检查后再操作，不会自动重复提交。")
         status = "待核验"
         logger.warning(f"豆瓣中心：观察操作结果未确认（{type(error).__name__}）")
-    storage.write_dict(plugin, SESSIONS_KEY, sessions)
     completed = session["state"] == "done"
-    _reply(plugin, data, session["result"], token=token if session["state"] == "open" else "",
-           session=session, status=status, completed=completed)
+    if completed:
+        session.update(
+            cleanup_state="pending", cleanup_attempts=0, cleanup_status=status,
+            cleanup_retract=retract, cleanup_message_id=str(data["original_message_id"]),
+            cleanup_chat_id=str(data["original_chat_id"]), cleanup_fingerprint=session["fingerprint"],
+        )
+    storage.write_dict(plugin, SESSIONS_KEY, sessions)
+    if completed:
+        if _cleanup_matches(plugin, session, data):
+            cleanup_data = dict(data)
+            cleanup_data["userid"] = session["userid"]
+            _retry_cleanup(plugin, sessions, session, cleanup_data)
+    else:
+        _reply(plugin, data, session["result"],
+               token=token if session["state"] == "open" else "",
+               session=session, status=status)
     return True
 
 
