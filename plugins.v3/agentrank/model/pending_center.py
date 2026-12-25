@@ -118,12 +118,14 @@ class PendingNotice:
 
     item: PendingCenterItem
     actor_id: str = ""
+    reopened: bool = False
 
     def __post_init__(self) -> None:
         """限制内部操作身份长度且不把它并入公开项目。"""
         if not isinstance(self.item, PendingCenterItem):
             raise TypeError("pending notice item must be PendingCenterItem")
         object.__setattr__(self, "actor_id", _text(self.actor_id, 128))
+        object.__setattr__(self, "reopened", self.reopened is True)
 
     def to_public_dict(self) -> Dict[str, Any]:
         """返回不含操作身份的通知预览。"""

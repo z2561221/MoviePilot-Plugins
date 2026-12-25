@@ -98,6 +98,13 @@ class ArchiveService:
 
     def restore(self, profile_id: str, candidate_id: str) -> ArchiveActionResult:
         """撤销忽略并按原排名插回，同时保持榜单最多五条。"""
+        with self._repository.feedback_action_guard(profile_id):
+            return self._restore_locked(profile_id, candidate_id)
+
+    def _restore_locked(
+        self, profile_id: str, candidate_id: str
+    ) -> ArchiveActionResult:
+        """在固定榜单/画像锁顺序内恢复归档条目。"""
         board = self._repository.load_board(profile_id)
         if board is None:
             return ArchiveActionResult(False, "restore", candidate_id)
@@ -140,6 +147,11 @@ class ArchiveService:
 
     def clear_profile(self, profile_id: str) -> ArchiveActionResult:
         """原子清除当前用户画像和榜单，不触碰其他持久化对象。"""
+        with self._repository.feedback_action_guard(profile_id):
+            return self._clear_profile_locked(profile_id)
+
+    def _clear_profile_locked(self, profile_id: str) -> ArchiveActionResult:
+        """在榜单/画像锁内检查并删除画像与榜单。"""
         changed = bool(
             self._repository.load_profile(profile_id)
             or self._repository.load_board(profile_id)
@@ -151,6 +163,13 @@ class ArchiveService:
 
     def delete_archive(self, profile_id: str, candidate_id: str) -> ArchiveActionResult:
         """仅删除一条归档反馈，不恢复榜单条目。"""
+        with self._repository.feedback_action_guard(profile_id):
+            return self._delete_archive_locked(profile_id, candidate_id)
+
+    def _delete_archive_locked(
+        self, profile_id: str, candidate_id: str
+    ) -> ArchiveActionResult:
+        """在榜单/画像锁内更新归档反馈。"""
         archive = self._repository.load_archive(profile_id)
         self._assert_archive_owner(profile_id, archive)
         remaining = [

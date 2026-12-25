@@ -3,7 +3,9 @@
 import asyncio
 import importlib
 import json
+import queue
 import sys
+import threading
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -521,6 +523,37 @@ def _orchestrator(
         ),
         repository,
     )
+
+
+def _track_lock_attempt(monkeypatch, repository, thread_name, lock_kind, outcomes):
+    """Record the target worker's first acquisition attempt on a shared lock."""
+    locks = repository._locks
+    original_lock = locks.lock
+    reported = False
+
+    def tracked_lock(kind, profile_scope=""):
+        lock = original_lock(kind, profile_scope)
+        if threading.current_thread().name != thread_name or kind != lock_kind:
+            return lock
+
+        class LockProbe:
+            def __enter__(self):
+                nonlocal reported
+                acquired = lock.acquire(blocking=False)
+                if not reported:
+                    outcomes.put(("lock", acquired))
+                    reported = True
+                if not acquired:
+                    lock.acquire()
+                return self
+
+            def __exit__(self, exc_type, exc_value, traceback):
+                lock.release()
+                return False
+
+        return LockProbe()
+
+    monkeypatch.setattr(locks, "lock", tracked_lock)
 
 
 def _config():
@@ -1821,6 +1854,11 @@ def test_retryable_empty_agent_output_retries_once_and_records_both_calls():
     assert "private.invalid" not in ranking_calls[0]["failure_reason"]
     assert "192.0.2.11" not in ranking_calls[0]["failure_reason"]
     assert "[已脱敏凭据]" in ranking_calls[0]["failure_reason"]
+    retry_reason = metrics["retry_events"][0]["reason"]
+    assert "hidden" not in retry_reason
+    assert "private.invalid" not in retry_reason
+    assert "192.0.2.11" not in retry_reason
+    assert "[已脱敏凭据]" in retry_reason
 
 
 def test_retryable_empty_agent_output_keeps_previous_board_after_one_retry():
@@ -2240,6 +2278,86 @@ def test_memory_revision_change_during_ranking_discards_old_policy_board():
     history = repository.load_run_history(PROFILE_ID)[0]
     assert history.status == "policy_superseded"
     assert history.metrics["policy_memory_revision"] == 0
+
+
+def test_memory_write_waits_until_final_board_save_after_revision_check(monkeypatch):
+    """最终 revision 校验到榜单落盘期间，记忆投影等待同一画像锁。"""
+    orchestrator, repository = _orchestrator(
+        FakePlugin(), [_agent_output([f"tmdb:{index}" for index in range(1, 6)])]
+    )
+    save_started = threading.Event()
+    release_save = threading.Event()
+    lock_outcomes = queue.Queue()
+    _track_lock_attempt(
+        monkeypatch, repository, "memory-writer", "feedback", lock_outcomes
+    )
+    original_save = repository.save_board_with_recommendation_analyses
+
+    def pause_final_save(board, analyses, **kwargs):
+        save_started.set()
+        if not release_save.wait(timeout=10):
+            raise TimeoutError("final board save was not released")
+        return original_save(board, analyses, **kwargs)
+
+    monkeypatch.setattr(
+        repository, "save_board_with_recommendation_analyses", pause_final_save
+    )
+    run_results = []
+    writer_results = []
+    errors = []
+
+    def run_recommendation():
+        try:
+            run_results.append(asyncio.run(orchestrator.run(PROFILE_ID, _config())))
+        except BaseException as error:
+            errors.append(error)
+
+    def project_memory():
+        try:
+            writer_results.append(
+                repository.project_preference_memory(
+                    PROFILE_ID,
+                    [
+                        PreferenceMemoryItem(
+                            item_id="memory-after-final-check",
+                            category="genre",
+                            value="悬疑",
+                            polarity="positive",
+                            strength=1.0,
+                            certainty=1.0,
+                            evidence_refs=("feedback:1",),
+                            source_event_sequence=1,
+                            created_at="2026-12-20T00:00:00+00:00",
+                        )
+                    ],
+                    expected_revision=0,
+                    source_event_sequence=1,
+                )
+            )
+        except BaseException as error:
+            errors.append(error)
+
+    runner = threading.Thread(target=run_recommendation, name="ranker")
+    writer = threading.Thread(target=project_memory, name="memory-writer")
+    runner.start()
+    try:
+        assert save_started.wait(timeout=10)
+        writer.start()
+        lock_outcome = lock_outcomes.get(timeout=5)
+    finally:
+        release_save.set()
+    runner.join(timeout=10)
+    if writer.ident is not None:
+        writer.join(timeout=10)
+
+    assert not runner.is_alive()
+    assert not writer.is_alive()
+    assert errors == []
+    assert lock_outcome == ("lock", False)
+    assert run_results[0].status == "success"
+    assert repository.load_board(PROFILE_ID).run_id == "run-1"
+    assert writer_results[0].applied is True
+    assert repository.load_preference_memory(PROFILE_ID).memory_revision == 1
 
 
 def test_zero_valid_agent_items_keep_previous_board():

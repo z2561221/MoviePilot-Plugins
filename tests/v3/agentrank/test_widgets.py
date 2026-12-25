@@ -30,6 +30,7 @@ def test_empty_and_unknown_key_are_read_only():
     assert plugin.get_widget_data("unknown") is None
     assert reads == []
     result = plugin.get_widget_data()
+    assert result["title"] == plugin.plugin_name
     assert result["metrics"] == []
     assert result["items"] == []
 

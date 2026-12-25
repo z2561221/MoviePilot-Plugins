@@ -14,7 +14,7 @@ function component(name, props, exports, extra = {}) {
     .split('<script setup>')[1].split('</script>')[0].replace(/^import .*$/gm, '')
   const scope = vue.effectScope()
   const context = {
-    ...vue, structuredClone, console, isApiRequestCancellation,
+    ...vue, ...require(path.join(frontend, 'src/components/configModel.js')), structuredClone, console, isApiRequestCancellation,
     defineProps: () => props, defineEmits: () => (...args) => events.push(args), defineExpose() {},
     inject: () => null, onMounted: fn => mounted.push(fn),
     onBeforeUnmount: fn => unmounted.push(fn), ...extra,
@@ -156,7 +156,9 @@ function stateHarness(get, post = async () => ({})) {
     .replace(/^import .*$/gm, '').replace('export function useAgentRankState', 'function useAgentRankState')
     .replace('    operations,', '    operations, recordedExposureKeys, pendingFeedbackRequests,')
   const scope = vue.effectScope()
-  const context = {...vue, console, isApiRequestCancellation, getPluginApi: get, postPluginApi: post}
+  const modules = ['rankCache', 'rankFeedback', 'rankConversation', 'rankData']
+    .map(name => require(path.join(frontend, 'src/components', name + '.js')))
+  const context = Object.assign({ ...vue, console, isApiRequestCancellation, getPluginApi: get, postPluginApi: post }, ...modules)
   vm.createContext(context)
   const state = scope.run(() => {
     vm.runInContext(`${source}\nglobalThis.state = useAgentRankState({}, 'AgentRank')`, context)

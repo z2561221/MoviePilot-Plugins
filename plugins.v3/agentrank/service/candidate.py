@@ -1,22 +1,26 @@
-"""多来源候选规范化、去重与快照服务。"""
+"""分轮召回、识别与候选快照冻结。"""
 
-from collections import deque
 from dataclasses import dataclass, field
 import math
-import re
 import time
-from typing import Any, Deque, Dict, Iterable, List, Mapping, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional
 
-from ..adapter.discovery import DiscoveryAdapter, DiscoveryFetchResult, RawDiscoveredItem
+from ..adapter.discovery import (
+    DiscoveryAdapter,
+    DiscoveryFetchResult,
+    RawDiscoveredItem as RawDiscoveredItem,
+)
 from ..model.candidate import (
     Candidate,
-    normalize_title_names,
-    normalize_library_state,
-    typed_tmdb_candidate_id,
+    normalize_title_names as normalize_title_names,
+    normalize_library_state as normalize_library_state,
+    typed_tmdb_candidate_id as typed_tmdb_candidate_id,
 )
 from ..model.candidate_snapshot import CandidateSnapshot
 from ..model.retrieval import RetrievalPlan
 from ..storage.repository import AgentRankRepository
+from .candidate_filter import CandidateFilter
+from .candidate_normalization import CandidateNormalization
 
 
 DEFAULT_FROZEN_CANDIDATE_TARGET = 15
@@ -30,17 +34,6 @@ MAX_RAW_RECALL = 150
 MAX_RECALL_ROUNDS = 25
 MAX_STALLED_RECALL_ROUNDS = 3
 RECOGNITION_BATCH_SIZE = 6
-_MEDIAID_PREFIX_PATTERN = re.compile(r"^[a-z][a-z0-9._-]{0,63}$")
-_MEDIAID_PREFIX_ALIASES = {
-    "tmdb": "tmdb",
-    "themoviedb": "tmdb",
-    "douban": "douban",
-    "bangumi": "bangumi",
-    "bgm": "bangumi",
-    "anilist": "anilist",
-    "tvdb": "tvdb",
-    "imdb": "imdb",
-}
 
 
 @dataclass
@@ -69,7 +62,7 @@ class CandidateCollectionResult:
     candidate_survival_rate: float = 0.0
 
 
-class CandidateCollectionService:
+class CandidateCollectionService(CandidateNormalization, CandidateFilter):
     """选择可信字段、合并跨来源身份并先冻结候选池。"""
 
     def __init__(
@@ -86,410 +79,6 @@ class CandidateCollectionService:
         self._media_adapter = media_adapter
         self._library_adapter = library_adapter
         self._subscription_adapter = subscription_adapter
-
-    @staticmethod
-    def _mapping(payload: Any) -> Dict[str, Any]:
-        """将字典或 MediaInfo 转为独立字典；其他类型拒绝。"""
-        if isinstance(payload, Mapping):
-            return dict(payload)
-        if hasattr(payload, "to_dict"):
-            value = payload.to_dict()
-            if isinstance(value, Mapping):
-                return dict(value)
-        if hasattr(payload, "model_dump"):
-            value = payload.model_dump()
-            if isinstance(value, Mapping):
-                return dict(value)
-        raise ValueError("candidate payload must be a mapping")
-
-    @staticmethod
-    def _first(data: Mapping[str, Any], *names: str) -> Any:
-        """返回别名列表中的第一个非空字段。"""
-        for name in names:
-            if data.get(name) not in (None, ""):
-                return data.get(name)
-        return None
-
-    @staticmethod
-    def _mediaid_prefix(value: Any) -> str:
-        """校验并规范 MoviePilot 通用媒体来源前缀。"""
-        text = str(value or "").strip().casefold()
-        if not text:
-            return ""
-        normalized = _MEDIAID_PREFIX_ALIASES.get(text, text)
-        if not _MEDIAID_PREFIX_PATTERN.fullmatch(normalized):
-            raise ValueError("extension mediaid_prefix is invalid")
-        return normalized
-
-    @classmethod
-    def _source_ids(
-        cls, data: Mapping[str, Any], trusted_prefix: str
-    ) -> Dict[str, str]:
-        """只提取受支持的媒体标识，并校验扩展源前缀。"""
-        aliases = {
-            "tmdb": ("tmdb_id", "tmdbid", "themoviedb", "themoviedb_id"),
-            "douban": ("douban_id", "doubanid"),
-            "bangumi": ("bangumi_id", "bangumiid", "bgm", "bgm_id"),
-            "anilist": ("anilist_id", "anilistid"),
-            "tvdb": ("tvdb_id", "tvdbid"),
-            "imdb": ("imdb_id", "imdbid"),
-        }
-        ids = {
-            target: str(value)
-            for target, names in aliases.items()
-            if (value := cls._first(data, *names)) not in (None, "")
-        }
-        media_id = cls._first(data, "media_id", "mediaid")
-        payload_prefix_value = cls._first(data, "mediaid_prefix", "media_source")
-        if payload_prefix_value in (None, "") and media_id not in (None, ""):
-            payload_prefix_value = data.get("source")
-        payload_prefix = cls._mediaid_prefix(payload_prefix_value)
-        expected_prefix = cls._mediaid_prefix(trusted_prefix)
-        if expected_prefix and payload_prefix and payload_prefix != expected_prefix:
-            raise ValueError("extension mediaid_prefix mismatch")
-        resolved_prefix = payload_prefix or expected_prefix
-        if media_id not in (None, "") and resolved_prefix:
-            ids[resolved_prefix] = str(media_id)
-        return ids
-
-    @staticmethod
-    def _candidate_id(ids: Mapping[str, str], media_type: str) -> str:
-        """优先生成类型化 TMDB 身份，否则保留待识别来源身份。"""
-        if ids.get("tmdb"):
-            try:
-                return typed_tmdb_candidate_id(ids["tmdb"], media_type)
-            except ValueError:
-                pass
-        for name in ("douban", "bangumi", "anilist", "tvdb", "imdb"):
-            if ids.get(name):
-                return f"{name}:{ids[name]}"
-        for name, media_id in ids.items():
-            if name != "tmdb" and media_id:
-                return f"{name}:{media_id}"
-        raise ValueError("candidate requires a traceable media id")
-
-    @classmethod
-    def _media_type(cls, data: Mapping[str, Any], source: str) -> str:
-        """仅按来源载荷规范化候选媒体类型，不把来源名称当作类型。"""
-        raw = str(cls._first(data, "media_type", "type", "category") or "").lower()
-        if any(token in raw for token in ("anime", "动漫", "动画")):
-            return "anime"
-        if any(token in raw for token in ("movie", "电影")):
-            return "movie"
-        if any(token in raw for token in ("tv", "电视剧", "剧集")):
-            return "tv"
-        if source == "tmdb_movies":
-            return "movie"
-        if source in {"tmdb_tv", "bangumi"}:
-            return "tv"
-        if source == "anilist":
-            return "anime"
-        return "unknown"
-
-    @staticmethod
-    def _number(value: Any) -> Optional[float]:
-        """把可用数值转为浮点，无效时返回空。"""
-        try:
-            return float(value) if value not in (None, "") else None
-        except (TypeError, ValueError):
-            return None
-
-    @staticmethod
-    def _strings(value: Any) -> List[str]:
-        """把来源字段规范化为唯一字符串列表。"""
-        if value is None:
-            return []
-        items = value if isinstance(value, (list, tuple, set)) else [value]
-        result: List[str] = []
-        for item in items:
-            if isinstance(item, Mapping):
-                item = item.get("name") or item.get("title")
-            text = str(item or "").strip()
-            if text and text not in result:
-                result.append(text)
-        return result
-
-    @classmethod
-    def _normalize(cls, raw: RawDiscoveredItem) -> Candidate:
-        """从不可信 payload 中仅选择候选 schema 允许的字段。"""
-        data = cls._mapping(raw.payload)
-        title = str(cls._first(data, "title", "name") or "").strip()
-        if not title:
-            raise ValueError("candidate title is required")
-        ids = cls._source_ids(data, raw.mediaid_prefix)
-        release_date = str(
-            cls._first(data, "release_date", "first_air_date", "air_date") or ""
-        )
-        raw_year = cls._first(data, "year") or release_date[:4]
-        try:
-            year = int(raw_year) if raw_year else None
-        except (TypeError, ValueError):
-            year = None
-        safe_metadata: Dict[str, Any] = {}
-        original_language = cls._first(data, "original_language", "language")
-        if original_language:
-            safe_metadata["original_language"] = str(original_language)
-        requested_media_type = str(
-            getattr(raw, "requested_media_type", "") or ""
-        ).strip().casefold()
-        if requested_media_type in {"movie", "tv", "anime"}:
-            safe_metadata["requested_media_type"] = requested_media_type
-        genre_ids = cls._strings(cls._first(data, "genre_ids", "genreIds"))
-        if genre_ids:
-            safe_metadata["genre_ids"] = genre_ids
-        category = cls._first(data, "category")
-        if category:
-            safe_metadata["category"] = str(category)
-        media_type = cls._media_type(data, raw.source)
-        original_title = str(
-            cls._first(data, "original_title", "original_name") or ""
-        ).strip()
-        return Candidate(
-            candidate_id=cls._candidate_id(ids, media_type),
-            title=title,
-            media_type=media_type,
-            year=year,
-            source_ids=ids,
-            sources=[raw.source],
-            original_title=original_title,
-            names=normalize_title_names(
-                [
-                    cls._first(data, "names", "aliases", "titles"),
-                    cls._first(data, "en_title", "english_title"),
-                    cls._first(data, "hk_title", "hongkong_title"),
-                    cls._first(data, "tw_title", "taiwan_title"),
-                    cls._first(data, "jp_title", "japanese_title"),
-                ],
-                excluded=(title, original_title),
-            ),
-            overview=str(cls._first(data, "overview", "description") or ""),
-            poster_path=str(cls._first(data, "poster_path", "poster") or ""),
-            backdrop_path=str(cls._first(data, "backdrop_path", "backdrop") or ""),
-            rating=cls._number(cls._first(data, "vote_average", "vote", "rating", "score")),
-            popularity=cls._number(cls._first(data, "popularity", "heat")),
-            release_date=release_date,
-            genres=cls._strings(cls._first(data, "genres", "genre")),
-            regions=cls._strings(cls._first(data, "regions", "region", "countries")),
-            actors=cls._strings(cls._first(data, "actors", "actor", "casts")),
-            directors=cls._strings(cls._first(data, "directors", "director")),
-            metadata=safe_metadata,
-        )
-
-    @staticmethod
-    def _merge(target: Candidate, incoming: Candidate) -> None:
-        """合并重复候选的来源、标识和缺失展示字段。"""
-        for source in incoming.sources:
-            if source not in target.sources:
-                target.sources.append(source)
-        target.source_ids.update(incoming.source_ids)
-        for name in (
-            "original_title",
-            "overview",
-            "poster_path",
-            "backdrop_path",
-            "release_date",
-        ):
-            if not getattr(target, name) and getattr(incoming, name):
-                setattr(target, name, getattr(incoming, name))
-        target.names = normalize_title_names(
-            [target.names, incoming.names],
-            excluded=(target.title, target.original_title),
-        )
-        if target.year is None:
-            target.year = incoming.year
-        if target.rating is None:
-            target.rating = incoming.rating
-        if target.popularity is None:
-            target.popularity = incoming.popularity
-        for name in ("genres", "regions", "actors", "directors"):
-            values = getattr(target, name)
-            for item in getattr(incoming, name):
-                if item not in values:
-                    values.append(item)
-        target.metadata.update(incoming.metadata)
-
-    @staticmethod
-    def _round_robin(items: Iterable[RawDiscoveredItem]) -> Iterable[RawDiscoveredItem]:
-        """按来源轮询原始候选，避免固定来源顺序抢占全局上限。"""
-        queues: Dict[str, Deque[RawDiscoveredItem]] = {}
-        for item in items:
-            queues.setdefault(item.source, deque()).append(item)
-        active_sources = list(queues)
-        while active_sources:
-            next_sources: List[str] = []
-            for source in active_sources:
-                queue = queues[source]
-                if queue:
-                    yield queue.popleft()
-                if queue:
-                    next_sources.append(source)
-            active_sources = next_sources
-
-    @staticmethod
-    def _source_counts(candidates: Iterable[Candidate]) -> Dict[str, int]:
-        """统计最终候选中每个受信来源的覆盖数量。"""
-        counts: Dict[str, int] = {}
-        for candidate in candidates:
-            for source in candidate.sources:
-                counts[source] = counts.get(source, 0) + 1
-        return counts
-
-    @staticmethod
-    def _field(value: Any, name: str) -> Any:
-        """兼容映射与领域对象读取安全字段。"""
-        if isinstance(value, Mapping):
-            return value.get(name)
-        return getattr(value, name, None)
-
-    @classmethod
-    def _completed_candidate_ids(cls, samples: Iterable[Any]) -> Set[str]:
-        """从 Playback Reporting 样本提取已看完的类型化身份。"""
-        result: Set[str] = set()
-        for sample in samples:
-            if not bool(cls._field(sample, "completed")):
-                continue
-            stable_id = cls._field(sample, "stable_id")
-            try:
-                result.add(typed_tmdb_candidate_id(stable_id))
-                continue
-            except ValueError:
-                pass
-            try:
-                result.add(
-                    typed_tmdb_candidate_id(
-                        cls._field(sample, "tmdb_id"),
-                        cls._field(sample, "media_type"),
-                    )
-                )
-            except ValueError:
-                continue
-        return result
-
-    @staticmethod
-    def _negative_match(candidate: Candidate, keywords: Iterable[Any]) -> bool:
-        """对可信候选文本执行大小写与空白无关的负向关键词匹配。"""
-        values = [
-            candidate.title,
-            candidate.original_title,
-            candidate.overview,
-            *candidate.genres,
-            *candidate.regions,
-            *candidate.actors,
-            *candidate.directors,
-            candidate.metadata.get("category", ""),
-        ]
-        searchable = [
-            "".join(str(value or "").casefold().split())
-            for value in values
-            if str(value or "").strip()
-        ]
-        for keyword in keywords:
-            needle = "".join(str(keyword or "").casefold().split())
-            if needle and any(needle in value for value in searchable):
-                return True
-        return False
-
-    @staticmethod
-    def _metadata_values(candidate: Candidate, name: str) -> List[str]:
-        """读取候选 metadata 中可作为过滤线索的字符串列表。"""
-        value = candidate.metadata.get(name, "")
-        if isinstance(value, (list, tuple, set)):
-            items = value
-        else:
-            items = [value]
-        return [str(item).strip() for item in items if str(item or "").strip()]
-
-    @classmethod
-    def _has_animation_hint(
-        cls, candidate: Candidate, include_requested_type: bool = False
-    ) -> bool:
-        """判断识别前候选是否带有动画事实线索。"""
-        genre_ids = {
-            item.casefold()
-            for item in cls._metadata_values(candidate, "genre_ids")
-        }
-        if "16" in genre_ids:
-            return True
-        texts = [
-            *candidate.genres,
-            candidate.metadata.get("category", ""),
-        ]
-        if include_requested_type:
-            texts.append(candidate.metadata.get("requested_media_type", ""))
-        haystack = " ".join(str(item or "") for item in texts).casefold()
-        return any(
-            token in haystack
-            for token in ("animation", "anime", "动画", "动漫", "番剧")
-        )
-
-    @classmethod
-    def _media_type_matches_filter(
-        cls,
-        candidate: Candidate,
-        allowed: Set[str],
-        allow_animation_hints: bool = False,
-    ) -> bool:
-        """按过滤条件判断候选媒体类型是否可进入下一阶段。"""
-        candidate_type = str(candidate.media_type or "").strip().casefold()
-        if candidate_type in allowed:
-            return True
-        if allow_animation_hints and "anime" in allowed:
-            return cls._has_animation_hint(candidate, include_requested_type=True)
-        return False
-
-    @staticmethod
-    def _typed_identity(candidate: Candidate) -> str:
-        """从 V3 TMDB 主身份与基础媒体类型生成候选最终身份。"""
-        if candidate.media_source != "themoviedb":
-            raise ValueError("candidate primary identity is not TMDB")
-        return typed_tmdb_candidate_id(
-            candidate.media_id,
-            candidate.media_type,
-            candidate.metadata.get("mp_media_type", ""),
-        )
-
-    def _subscribed_candidate_ids(self) -> Set[str]:
-        """通过全局订阅适配器读取所有用户名下的类型化身份。"""
-        if self._subscription_adapter is None:
-            return set()
-        candidate_ids = getattr(self._subscription_adapter, "candidate_ids", None)
-        if not callable(candidate_ids):
-            raise RuntimeError("subscription adapter does not expose candidate_ids")
-        return set(candidate_ids() or set())
-
-    def _library_candidate_ids(self, candidates: Iterable[Candidate]) -> Set[str]:
-        """批量读取媒体库身份；旧适配器回退为兼容逐条检查。"""
-        items = list(candidates or ())
-        if self._library_adapter is None or not items:
-            return set()
-        candidate_ids = getattr(self._library_adapter, "candidate_ids", None)
-        if callable(candidate_ids):
-            result = candidate_ids(items)
-            if result is None:
-                raise RuntimeError("媒体库状态查询失败")
-            return set(result)
-        return {
-            candidate.candidate_id
-            for candidate in items
-            if self._library_adapter.exists(candidate)
-        }
-
-    def _library_candidate_states(self, candidates: Iterable[Candidate]) -> Dict[str, Optional[bool]]:
-        """优先使用逐项三态查询，并兼容旧适配器的完整身份集合。"""
-        items = list(candidates)
-        if self._library_adapter is None:
-            return {item.candidate_id: None for item in items}
-        lookup = getattr(self._library_adapter, "candidate_states", None)
-        if callable(lookup):
-            states = lookup(items)
-            if not isinstance(states, Mapping):
-                raise RuntimeError("媒体库状态响应无效")
-            return {
-                item.candidate_id: normalize_library_state(states.get(item.candidate_id))
-                for item in items
-            }
-        present = self._library_candidate_ids(items)
-        return {item.candidate_id: item.candidate_id in present for item in items}
 
     def _recent_survival_rate(self, profile_id: str) -> float:
         """读取最近成功运行的候选存活率，没有历史时使用保守默认值。"""
@@ -548,63 +137,6 @@ class CandidateCollectionService:
             marked["recall_round"] = recall_round
             target.request_recipes.append(marked)
 
-    @classmethod
-    def _cheap_filter_reason(
-        cls,
-        candidate: Candidate,
-        retrieval_plan: Optional[RetrievalPlan],
-        negative_keywords: Iterable[str],
-    ) -> str:
-        """在媒体识别前执行只依赖来源字段的廉价硬过滤。"""
-        filters = retrieval_plan.filters if retrieval_plan is not None else None
-        if filters and filters.media_types:
-            allowed = set(filters.media_types)
-            if not cls._media_type_matches_filter(
-                candidate, allowed, allow_animation_hints=True
-            ):
-                return "media_type"
-        if filters and candidate.year is not None:
-            if filters.year_min is not None and candidate.year < filters.year_min:
-                return "year"
-            if filters.year_max is not None and candidate.year > filters.year_max:
-                return "year"
-        if cls._negative_match(candidate, negative_keywords):
-            return "negative_keyword"
-        return ""
-
-    @classmethod
-    def _recognition_priority(
-        cls, candidate: Candidate, retrieval_plan: Optional[RetrievalPlan]
-    ) -> Tuple[float, ...]:
-        """按来源现有事实生成媒体识别优先级，不表达最终用户契合度。"""
-        filters = retrieval_plan.filters if retrieval_plan is not None else None
-        type_match = 1.0
-        if filters and filters.media_types:
-            type_match = float(
-                cls._media_type_matches_filter(
-                    candidate,
-                    set(filters.media_types),
-                    allow_animation_hints=True,
-                )
-            )
-        rating = float(candidate.rating or 0.0)
-        popularity = float(candidate.popularity or 0.0)
-        freshness = float(candidate.year or 0)
-        completeness = float(
-            sum(
-                bool(value)
-                for value in (
-                    candidate.year,
-                    candidate.original_title,
-                    candidate.overview,
-                    candidate.rating,
-                    candidate.popularity,
-                    candidate.release_date,
-                )
-            )
-        )
-        return type_match, completeness, rating, popularity, freshness
-
     def _recognize_batch(
         self, candidates: Iterable[Candidate]
     ) -> List[Optional[Candidate]]:
@@ -621,38 +153,6 @@ class CandidateCollectionService:
                 result.append(self._media_adapter.recognize(candidate))
             except (TypeError, ValueError, KeyError):
                 result.append(None)
-        return result
-
-    @classmethod
-    def _playback_candidate_statuses(cls, samples: Iterable[Any]) -> Dict[str, str]:
-        """把非完成播放事实压缩为候选可展示的观看状态。"""
-        result: Dict[str, str] = {}
-        for sample in samples or ():
-            stable_id = cls._field(sample, "stable_id")
-            candidate_id = ""
-            try:
-                candidate_id = typed_tmdb_candidate_id(stable_id)
-            except ValueError:
-                try:
-                    candidate_id = typed_tmdb_candidate_id(
-                        cls._field(sample, "tmdb_id"),
-                        cls._field(sample, "media_type"),
-                    )
-                except ValueError:
-                    continue
-            if bool(cls._field(sample, "completed")):
-                result[candidate_id] = "completed"
-                continue
-            watched_events = max(
-                int(cls._field(sample, "play_count") or 0),
-                int(cls._field(sample, "watched_episode_count") or 0),
-                int(cls._field(sample, "completed_episode_count") or 0),
-                int(cls._field(sample, "watch_minutes") or 0),
-            )
-            if watched_events > 0:
-                result[candidate_id] = "partial"
-            else:
-                result.setdefault(candidate_id, "unknown")
         return result
 
     def enrich_recommendation_sources(self, recommendations: Iterable[Any]) -> None:
@@ -740,11 +240,7 @@ class CandidateCollectionService:
             for candidate_id in disliked_candidate_ids or ()
             if str(candidate_id or "").strip()
         }
-        previous_board_ids = {
-            str(candidate_id or "").strip()
-            for candidate_id in previous_board_candidate_ids or ()
-            if str(candidate_id or "").strip()
-        }
+
         try:
             subscribed_ids = self._subscribed_candidate_ids()
         except Exception as error:

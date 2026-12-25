@@ -1,0 +1,105 @@
+
+.ar-actions[data-v-85343862] {
+  --ar-target: 40px;
+  --ar-ink: var(--v-theme-on-surface);
+  --ar-like: rgb(var(--v-theme-primary));
+  --ar-dislike: rgb(var(--v-theme-error));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  width: max-content;
+  max-width: 100%;
+  gap: 8px;
+}
+:is(.ar-dashboard__hero, .ar-page__hero) .ar-actions[data-v-85343862] {
+  --ar-ink: 245, 242, 255;
+  --ar-like: #d4beff;
+  --ar-dislike: #ffada6;
+}
+.ar-actions .ar-actions__button.ar-actions__button[data-v-85343862] {
+  flex: 0 0 auto;
+  width: var(--ar-target);
+  min-width: 0;
+  height: var(--ar-target);
+  min-height: 38px;
+  padding: 0;
+  border-radius: 999px;
+  color: rgba(var(--ar-ink), .9);
+  font-size: 13px;
+  letter-spacing: normal;
+  text-indent: 0;
+  transition: background-color .18s, box-shadow .18s, color .18s;
+}
+.ar-actions .ar-actions__button[data-v-85343862]:focus-visible {
+  outline: 2px solid rgb(var(--ar-ink));
+  outline-offset: 2px;
+}
+.ar-actions .ar-actions__button.ar-actions__button--subscribe[data-v-85343862] {
+  width: 96px;
+  color: #fff;
+  font-weight: 700;
+  background: #6936d5;
+  background: color-mix(in srgb, #6936d5 78%, rgb(var(--v-theme-primary)));
+  box-shadow: 0 3px 14px rgba(var(--v-theme-primary), .32);
+}
+.ar-actions .ar-actions__button--subscribe[data-v-85343862]:disabled {
+  color: rgba(var(--ar-ink), .76);
+  background: rgba(var(--ar-ink), .1);
+  box-shadow: none;
+  opacity: .8;
+}
+.ar-actions .ar-actions__button.ar-actions__button--tmdb[data-v-85343862] { width: 88px;
+}
+.ar-actions .ar-actions__button--tmdb[data-v-85343862],
+.ar-actions__feedback-group[data-v-85343862] {
+  border-radius: 999px;
+  background: rgba(var(--ar-ink), .08);
+  box-shadow: inset 0 0 0 1px rgba(var(--ar-ink), .16);
+  backdrop-filter: blur(12px);
+}
+.ar-actions__feedback-group[data-v-85343862] {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+}
+.ar-actions__feedback-group[data-v-85343862]::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  width: 1px;
+  height: 16px;
+  background: rgba(var(--ar-ink), .24);
+  pointer-events: none;
+}
+.ar-actions .ar-actions__button--like[aria-pressed="true"][data-v-85343862] {
+  color: var(--ar-like);
+  background: rgba(var(--v-theme-primary), .18);
+}
+.ar-actions .ar-actions__button--dislike[aria-pressed="true"][data-v-85343862] {
+  color: var(--ar-dislike);
+  background: rgba(var(--v-theme-error), .14);
+}
+.ar-actions .ar-actions__button.ar-actions__button--archive[data-v-85343862] { color: rgba(var(--ar-ink), .65);
+}
+.ar-actions .ar-actions__button--archive[data-v-85343862]:is(:hover, :focus-visible) {
+  color: rgb(var(--ar-ink));
+  box-shadow: inset 0 0 0 1px rgba(var(--ar-ink), .24);
+}
+.ar-actions__error[data-v-85343862] { flex-basis: 100%; font-size: 12px; overflow-wrap: anywhere;
+}
+@media (max-width: 520px) {
+.ar-actions[data-v-85343862] { --ar-target: 38px; gap: 4px;
+}
+.ar-actions .ar-actions__button.ar-actions__button[data-v-85343862] { font-size: 12px;
+}
+.ar-actions .ar-actions__button.ar-actions__button--subscribe[data-v-85343862] { width: 80px;
+}
+.ar-actions .ar-actions__button.ar-actions__button--tmdb[data-v-85343862] { width: 76px;
+}
+}
+@media (prefers-reduced-motion: reduce) {
+.ar-actions .ar-actions__button.ar-actions__button[data-v-85343862] { transition: none;
+}
+}

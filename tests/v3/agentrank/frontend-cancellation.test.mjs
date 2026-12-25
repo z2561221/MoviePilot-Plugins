@@ -45,7 +45,7 @@ test('生成榜单收到取消时不显示成功或错误提示', async () => {
   const handler=source.slice(source.indexOf('async function handleRefresh()'),source.indexOf('async function runAction('))
   const snackbar=vue.ref({show:false}),cancelled=Object.assign(new Error('cancelled'),{name:'AbortError'})
   let polling=0
-  const handle=new Function('state','snackbar','scheduleRunProgressPoll','isApiRequestCancellation','let pageUnmounted = false;'+handler+';return handleRefresh')(
+  const handle=new Function('state','snackbar','scheduleRunProgressPoll','isApiRequestCancellation','let pageUnmounted = false; let profileRevision = 0; ' + source.slice(source.indexOf('function captureProfile()'), source.indexOf('const recommendations =')) + ''+handler+';return handleRefresh')(
     {isRunning:vue.ref(false),loading:{action:''},selectedProfileId:vue.ref('test-profile'),refresh:async()=>{throw cancelled}},snackbar,()=>polling++,isApiRequestCancellation)
   await handle()
   assert.equal(snackbar.value.show,false)

@@ -45,6 +45,7 @@ FeedbackQueueService = queue_service_module.FeedbackQueueService
 FeedbackResponseService = response_service_module.FeedbackResponseService
 FeedbackUnderstandingError = service_module.FeedbackUnderstandingError
 FeedbackUnderstandingBudgetError = service_module.FeedbackUnderstandingBudgetError
+FeedbackUnderstandingParser = service_module.FeedbackUnderstandingParser
 FeedbackUnderstandingService = service_module.FeedbackUnderstandingService
 AgentRankRuntime = runtime_module.AgentRankRuntime
 
@@ -564,6 +565,80 @@ def test_sensitive_psychology_output_is_reduced_to_safe_ambiguous_result():
     assert record.outcome == "ambiguous"
     assert record.signals == ()
     assert "焦虑" not in json.dumps(record.to_dict(), ensure_ascii=False)
+
+
+def test_sensitive_question_and_options_are_removed_before_persistence():
+    event = _event(comment="我不喜欢这部作品", key="sensitive-question")
+    parsed = FeedbackUnderstandingParser().parse(
+        json.dumps(
+            {
+                "outcome": "ambiguous",
+                "restatement": "具体原因还不确定",
+                "signals": [],
+                "uncertainties": [],
+                "clarification": {
+                    "question": "你是不是因为焦虑才不喜欢？",
+                    "options": ["焦虑", "节奏", "人物"],
+                    "allow_custom_answer": True,
+                    "preference_dimension": "kind",
+                    "exploration_level": 1,
+                    "confidence_gap": 0.2,
+                },
+            },
+            ensure_ascii=False,
+        ),
+        event=event,
+        allowed_evidence_refs=[f"event:{event.event_id}"],
+    )
+
+    assert parsed["outcome"] == "ambiguous"
+    assert parsed["clarification"] is None
+    assert "焦虑" not in json.dumps(parsed, ensure_ascii=False)
+
+
+def test_active_feedback_worker_cannot_write_after_learning_reset():
+    repository, event = _repository_with_event(
+        _event(comment="我还不确定", key="reset-during-feedback-worker")
+    )
+
+    async def scenario():
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        class BlockingAgent:
+            async def run_feedback(self, prompt, trusted_context):
+                entered.set()
+                await release.wait()
+                return json.dumps(
+                    {
+                        "outcome": "ambiguous",
+                        "restatement": "具体原因还不明确",
+                        "signals": [],
+                        "uncertainties": ["需要补充内容偏好"],
+                        "clarification": {
+                            "question": "这部作品里，你更想继续哪种体验？",
+                            "options": ["悬疑线索", "人物关系"],
+                            "allow_custom_answer": True,
+                            "preference_dimension": "kind",
+                            "exploration_level": 1,
+                            "confidence_gap": 0.2,
+                        },
+                    },
+                    ensure_ascii=False,
+                )
+
+        service = FeedbackUnderstandingService(repository, BlockingAgent())
+        task = asyncio.create_task(service.handle_job(_job(event)))
+        await entered.wait()
+        repository.reset_learning_data(PROFILE_ID)
+        release.set()
+        with pytest.raises(FeedbackUnderstandingError, match="反馈事实已不可读取"):
+            await task
+
+    asyncio.run(scenario())
+    assert repository.load_feedback_understandings(PROFILE_ID) == []
+    assert repository.load_memory_proposals(PROFILE_ID) == []
+    assert repository.load_pending_questions(PROFILE_ID) == []
 
 
 def test_duplicate_consumption_returns_existing_record_without_second_agent_call():
