@@ -201,4 +201,3 @@ export function useDiscoveryRuntime(props) {
     sourceButtonHref: () => descriptor().appUrl || descriptor().url,
   })
 }
-

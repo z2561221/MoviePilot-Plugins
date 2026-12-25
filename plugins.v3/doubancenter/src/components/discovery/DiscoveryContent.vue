@@ -173,4 +173,3 @@ button:focus-visible { outline: 2px solid rgba(var(--v-theme-primary), .5); outl
 @container dc-discovery (max-width: 640px) { .dc-discovery-title, .dc-discovery-icon { display: none; } .dc-seg-tabs { margin-inline: 0 4px; } .dc-seg-tabs button { padding-inline: 6px; font-size: 11px; } .dc-discovery-body { padding: 12px; } .dc-folio-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .dc-poster-wall, .dc-archive-wall { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 14px 10px; } }
 @container dc-discovery (max-width: 300px) { .dc-poster-wall, .dc-archive-wall { grid-template-columns: repeat(2, minmax(0, 1fr)); } .dc-seg-tabs button { padding-inline: 3px; font-size: 10px; } .dc-discovery .dc-discovery-toolbar.dc-discovery-toolbar { padding-inline: 2px; } }
 </style>
-
