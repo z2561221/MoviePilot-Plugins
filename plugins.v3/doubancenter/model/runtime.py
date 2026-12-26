@@ -7,6 +7,8 @@ from typing import Any
 
 @dataclass
 class RuntimeState:
+    """保存单个插件实例的锁、运行代次与内存缓存。"""
+
     stop_event: Event | None = None
     lifecycle_lock: Any = field(default_factory=RLock)
     sync_lock: Any = field(default_factory=Lock)
@@ -57,3 +59,31 @@ class RuntimeOwner:
     _wait_process = _StateField("waiting")
     _wish_notification_last_times = _StateField("notification_times")
     _last_cookie_check_time = _StateField("last_cookie_check")
+
+
+_FALLBACK_LIFECYCLE_LOCK = RLock()
+_CACHE_FIELDS = {
+    "_folio_series_cache": "series_cache",
+    "_folio_library_poster_cache": "poster_cache",
+    "_folio_library_season_cache": "season_cache",
+}
+
+
+def publish_cache(state: RuntimeState, event: Event | None, field: str, cache: dict) -> bool:
+    """在状态短锁内核对运行代次并发布内存缓存，不执行任何外部读写。"""
+    with state.lifecycle_lock:
+        if event is not state.stop_event or (event is not None and event.is_set()):
+            return False
+        setattr(state, field, cache)
+        return True
+
+
+def publish_owner_cache(owner, event, field: str, cache: dict) -> bool:
+    """将旧缓存字段映射到运行状态，兼容未接入状态容器的轻量内存实例。"""
+    if isinstance(owner, RuntimeOwner) and field in _CACHE_FIELDS:
+        return publish_cache(owner.runtime_state, event, _CACHE_FIELDS[field], cache)
+    with getattr(owner, "_lifecycle_lock", _FALLBACK_LIFECYCLE_LOCK):
+        if event is not getattr(owner, "_run_stop", None) or (event is not None and event.is_set()):
+            return False
+        setattr(owner, field, cache)
+        return True

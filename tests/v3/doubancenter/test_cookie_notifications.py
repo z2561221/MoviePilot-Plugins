@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 from app.plugins.doubancenter.adapter import douban_account
+from app.plugins.doubancenter.model import notification as fmt
 from app.plugins.doubancenter.service import folio_account
 from app.plugins.doubancenter.service import folio_account as folio
 
@@ -35,8 +36,14 @@ def test_ck_failure_notifies_with_all_plugin_notification_switches_off(monkeypat
     client = folio._create_douban_api(plugin)
     assert not client.ck
     assert len(messages) == 1
-    assert messages[0]["title"] == "豆瓣 CK 请求失败"
-    assert messages[0]["parse_mode"] == "plain"
+    assert messages[0]["title"] == "豆瓣中心·账号告警"
+    assert "CK 请求失败" in messages[0]["text"]
+    if fmt.supports_rich_plugin_notice():
+        assert messages[0]["notice_type"] == "account_alert"
+        assert messages[0]["rich_content"] is not None
+        assert "parse_mode" not in messages[0]
+    else:
+        assert messages[0]["parse_mode"] == "plain"
     assert "test-cookie" not in messages[0]["text"]
     assert plugin._notify is plugin._folio_notify is plugin._wish_notify is False
 
@@ -135,7 +142,8 @@ def test_confirmed_login_alert_uses_folio_switch_and_own_title(monkeypatch, enab
     folio.check_cookie_periodically(plugin)
     assert len(messages) == int(enabled)
     if enabled:
-        assert messages[0]["title"] == "豆瓣登录状态异常"
+        assert messages[0]["title"] == "豆瓣中心·账号告警"
+        assert "登录状态异常" in messages[0]["text"]
         assert "想看" not in messages[0]["text"]
 
 

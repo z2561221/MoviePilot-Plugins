@@ -1,9 +1,9 @@
 """榜单媒体识别、跨源身份保留与Bangumi历史补全。"""
 
 import re
+import sys
 from typing import Any, Optional
 
-from app.chain.media import MediaChain
 from app.schemas.types import MediaSource, MediaType
 from app.sdk.config import settings
 from app.sdk.logging import logger
@@ -13,7 +13,9 @@ from app.sdk.network import RequestUtils
 from .. import utils
 from ..adapter import bangumi as bangumi_adapter
 from ..adapter import rss as rss_adapter
+from ..adapter.host_media import MediaChain
 from ..model import rank as rank_model
+from ..model.folio_record import media_kind
 from ..model.identity import (
     convert_identity,
     identity_payload,
@@ -24,8 +26,16 @@ from ..model.identity import (
 )
 from ..storage import records as storage
 from . import bangumi_tmdb as bangumi_tmdb_service
+from . import rank_bangumi, rank_timing
 from . import rank_refresh as rank_refresh_service
-from . import rank_timing
+
+# 显式保留拆分前的公开导出及历史依赖替换点。
+__all__ = [
+    'Any', 'MediaChain', 'MediaSource', 'MediaType', 'MetaInfo', 'Optional',
+    'RequestUtils', 'bangumi_adapter', 'bangumi_subject_to_media_data', 'bangumi_tmdb_service', 'convert_identity', 'identity_payload',
+    'legacy_identity', 'logger', 'normalize_bangumi_history', 'rank_model', 'rank_refresh_service', 'rank_timing',
+    're', 'recognize_with_identity', 'rss_adapter', 'settings', 'storage', 'utils',
+]
 
 
 def _record_douban_id(record: dict) -> str:
@@ -48,7 +58,6 @@ def _record_douban_id(record: dict) -> str:
     return ""
 
 
-
 def _existing_tmdb_identity(existing: dict, douban_id: Any):
     """读取同一豆瓣条目历史中已经确认的 TMDB 身份。"""
     normalized_douban_id = str(douban_id or "").strip()
@@ -64,7 +73,6 @@ def _existing_tmdb_identity(existing: dict, douban_id: Any):
     return None, None
 
 
-
 def _record_bangumi_id(record: dict) -> str:
     """从榜单记录中读取 Bangumi subject ID。"""
     direct = bangumi_adapter.extract_subject_id(record)
@@ -75,7 +83,6 @@ def _record_bangumi_id(record: dict) -> str:
         media_id=(record or {}).get("media_id"),
     )
     return str(source_id) if source == MediaSource.Bangumi and source_id else ""
-
 
 
 def _preferred_douban_display_title(item: dict, entry: dict, existing: Optional[dict], fallback: str) -> str:
@@ -95,7 +102,6 @@ def _preferred_douban_display_title(item: dict, entry: dict, existing: Optional[
     return str(fallback or "").strip()
 
 
-
 def _existing_bangumi_tmdb_identity(existing: dict, bangumi_id: Any):
     """读取同一 Bangumi subject 历史中已经确认的 TMDB 身份。"""
     normalized_bangumi_id = str(bangumi_id or "").strip()
@@ -111,7 +117,6 @@ def _existing_bangumi_tmdb_identity(existing: dict, bangumi_id: Any):
     return None, None
 
 
-
 def _apply_bangumi_recognition(
     self,
     item: dict,
@@ -119,87 +124,8 @@ def _apply_bangumi_recognition(
     *,
     reuse_tmdb_identity: bool = True,
 ):
-    """展示 BGM 中文名，并用原名、母剧标题和独立季号补全 TMDB 信息。"""
-    title = str(item.get("title") or "")
-    if not title:
-        return None
-    meta = MetaInfo(title)
-    year = item.get("year")
-    if year:
-        meta.year = str(year)
-    meta.type = MediaType.TV
-    tmdbid = (
-        item.get("tmdb_id")
-        or item.get("tmdbid")
-        or entry.get("tmdb_id")
-        or entry.get("tmdbid")
-    ) if reuse_tmdb_identity else None
-    bangumiid = _extract_bangumi_id(item) or _extract_bangumi_id(entry)
-    try:
-        recognition = bangumi_tmdb_service.recognize_bangumi_tmdb(
-            self,
-            self.chain,
-            meta,
-            bangumi_id=bangumiid,
-            tmdb_id=tmdbid,
-            season=item.get("season") or entry.get("season"),
-            media_type=MediaType.TV,
-            subject_fetcher=_fetch_bangumi_subject,
-            subject_title=_bangumi_subject_title,
-            subject_year=_bangumi_subject_year,
-            meta_cls=MetaInfo,
-        )
-    except Exception as err:
-        logger.warning(f"豆瓣中心：BangumiTV 条目《{title}》识别失败：{err}")
-        return None
-    mediainfo = recognition.get("mediainfo")
-    subject = recognition.get("subject")
-    if not subject and not mediainfo:
-        subject = _fetch_bangumi_subject(self, bangumiid)
-    if subject:
-        _apply_bangumi_subject(subject, entry, title=title, bangumiid=bangumiid)
-    if not mediainfo:
-        if subject:
-            display_title = str(recognition.get("title") or entry.get("title") or title or "").strip()
-            original_title = str(recognition.get("original_title") or subject.get("name") or "").strip()
-            if display_title:
-                entry["title"] = display_title
-            if original_title and original_title != display_title:
-                entry["original_title"] = original_title
-            else:
-                entry.pop("original_title", None)
-            if recognition.get("match_title"):
-                entry["match_title"] = recognition["match_title"]
-            if recognition.get("season") not in (None, ""):
-                entry["season"] = int(recognition["season"])
-        return None
-    display_title = str(recognition.get("title") or entry.get("title") or title or "").strip()
-    original_title = str(recognition.get("original_title") or "").strip()
-    entry["title"] = display_title
-    if original_title and original_title != display_title:
-        entry["original_title"] = original_title
-    else:
-        entry.pop("original_title", None)
-    entry["tmdb_title"] = recognition.get("tmdb_title") or getattr(mediainfo, "title", None) or ""
-    if recognition.get("match_title"):
-        entry["match_title"] = recognition["match_title"]
-    if recognition.get("season") not in (None, ""):
-        entry["season"] = int(recognition["season"])
-    entry["source_year"] = _bangumi_subject_year(subject or {})
-    entry["tmdbid"] = getattr(mediainfo, "tmdb_id", None) or tmdbid or entry.get("tmdbid")
-    entry["tmdb_id"] = entry["tmdbid"]
-    entry["bangumi_id"] = getattr(mediainfo, "bangumi_id", None) or bangumiid or entry.get("bangumi_id")
-    entry["bangumiid"] = entry["bangumi_id"]
-    entry.update(identity_payload(mediainfo, bangumi_id=bangumiid, tmdb_id=entry["tmdbid"]))
-    rank_timing.resolve_release(
-        self, mediainfo, entry.get("season"), entry=entry,
-    )
-    try:
-        entry["poster"] = mediainfo.get_poster_image() or entry.get("poster")
-    except Exception:
-        pass
-    return mediainfo
-
+    '展示 BGM 中文名，并用原名、母剧标题和独立季号补全 TMDB 信息。'
+    return rank_bangumi._apply_bangumi_recognition(self, item, entry, reuse_tmdb_identity=reuse_tmdb_identity, _api=sys.modules[__name__])
 
 
 def _apply_display_recognition(
@@ -237,102 +163,20 @@ def _apply_display_recognition(
         douban_id=item.get("douban_id") or item.get("doubanid") or entry.get("douban_id"),
         bangumi_id=item.get("bangumi_id") or item.get("bangumiid") or entry.get("bangumi_id"),
     )
-    recognized_source = source
-    recognized_id = source_id
-    mediainfo = None
-    recognition_chain = self.chain
-    if source == MediaSource.Douban and source_id:
-        entry["douban_id"] = source_id
-        conversion_chain = self.chain
-        if not callable(getattr(conversion_chain, "convert_media_identity", None)):
-            conversion_chain = media_chain_cls()
-        recognition_chain = conversion_chain
-        recognized_source, recognized_id = _existing_tmdb_identity(existing or {}, source_id)
-        if not recognized_source or not recognized_id:
-            try:
-                recognized_source, recognized_id = convert_identity(
-                    conversion_chain,
-                    target_source=MediaSource.TMDB,
-                    media_source=source,
-                    media_id=source_id,
-                    mtype=media_type,
-                    season=getattr(meta, "begin_season", None),
-                    fallback_title_loader=(
-                        lambda: douban_original_title_fetcher(self, source_id)
-                        if callable(douban_original_title_fetcher)
-                        else []
-                    ),
-                )
-            except Exception as err:
-                logger.warning(f"豆瓣中心：榜单条目《{title}》豆瓣 ID {source_id} 转换 TMDB 失败：{err}")
-                return None
-        if not recognized_source or not recognized_id:
-            logger.info(f"豆瓣中心：榜单条目《{title}》豆瓣 ID {source_id} 暂无 TMDB 映射，保留豆瓣身份")
-            return None
-    try:
-        if recognized_source and recognized_id:
-            mediainfo = recognize_with_identity(
-                recognition_chain,
-                meta=meta,
-                mtype=media_type,
-                media_source=recognized_source,
-                media_id=recognized_id,
-            )
-        elif inferred_type == "unknown":
-            try:
-                mediainfo = self.chain.recognize_media(meta=meta)
-            except TypeError:
-                mediainfo = self.chain.recognize_media(meta=meta, mtype=media_type)
-        else:
-            mediainfo = self.chain.recognize_media(meta=meta, mtype=media_type)
-    except Exception as err:
-        logger.warning(f"豆瓣中心：刷新榜单条目《{title}》识别失败：{err}")
-        return None
-    if not mediainfo:
-        if recognized_source == MediaSource.TMDB and recognized_id:
-            logger.warning(f"豆瓣中心：榜单条目《{title}》已转换 TMDB ID {recognized_id}，但详情识别无结果")
-        return None
-    tmdb_title = str(getattr(mediainfo, "title", None) or "").strip()
-    if tmdb_title:
-        entry["tmdb_title"] = tmdb_title
-    else:
-        entry.pop("tmdb_title", None)
-    entry["title"] = _preferred_douban_display_title(item, entry, existing, title)
-    entry.pop("original_title", None)
-    entry["source_year"] = str(item.get("year") or "")
-    resolved_type = _resolved_media_type_name(rd, item, mediainfo)
-    entry["media_type"] = "movie" if resolved_type == "movie" else ("tv" if resolved_type == "tv" else "unknown")
-    entry["tmdbid"] = (
-        getattr(mediainfo, "tmdb_id", None)
-        or (recognized_id if recognized_source == MediaSource.TMDB else None)
-        or entry.get("tmdbid")
+    resolved = _recognize_display_media(
+        self, item, entry, existing, title, source, source_id, meta, media_type, inferred_type,
+        media_chain_cls, douban_original_title_fetcher,
     )
-    if getattr(mediainfo, "bangumi_id", None):
-        entry["bangumi_id"] = getattr(mediainfo, "bangumi_id", None)
-        entry["bangumiid"] = entry["bangumi_id"]
-    entry.update(identity_payload(
-        mediainfo,
-        media_source=recognized_source,
-        media_id=recognized_id,
-        tmdb_id=entry.get("tmdbid"),
-        bangumi_id=entry.get("bangumiid"),
-    ))
-    rank_timing.resolve_release(
-        self, mediainfo, meta.begin_season, entry=entry,
+    if resolved is None:
+        return None
+    mediainfo, recognized_source, recognized_id = resolved
+    actual_type = media_kind(getattr(mediainfo, "type", None))
+    if inferred_type in ("movie", "tv") and actual_type in ("movie", "tv") and actual_type != inferred_type:
+        logger.warning(f"豆瓣中心：榜单《{title}》识别类型冲突，保留原始条目待下次识别")
+        return None
+    return _apply_display_metadata(
+        self, item, entry, existing, title, rd, mediainfo, meta, recognized_source, recognized_id,
     )
-    try:
-        entry["poster"] = mediainfo.get_poster_image() or entry.get("poster")
-    except Exception:
-        pass
-    if not entry.get("regions"):
-        for key in ("regions", "countries", "origin_country", "production_countries", "country"):
-            values = _normalize_region_values(getattr(mediainfo, key, None))
-            if values:
-                entry["regions"] = values
-                entry["region_source"] = "mediainfo"
-                break
-    return mediainfo
-
 
 
 def _preserve_existing_tmdb_identity(entry: dict, existing: dict) -> None:
@@ -405,247 +249,69 @@ def _preserve_existing_tmdb_identity(entry: dict, existing: dict) -> None:
         entry.pop("original_title", None)
 
 
-
 def _fetch_bangumi_subject(self, bangumiid: Any) -> Optional[dict]:
-    """通过 Bangumi subject id 获取官方条目详情。"""
-    return bangumi_adapter.fetch_subject(self, bangumiid, request_utils_cls=RequestUtils, settings_obj=settings)
-
+    '通过 Bangumi subject id 获取官方条目详情。'
+    return rank_bangumi._fetch_bangumi_subject(self, bangumiid, _api=sys.modules[__name__])
 
 
 def _bangumi_subject_title(subject: dict, fallback: str = "") -> str:
-    """从 Bangumi subject 详情提取优先中文标题。"""
-    return bangumi_adapter.subject_title(subject, fallback=fallback)
-
+    '从 Bangumi subject 详情提取优先中文标题。'
+    return rank_bangumi._bangumi_subject_title(subject, fallback, _api=sys.modules[__name__])
 
 
 def _bangumi_subject_year(subject: dict, fallback: Any = "") -> str:
-    """从 Bangumi subject 详情提取年份。"""
-    return bangumi_adapter.subject_year(subject, fallback=fallback)
-
+    '从 Bangumi subject 详情提取年份。'
+    return rank_bangumi._bangumi_subject_year(subject, fallback, _api=sys.modules[__name__])
 
 
 def _bangumi_subject_poster(subject: dict) -> str:
-    """从 Bangumi subject 详情提取海报。"""
-    return bangumi_adapter.subject_poster(subject)
-
+    '从 Bangumi subject 详情提取海报。'
+    return rank_bangumi._bangumi_subject_poster(subject, _api=sys.modules[__name__])
 
 
 def _apply_bangumi_subject(subject: dict, entry: dict, title: str = "", bangumiid: Any = None) -> None:
-    """用 Bangumi subject 详情补全榜单条目。"""
-    bangumi_adapter.apply_subject(subject, entry, title=title, bangumiid=bangumiid)
-
+    '用 Bangumi subject 详情补全榜单条目。'
+    return rank_bangumi._apply_bangumi_subject(subject, entry, title, bangumiid, _api=sys.modules[__name__])
 
 
 def bangumi_subject_to_media_data(subject: dict, media_type_name: str, fallback_title: str = "", bangumiid: Any = None) -> dict:
-    """将 Bangumi subject 详情转换为前端可展示的媒体对象。"""
-    return bangumi_adapter.subject_to_media_data(
-        subject,
-        media_type_name,
-        fallback_title=fallback_title,
-        bangumiid=bangumiid,
-    )
-
+    '将 Bangumi subject 详情转换为前端可展示的媒体对象。'
+    return rank_bangumi.bangumi_subject_to_media_data(subject, media_type_name, fallback_title, bangumiid, _api=sys.modules[__name__])
 
 
 def _recognize_bangumi_media(chain, meta: MetaInfo, tmdbid: Any = None, bangumiid: Any = None):
-    """兼容旧调用方，按标题+年份优先返回 TMDB 媒体对象。"""
-    recognition = bangumi_tmdb_service.recognize_bangumi_tmdb(
-        None,
-        chain,
-        meta,
-        bangumi_id=bangumiid,
-        tmdb_id=tmdbid,
-        media_type=MediaType.TV,
-    )
-    return recognition.get("mediainfo")
-
+    '兼容旧调用方，按标题+年份优先返回 TMDB 媒体对象。'
+    return rank_bangumi._recognize_bangumi_media(chain, meta, tmdbid, bangumiid, _api=sys.modules[__name__])
 
 
 def _extract_bangumi_id(item: dict) -> Optional[str]:
-    """从 BangumiTV 榜单条目中提取 Bangumi subject id。"""
-    return bangumi_adapter.extract_subject_id(item)
-
+    '从 BangumiTV 榜单条目中提取 Bangumi subject id。'
+    return rank_bangumi._extract_bangumi_id(item, _api=sys.modules[__name__])
 
 
 def _has_cjk_text(value: Any) -> bool:
-    """判断文本中是否包含中日韩统一表意文字。"""
-    return bangumi_adapter.has_cjk_text(value)
-
+    '判断文本中是否包含中日韩统一表意文字。'
+    return rank_bangumi._has_cjk_text(value, _api=sys.modules[__name__])
 
 
 def _is_complete_bangumi_history_item(item: dict) -> bool:
-    """判断 Bangumi 历史条目是否已有完整且一致的展示身份。"""
-    bangumiid = _extract_bangumi_id(item)
-    if not bangumiid or not item.get("poster") or not item.get("bangumi_title_source"):
-        return False
-    media_source = str(item.get("media_source") or "")
-    media_id = str(item.get("media_id") or "")
-    if media_source == MediaSource.TMDB.value and media_id:
-        if not item.get("tmdb_title"):
-            return False
-        source_title = str(item.get("original_title") or item.get("title") or "").strip()
-        if not source_title:
-            return True
-        seasonal_candidates = bangumi_tmdb_service._seasonal_title_candidates(
-            MetaInfo(source_title),
-            source_title,
-            meta_cls=MetaInfo,
-        )
-        if not seasonal_candidates:
-            return True
-        try:
-            stored_season = int(item.get("season"))
-        except (TypeError, ValueError):
-            return False
-        stored_match_title = str(item.get("match_title") or "").strip().casefold()
-        return any(
-            stored_season == season and stored_match_title == candidate_title.casefold()
-            for candidate_title, season in seasonal_candidates
-        )
-    return False
-
+    '判断 Bangumi 历史条目是否已有完整且一致的展示身份。'
+    return rank_bangumi._is_complete_bangumi_history_item(item, _api=sys.modules[__name__])
 
 
 def _bangumi_history_repair_candidates(history: list[dict]) -> list[dict]:
-    """只生成当前榜单快照中的 Bangumi 修复对象，避免阻塞插件启动。"""
-    candidates = rank_refresh_service.dashboard_rank_items(history, limit=5)
-    result = []
-    seen = set()
-    for item in candidates:
-        if not isinstance(item, dict) or id(item) in seen:
-            continue
-        seen.add(id(item))
-        result.append(item)
-    return result
-
+    '只生成当前榜单快照中的 Bangumi 修复对象，避免阻塞插件启动。'
+    return rank_bangumi._bangumi_history_repair_candidates(history, _api=sys.modules[__name__])
 
 
 def _apply_bangumi_media(mediainfo: Any, entry: dict, title: str, bangumiid: Any) -> None:
-    """用宿主 Bangumi 身份识别结果补全历史条目并保留既有 TMDB 主身份。"""
-    media_source = str(entry.get("media_source") or "")
-    media_id = entry.get("media_id")
-    cn_title = str(getattr(mediainfo, "title", None) or title or "")
-    if cn_title and cn_title != title:
-        entry["original_title"] = title
-    entry["title"] = cn_title
-    entry["year"] = str(getattr(mediainfo, "year", None) or entry.get("year") or "")
-    resolved_bangumi_id = getattr(mediainfo, "bangumi_id", None) or bangumiid
-    entry["bangumi_id"] = resolved_bangumi_id
-    entry["bangumiid"] = resolved_bangumi_id
-    poster = str(getattr(mediainfo, "poster_path", None) or "")
-    if not poster and hasattr(mediainfo, "get_poster_image"):
-        try:
-            poster = str(mediainfo.get_poster_image() or "")
-        except Exception:
-            poster = ""
-    entry["poster"] = poster or entry.get("poster")
-    if media_source == MediaSource.TMDB.value and media_id not in (None, ""):
-        entry["media_source"] = MediaSource.TMDB.value
-        entry["media_id"] = str(media_id)
-    else:
-        entry["media_source"] = MediaSource.Bangumi.value
-        entry["media_id"] = str(resolved_bangumi_id)
-
+    '用宿主 Bangumi 身份识别结果补全历史条目并保留既有 TMDB 主身份。'
+    return rank_bangumi._apply_bangumi_media(mediainfo, entry, title, bangumiid, _api=sys.modules[__name__])
 
 
 def normalize_bangumi_history(self, history: list[dict], max_repairs: int = 10) -> list[dict]:
-    """按 BGM 原名重新识别当前快照，并补齐中文展示名、TMDB 身份、海报和季号。"""
-    if not isinstance(history, list):
-        return []
-    changed = False
-    repair_count = 0
-    for item in _bangumi_history_repair_candidates(history):
-        title = item.get("title")
-        if not title or not _extract_bangumi_id(item):
-            continue
-        if _is_complete_bangumi_history_item(item):
-            continue
-        if max_repairs > 0 and repair_count >= max_repairs:
-            break
-        before = (
-            item.get("title"),
-            item.get("year"),
-            item.get("tmdbid"),
-            item.get("tmdb_id"),
-            item.get("poster"),
-            item.get("original_title"),
-            item.get("bangumiid"),
-            item.get("bangumi_id"),
-            item.get("media_source"),
-            item.get("media_id"),
-            item.get("tmdb_title"),
-            item.get("match_title"),
-            item.get("season"),
-            item.get("bangumi_title_source"),
-        )
-        existing_tmdb_identity = (
-            item.get("media_source"),
-            item.get("media_id"),
-            item.get("tmdb_id"),
-            item.get("tmdbid"),
-        )
-        bangumiid = _extract_bangumi_id(item)
-        source_title = str(item.get("original_title") or title or "")
-        repair_item = dict(item)
-        repair_item["title"] = source_title
-        mediainfo = _apply_bangumi_recognition(
-            self,
-            repair_item,
-            item,
-            reuse_tmdb_identity=False,
-        )
-        if (
-            not mediainfo
-            and str(existing_tmdb_identity[0] or "") == MediaSource.TMDB.value
-            and existing_tmdb_identity[1] not in (None, "")
-        ):
-            item["media_source"] = MediaSource.TMDB.value
-            item["media_id"] = str(existing_tmdb_identity[1])
-            if existing_tmdb_identity[2] not in (None, ""):
-                item["tmdb_id"] = existing_tmdb_identity[2]
-            if existing_tmdb_identity[3] not in (None, ""):
-                item["tmdbid"] = existing_tmdb_identity[3]
-        if not mediainfo and not item.get("poster"):
-            meta = MetaInfo(str(title))
-            meta.type = MediaType.TV
-            if item.get("year"):
-                meta.year = str(item.get("year"))
-            try:
-                mediainfo = recognize_with_identity(
-                    self.chain,
-                    meta=meta,
-                    mtype=MediaType.TV,
-                    media_source=MediaSource.Bangumi,
-                    media_id=bangumiid,
-                )
-            except Exception as err:
-                logger.warning(f"豆瓣中心：BangumiTV 历史条目《{title}》身份修复失败：{err}")
-                mediainfo = None
-            if mediainfo:
-                _apply_bangumi_media(mediainfo, item, str(title), bangumiid)
-        repair_count += 1
-        after = (
-            item.get("title"),
-            item.get("year"),
-            item.get("tmdbid"),
-            item.get("tmdb_id"),
-            item.get("poster"),
-            item.get("original_title"),
-            item.get("bangumiid"),
-            item.get("bangumi_id"),
-            item.get("media_source"),
-            item.get("media_id"),
-            item.get("tmdb_title"),
-            item.get("match_title"),
-            item.get("season"),
-            item.get("bangumi_title_source"),
-        )
-        if after != before:
-            changed = True
-    if changed:
-        history = storage.save_rank_history(self, "bangumi", history)
-    return history
-
+    '按 BGM 原名重新识别当前快照，并补齐中文展示名、TMDB 身份、海报和季号。'
+    return rank_bangumi.normalize_bangumi_history(self, history, max_repairs, _api=sys.modules[__name__])
 
 
 def _normalize_region_values(value: Any) -> list[str]:
@@ -660,11 +326,9 @@ def _normalize_region_values(value: Any) -> list[str]:
     return []
 
 
-
 def _rank_media_type(rank: dict, item: dict) -> str:
     """根据榜单定义和 RSS 条目推断媒体类型。"""
     return rank_model.infer_media_type(rank, item)
-
 
 
 def _resolved_media_type_name(rank: dict, item: dict, mediainfo=None) -> str:
@@ -678,3 +342,107 @@ def _resolved_media_type_name(rank: dict, item: dict, mediainfo=None) -> str:
     if "tv" in raw or "电视剧" in raw or "series" in raw:
         return "tv"
     return "unknown"
+
+
+def _apply_display_metadata(self, item, entry, existing, title, rd, mediainfo, meta, recognized_source, recognized_id):
+    """将识别结果写回榜单展示字段并补齐日期、海报与地区。"""
+    tmdb_title = str(getattr(mediainfo, "title", None) or "").strip()
+    if tmdb_title:
+        entry["tmdb_title"] = tmdb_title
+    else:
+        entry.pop("tmdb_title", None)
+    entry["title"] = _preferred_douban_display_title(item, entry, existing, title)
+    entry.pop("original_title", None)
+    entry["source_year"] = str(item.get("year") or "")
+    resolved_type = _resolved_media_type_name(rd, item, mediainfo)
+    entry["media_type"] = "movie" if resolved_type == "movie" else ("tv" if resolved_type == "tv" else "unknown")
+    entry["tmdbid"] = (
+        getattr(mediainfo, "tmdb_id", None)
+        or (recognized_id if recognized_source == MediaSource.TMDB else None)
+        or entry.get("tmdbid")
+    )
+    if getattr(mediainfo, "bangumi_id", None):
+        entry["bangumi_id"] = getattr(mediainfo, "bangumi_id", None)
+        entry["bangumiid"] = entry["bangumi_id"]
+    entry.update(identity_payload(
+        mediainfo,
+        media_source=recognized_source,
+        media_id=recognized_id,
+        tmdb_id=entry.get("tmdbid"),
+        bangumi_id=entry.get("bangumiid"),
+    ))
+    rank_timing.resolve_release(
+        self, mediainfo, meta.begin_season, entry=entry,
+    )
+    try:
+        entry["poster"] = mediainfo.get_poster_image() or entry.get("poster")
+    except Exception:
+        pass
+    if not entry.get("regions"):
+        for key in ("regions", "countries", "origin_country", "production_countries", "country"):
+            values = _normalize_region_values(getattr(mediainfo, key, None))
+            if values:
+                entry["regions"] = values
+                entry["region_source"] = "mediainfo"
+                break
+    return mediainfo
+
+
+def _recognize_display_media(self, item, entry, existing, title, source, source_id, meta, media_type, inferred_type, media_chain_cls, douban_original_title_fetcher):
+    """按豆瓣转换、明确身份与标题回退顺序识别榜单媒体。"""
+    recognized_source = source
+    recognized_id = source_id
+    mediainfo = None
+    recognition_chain = self.chain
+    if source == MediaSource.Douban and source_id:
+        entry["douban_id"] = source_id
+        conversion_chain = self.chain
+        if not callable(getattr(conversion_chain, "convert_media_identity", None)):
+            conversion_chain = media_chain_cls()
+        recognition_chain = conversion_chain
+        recognized_source, recognized_id = _existing_tmdb_identity(existing or {}, source_id)
+        if not recognized_source or not recognized_id:
+            try:
+                recognized_source, recognized_id = convert_identity(
+                    conversion_chain,
+                    target_source=MediaSource.TMDB,
+                    media_source=source,
+                    media_id=source_id,
+                    mtype=media_type,
+                    season=getattr(meta, "begin_season", None),
+                    fallback_title_loader=(
+                        lambda: douban_original_title_fetcher(self, source_id)
+                        if callable(douban_original_title_fetcher)
+                        else []
+                    ),
+                )
+            except Exception as err:
+                logger.warning(f"豆瓣中心：榜单条目《{title}》豆瓣 ID {source_id} 转换 TMDB 失败：{err}")
+                return None
+        if not recognized_source or not recognized_id:
+            logger.info(f"豆瓣中心：榜单条目《{title}》豆瓣 ID {source_id} 暂无 TMDB 映射，保留豆瓣身份")
+            return None
+    try:
+        if recognized_source and recognized_id:
+            mediainfo = recognize_with_identity(
+                recognition_chain,
+                meta=meta,
+                mtype=media_type,
+                media_source=recognized_source,
+                media_id=recognized_id,
+            )
+        elif inferred_type == "unknown":
+            try:
+                mediainfo = self.chain.recognize_media(meta=meta)
+            except TypeError:
+                mediainfo = self.chain.recognize_media(meta=meta, mtype=media_type)
+        else:
+            mediainfo = self.chain.recognize_media(meta=meta, mtype=media_type)
+    except Exception as err:
+        logger.warning(f"豆瓣中心：刷新榜单条目《{title}》识别失败：{err}")
+        return None
+    if not mediainfo:
+        if recognized_source == MediaSource.TMDB and recognized_id:
+            logger.warning(f"豆瓣中心：榜单条目《{title}》已转换 TMDB ID {recognized_id}，但详情识别无结果")
+        return None
+    return mediainfo, recognized_source, recognized_id

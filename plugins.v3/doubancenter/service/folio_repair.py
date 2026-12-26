@@ -10,13 +10,20 @@ import time
 import uuid
 from pathlib import Path
 
-from app.chain.media import MediaChain
 from app.sdk.logging import logger
 
 from ..adapter import folio_library, folio_media
+from ..adapter.host_media import MediaChain
 from ..model import folio_record
 from ..storage import records as storage
 from . import folio_watch
+
+# 显式保留拆分前的公开导出及历史依赖替换点。
+__all__ = [
+    'PLAN_TTL_SECONDS', 'MediaChain', 'Path', 'annotations', 'apply', 'copy',
+    'datetime', 'folio_library', 'folio_media', 'folio_record', 'folio_watch', 'json',
+    'logger', 'os', 'preview', 'storage', 'time', 'uuid',
+]
 
 PLAN_TTL_SECONDS = 15 * 60
 
@@ -106,83 +113,8 @@ def preview(plugin, targets: list[dict], *, refresh_posters: bool = False) -> di
     seen_keys, seen_origins = set(), set()
     projected = copy.deepcopy(snapshot)
     for target in targets:
-        key = target["key"]
-        origin = {name: target[name] for name in ("media_source", "media_id", "season", "episode_group")}
-        origin["type"] = "tv"
-        library_error = ""
-        if target.get("library_season"):
-            if target.get("mediaserver"):
-                origin["mediaserver"] = target["mediaserver"]
-            library = folio_library.load_season(plugin, origin, refresh=True)
-            if library:
-                origin = folio_library.bind_season(origin, library)
-            else:
-                library_error = "实际媒体库分季不可核验，保留原档案"
-        origin_id = folio_record.origin_key(origin)
-        if key in seen_keys or not origin_id or origin_id in seen_origins:
-            raise ValueError("修复目标包含重复记录或无效播放身份")
-        seen_keys.add(key)
-        seen_origins.add(origin_id)
-        record = snapshot.get(key)
-        item = {"key": key, "status": "unresolved", "changed": False, "reason": "",
-                "before": record if isinstance(record, dict) else None, "after": None}
-        items.append(item)
-        if not isinstance(record, dict):
-            item["reason"] = "原始记录不存在"
-            continue
-        if library_error:
-            item["reason"] = library_error
-            continue
-        verified = (record.get("identity_status") == "verified"
-                    and folio_record.origin_key(record.get("origin") or {}) == origin_id
-                    and (not target.get("library_season")
-                         or (record.get("identity_scope") == "library_season"
-                             and record.get("origin", {}).get("library_season") == origin.get("library_season"))))
-        if refresh_posters:
-            if (not verified or record.get("media_source") != "douban"
-                    or not record.get("subject_id")
-                    or str(record.get("media_id")) != str(record["subject_id"])):
-                item["reason"] = "仅可刷新播放身份和豆瓣条目一致的已核验档案海报"
-                continue
-            try:
-                poster = folio_media.load_subject_poster(chain, record["subject_id"])
-            except folio_media.FolioLookupError as err:
-                item["reason"] = str(err)
-                continue
-            replacement = {**record, "poster_path": poster}
-            changed = replacement != record
-            item.update(status="ready" if changed else "unchanged", changed=changed, after=replacement,
-                        evidence={"subject_id": record["subject_id"], "poster_path": poster,
-                                  "poster_source": "douban"})
-            projected[key] = replacement
-            continue
-        if verified:
-            replacement = folio_watch.restore_first_playback(record, target.get("first_played_at"), target.get("time_evidence", ""))
-            _project_replacement(snapshot, projected, item, replacement, target.get("merge_keys", []))
-            continue
-        if any(other_key != key and other_key not in target.get("merge_keys", []) and isinstance(other, dict)
-               and folio_record.origin_key(other.get("origin") or {}) == origin_id
-               for other_key, other in snapshot.items()):
-            item["reason"] = "相同播放身份已有记录，请先核对原始档案"
-            continue
-        try:
-            cache_key = (origin["media_source"], origin["media_id"], origin["episode_group"])
-            if cache_key not in media_cache:
-                media_cache[cache_key] = folio_media.load_playback_media(chain, origin, key)
-            media = media_cache[cache_key]
-            match = folio_media.resolve_tv_subject(chain, media, origin) if media else {
-                "resolved": False, "reason": "未取得匹配源身份的媒体详情",
-            }
-        except (folio_media.FolioLookupError, ValueError, TypeError, AttributeError) as err:
-            logger.warning(f"观影档案分季核验失败：{key}", exc_info=True)
-            match = {"resolved": False, "reason": f"媒体查询失败（{type(err).__name__}），原记录保持不变"}
-        item["evidence"] = {"season": match.get("facts") or {}, "candidates": match.get("checks") or []}
-        if not match.get("resolved"):
-            item["reason"] = match.get("reason") or "分季身份尚未核实"
-            continue
-        replacement = _replacement(record, origin, match)
-        replacement = folio_watch.restore_first_playback(replacement, target.get("first_played_at"), target.get("time_evidence", ""))
-        _project_replacement(snapshot, projected, item, replacement, target.get("merge_keys", []))
+        _preview_target(plugin, target, snapshot, projected, items, seen_keys, seen_origins,
+                        chain, media_cache, refresh_posters)
     ready = bool(items) and all(item["status"] != "unresolved" for item in items)
     plan_id = uuid.uuid4().hex
     with plugin._sync_lock:
@@ -270,3 +202,97 @@ def apply(plugin, plan_id: str) -> dict:
         }
         plan["receipt"] = receipt
         return receipt
+
+
+def _preview_poster(chain, record, verified, item, projected, key):
+    """仅为身份一致的已核验档案生成海报刷新投影。"""
+    if (not verified or record.get("media_source") != "douban"
+            or not record.get("subject_id")
+            or str(record.get("media_id")) != str(record["subject_id"])):
+        item["reason"] = "仅可刷新播放身份和豆瓣条目一致的已核验档案海报"
+        return
+    try:
+        poster = folio_media.load_subject_poster(chain, record["subject_id"])
+    except folio_media.FolioLookupError as err:
+        item["reason"] = str(err)
+        return
+    replacement = {**record, "poster_path": poster}
+    changed = replacement != record
+    item.update(status="ready" if changed else "unchanged", changed=changed, after=replacement,
+                evidence={"subject_id": record["subject_id"], "poster_path": poster,
+                          "poster_source": "douban"})
+    projected[key] = replacement
+    return
+
+
+def _preview_identity_match(chain, media_cache, origin, key):
+    """复用源媒体详情并核验目标分季，查询失败保留可解释证据。"""
+    try:
+        cache_key = (origin["media_source"], origin["media_id"], origin["episode_group"])
+        if cache_key not in media_cache:
+            media_cache[cache_key] = folio_media.load_playback_media(chain, origin, key)
+        media = media_cache[cache_key]
+        match = folio_media.resolve_tv_subject(chain, media, origin) if media else {
+            "resolved": False, "reason": "未取得匹配源身份的媒体详情",
+        }
+    except (folio_media.FolioLookupError, ValueError, TypeError, AttributeError) as err:
+        logger.warning(f"观影档案分季核验失败：{key}", exc_info=True)
+        match = {"resolved": False, "reason": f"媒体查询失败（{type(err).__name__}），原记录保持不变"}
+    return match
+
+
+def _preview_target(plugin, target, snapshot, projected, items, seen_keys, seen_origins,
+                    chain, media_cache, refresh_posters):
+    """生成一条修复目标的只读对照，保留重复身份与库内季保护。"""
+    key = target["key"]
+    origin = {name: target[name] for name in ("media_source", "media_id", "season", "episode_group")}
+    origin["type"] = "tv"
+    library_error = ""
+    if target.get("library_season"):
+        if target.get("mediaserver"):
+            origin["mediaserver"] = target["mediaserver"]
+        library = folio_library.load_season(plugin, origin, refresh=True)
+        if library:
+            origin = folio_library.bind_season(origin, library)
+        else:
+            library_error = "实际媒体库分季不可核验，保留原档案"
+    origin_id = folio_record.origin_key(origin)
+    if key in seen_keys or not origin_id or origin_id in seen_origins:
+        raise ValueError("修复目标包含重复记录或无效播放身份")
+    seen_keys.add(key)
+    seen_origins.add(origin_id)
+    record = snapshot.get(key)
+    item = {"key": key, "status": "unresolved", "changed": False, "reason": "",
+            "before": record if isinstance(record, dict) else None, "after": None}
+    items.append(item)
+    if not isinstance(record, dict):
+        item["reason"] = "原始记录不存在"
+        return
+    if library_error:
+        item["reason"] = library_error
+        return
+    verified = (record.get("identity_status") == "verified"
+                and folio_record.origin_key(record.get("origin") or {}) == origin_id
+                and (not target.get("library_season")
+                     or (record.get("identity_scope") == "library_season"
+                         and record.get("origin", {}).get("library_season") == origin.get("library_season"))))
+    if refresh_posters:
+        _preview_poster(chain, record, verified, item, projected, key)
+        return
+    if verified:
+        replacement = folio_watch.restore_first_playback(record, target.get("first_played_at"), target.get("time_evidence", ""))
+        _project_replacement(snapshot, projected, item, replacement, target.get("merge_keys", []))
+        return
+    if any(other_key != key and other_key not in target.get("merge_keys", []) and isinstance(other, dict)
+           and folio_record.origin_key(other.get("origin") or {}) == origin_id
+           for other_key, other in snapshot.items()):
+        item["reason"] = "相同播放身份已有记录，请先核对原始档案"
+        return
+    match = _preview_identity_match(chain, media_cache, origin, key)
+    item["evidence"] = {"season": match.get("facts") or {}, "candidates": match.get("checks") or []}
+    if not match.get("resolved"):
+        item["reason"] = match.get("reason") or "分季身份尚未核实"
+        return
+    replacement = _replacement(record, origin, match)
+    replacement = folio_watch.restore_first_playback(replacement, target.get("first_played_at"), target.get("time_evidence", ""))
+    _project_replacement(snapshot, projected, item, replacement, target.get("merge_keys", []))

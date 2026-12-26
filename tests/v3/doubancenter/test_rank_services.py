@@ -2,12 +2,17 @@
 
 from types import SimpleNamespace
 
+import pytest
+from fastapi import HTTPException
+
+from app.plugins.doubancenter.controller import api as api_controller
 from app.schemas.types import MediaType
 
 from app.plugins.doubancenter.service import rank_recognition
 from app.plugins.doubancenter.service import rank_refresh
 from app.plugins.doubancenter.service import rank_snapshot
 from app.plugins.doubancenter.service import rank_subscription
+from app.plugins.doubancenter.service import lifecycle
 
 
 def test_rank_snapshot_preserves_observation_state(monkeypatch):
@@ -269,3 +274,39 @@ def test_refresh_then_subscribe_passes_recognized_snapshots():
     assert observed["limit_by_rank"] == {"hot": 5}
     assert observed["with_snapshots"] is True
     assert observed["snapshots"]["hot"]["items"][0]["entry"]["title"] == "条目"
+
+
+@pytest.mark.parametrize(
+    ("error_type", "raise_errors"),
+    [(RuntimeError, True), (lifecycle.RunStopped, False)],
+)
+def test_rank_refresh_propagates_requested_failure_and_run_stop(monkeypatch, error_type, raise_errors):
+    """显式失败和生命周期取消不能变成空的成功刷新结果。"""
+    monkeypatch.setattr(rank_refresh.time, "sleep", lambda *_: None)
+    monkeypatch.setattr(rank_refresh.utils, "normalize_rss_domain", lambda value: value)
+    monkeypatch.setattr(rank_refresh.rss_adapter, "build_rsshub_url", lambda *_args: "https://rss.test/list")
+
+    def fail_fetch(*_args):
+        raise error_type("refresh failed")
+
+    with pytest.raises(error_type, match="refresh failed"):
+        rank_refresh.refresh_rank_data(
+            SimpleNamespace(_rsshub_domain="https://rss.test"),
+            ranks=[{"key": "hot", "name": "热门", "route": "/hot", "coming": False}],
+            rank_enabled=lambda *_: True,
+            fetch_coming=fail_fetch,
+            fetch_general=fail_fetch,
+            merge_items=lambda *_args, **_kwargs: [],
+            dashboard_items=lambda *_args, **_kwargs: [],
+            raise_errors=raise_errors,
+        )
+
+
+@pytest.mark.parametrize(("error", "status"), [(RuntimeError("network"), 500), (lifecycle.RunStopped("stopped"), 409)])
+def test_refresh_rss_api_surfaces_refresh_errors(monkeypatch, error, status):
+    """RSS 刷新失败映射为 HTTP 错误，停止代次映射为冲突响应。"""
+    plugin = SimpleNamespace(_dashboard_rank_keys=None)
+    monkeypatch.setattr(api_controller.feed, "refresh_rank_data", lambda *_args, **_kwargs: (_ for _ in ()).throw(error))
+    with pytest.raises(HTTPException) as raised:
+        api_controller.api_refresh_rss(plugin)
+    assert raised.value.status_code == status

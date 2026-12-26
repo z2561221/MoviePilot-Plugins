@@ -1,5 +1,5 @@
 """
-DoubanCenter v3.0.21 - MoviePilot V3 本地插件
+DoubanCenter v3.1.0 - MoviePilot V3 本地插件
 整合：榜单订阅 + 豆瓣时间 + 仪表盘双面板
 """
 from pathlib import Path
@@ -23,7 +23,8 @@ from .model.config import (
     default_config,
     normalize_rank_configs,
 )
-from .model.frontend_assets import federation_assets_path
+from .adapter.frontend_assets import federation_assets_path
+from .model.notification_types import build_notification_types
 from .model.runtime import RuntimeOwner
 from .service import dashboard as dash
 from .service import folio as _folio_module
@@ -40,14 +41,19 @@ class DoubanCenter(RuntimeOwner, _PluginBase):
 
     plugin_name = "豆瓣中心"
     plugin_desc = "「未来道具研究所」出品 · EL PSY CONGROO！"
-    plugin_icon = "douban.png"
-    plugin_color = "#2E7D32"
-    plugin_version = "3.0.22"
+    plugin_icon = "https://raw.githubusercontent.com/z2561221/MoviePilot-Plugins/main/icons/doubancenter.png?v=3"
+    plugin_color = "#16A34A"
+    plugin_version = "3.1.0"
     plugin_author = "Kurisu"
     author_url = "https://github.com/z2561221"
     plugin_config_prefix = "doubancenter_"
     plugin_order = 14
     auth_level = 1
+
+    @staticmethod
+    def get_notification_types():
+        """委托纯模型提供通知模板类型，兼容不支持结构化通知的旧宿主。"""
+        return build_notification_types()
 
     def __init__(self, *args, **kwargs):
         """建立当前插件实例独享的配置和运行状态。"""
@@ -209,6 +215,10 @@ class DoubanCenter(RuntimeOwner, _PluginBase):
     def __update_config(self):
         self.update_config(self.__current_config())
 
+    def persist_config(self):
+        """通过公开入口保存当前完整配置。"""
+        self.__update_config()
+
     def get_widgets(self):
         """返回只读桌面小组件目录。"""
         from .widgets import get_widgets
@@ -237,9 +247,9 @@ class DoubanCenter(RuntimeOwner, _PluginBase):
         """返回插件对外开放的 API 路由定义。"""
         return api_controller.get_api(self)
 
-    def api_folio_data(self, raw: bool = False):
+    def api_folio_data(self, raw: bool = False, all_months: bool = False):
         """返回豆瓣时间数据。"""
-        return api_controller.api_folio_data(self, raw=raw)
+        return api_controller.api_folio_data(self, raw=raw, all_months=all_months)
 
     def api_folio_repair_preview(self, request: api_schemas.FolioRepairPreviewRequest):
         """预览观影档案的分季身份修正。"""
@@ -261,9 +271,9 @@ class DoubanCenter(RuntimeOwner, _PluginBase):
         """返回前端配置选项和当前配置。"""
         return api_controller.api_config(self)
 
-    def api_rank_history(self):
+    def api_rank_history(self, scope: str = "dashboard", limit: int = 0):
         """返回榜单历史快照。"""
-        return api_controller.api_rank_history(self)
+        return api_controller.api_rank_history(self, scope=scope, limit=limit)
 
     def api_resolve_media(
         self,
@@ -360,6 +370,14 @@ class DoubanCenter(RuntimeOwner, _PluginBase):
     def api_delete_observation(self, unique="", rank_key="", title=""):
         """删除指定观察记录。"""
         return api_controller.api_delete_observation(self, unique=unique, rank_key=rank_key, title=title)
+
+    def api_promote_observation(self, unique: str = "", rank_key: str = "", title: str = ""):
+        """提前订阅并收束指定观察记录。"""
+        return api_controller.api_promote_observation(self, unique=unique, rank_key=rank_key, title=title)
+
+    def api_blacklist_observation(self, unique: str = "", rank_key: str = "", title: str = "", keyword: str = ""):
+        """将关键词加入黑名单并归档指定观察记录。"""
+        return api_controller.api_blacklist_observation(self, unique=unique, rank_key=rank_key, title=title, keyword=keyword)
 
     def api_delete_anti_cheat_log(self, time="", title="", reason=""):
         """删除指定反作弊日志。"""

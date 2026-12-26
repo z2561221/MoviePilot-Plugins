@@ -18,9 +18,9 @@ DETAIL_OVERFLOW_REASON = "超过详情页显示上限归档"
 BLACKLIST_REASON = "黑名拦截"
 LEGACY_BLACKLIST_REASON = "黑名单关键词"
 BLACKLIST_SOURCE_NAME = "黑名拦截"
-OBSERVATION_SOURCE_NAME = "观察日志"
+OBSERVATION_SOURCE_NAME = "待定日志"
 OBSERVATION_COMPLETED_SOURCE = "observation_completed"
-OBSERVATION_QUEUE_SOURCE_NAME = "观察队列"
+OBSERVATION_QUEUE_SOURCE_NAME = "订阅待定"
 SUBSCRIBE_HISTORY_SOURCE_NAME = "订阅历史"
 OBSERVATION_START_REASON = "开始观察"
 OBSERVATION_WAIT_REASON = "继续观察"
@@ -61,8 +61,8 @@ def observation_display_status(record: dict) -> str:
     elapsed = (record or {}).get("elapsed_days")
     total = (record or {}).get("observe_days")
     if elapsed not in (None, "") and total not in (None, ""):
-        return f"观察 {elapsed} / {total} 天"
-    return normalize_reason((record or {}).get("reason") or "") or "观察中"
+        return f"待定期 {elapsed} / {total} 天"
+    return normalize_reason((record or {}).get("reason") or "") or "待定中"
 
 
 def normalize_archive_item(archive: dict) -> dict:
@@ -380,6 +380,18 @@ def paginate_archive_records(plugin, page: int = 1, page_size: int = 20) -> dict
 
 @lifecycle.rank_locked
 def restore_archive_record(
+    plugin,
+    archive_id: str,
+    same_record_checker: Callable[[dict, str, str, str, Any], bool],
+) -> dict:
+    """先保存恢复目标，再移除归档；共享订阅历史时与创建订阅串行。"""
+    from .subscription import subscription_lock
+
+    with subscription_lock(plugin):
+        return _restore_archive_record_locked(plugin, archive_id, same_record_checker)
+
+
+def _restore_archive_record_locked(
     plugin,
     archive_id: str,
     same_record_checker: Callable[[dict, str, str, str, Any], bool],

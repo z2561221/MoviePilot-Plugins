@@ -271,7 +271,8 @@ def test_movie_sync_retains_resolved_poster_and_skips_season_lookup(monkeypatch,
         "鬼灭之刃：无限城篇", "36524559", "" if from_detail else poster,
     ))
     monkeypatch.setattr(folio, "_load_douban_media", lambda *args: {"pic": {"large": poster}})
-    monkeypatch.setattr(folio, "_send_folio_notification", lambda *args: None)
+    notification = []
+    monkeypatch.setattr(folio, "_send_folio_notification", lambda _plugin, success, **fields: notification.append((success, fields)))
 
     def unexpected_lookup(*args, **kwargs):
         raise AssertionError("电影已有海报，不应查询季信息或额外识别")
@@ -283,6 +284,7 @@ def test_movie_sync_retains_resolved_poster_and_skips_season_lookup(monkeypatch,
     saved = next(iter(records.values()))
     assert saved["poster_path"] == poster
     assert saved["origin"]["mediaserver"] == origin["mediaserver"]
+    assert notification == [(True, {"title": "鬼灭之刃：无限城篇", "media_type": "电影", "watch_status": "collect"})]
 
 
 def test_cache_is_instance_scoped_and_refreshes_changed_image_tags(library, monkeypatch):

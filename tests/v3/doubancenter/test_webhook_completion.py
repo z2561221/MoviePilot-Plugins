@@ -199,3 +199,46 @@ def test_unknown_library_season_does_not_guess_completion(playback_lab, monkeypa
     assert calls == []
     waiting = next(iter(plugin.data["folio_wait"].values()))
     assert waiting["status"] == "do" and waiting["identity_status"] == "unresolved"
+
+
+def test_movie_start_stays_watching_until_confirmed_completion(monkeypatch):
+    """电影开始事件写入在看，完播事件升级看过，重复完播不重写。"""
+    plugin = FolioPlugin()
+    plugin._enabled = plugin._folio_enabled = True
+    plugin._folio_user = "tester"
+    plugin._folio_exclude = ""
+    monkeypatch.setattr(folio, "check_cookie_periodically", lambda *_args: None)
+    calls = []
+    media = SimpleNamespace(
+        title="测试电影", media_source="themoviedb", media_id="123", tmdb_id=123,
+    )
+    monkeypatch.setattr(folio, "_event_media_identity", lambda _event: ("themoviedb", "123"))
+    monkeypatch.setattr(folio, "_recognize_media", lambda *args, **kwargs: media)
+    monkeypatch.setattr(folio_library, "playback_context", lambda _event: {"server": "lab", "item_id": "movie-1"})
+
+    def sync(_plugin, _title, status, _item_type, processed, _media, *, origin):
+        calls.append(status)
+        key = folio_record.origin_key(origin)
+        previous = processed.get(key) or {}
+        processed[key] = {**previous, "origin": origin, "watch_status": status}
+        storage.save_folio_data(_plugin, processed)
+        return True
+
+    monkeypatch.setattr(folio, "_sync_to_douban", sync)
+
+    def movie_event(name, *, complete=False):
+        payload = {"Item": {"Type": "Movie", "Id": "movie-1"}}
+        if complete:
+            payload["PlaybackInfo"] = {"PlayedToCompletion": True}
+        return _event(
+            name, payload=payload, item_name="测试电影", item_type="MOV",
+            media_type="Movie", item_path="/movies/test.mkv",
+            server_name="lab", item_id="movie-1",
+        )
+
+    _dispatch(plugin, movie_event("playback.start"))
+    assert calls == ["do"]
+    _dispatch(plugin, movie_event("playback.stop", complete=True))
+    _dispatch(plugin, movie_event("playback.stop", complete=True))
+    assert calls == ["do", "collect"]
+    assert next(iter(plugin.data["folio_data"].values()))["watch_status"] == "collect"

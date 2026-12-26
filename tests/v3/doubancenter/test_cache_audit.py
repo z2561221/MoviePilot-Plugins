@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 from app.plugins.doubancenter import DoubanCenter
 from app.plugins.doubancenter.adapter import folio_library
+from app.plugins.doubancenter.model import runtime
 from app.plugins.doubancenter.service import lifecycle
 
 
@@ -63,7 +64,7 @@ def _reader(monkeypatch, plugin, kind, io_hook=lambda: None):
 
 def _publication_site(kind):
     """定位真实赋值行；兼容修复前后的实现，用普通线程trace确定性交错。"""
-    publish = getattr(lifecycle, "publish_cache", None)
+    publish = getattr(runtime, "publish_cache", None)
     if publish is not None:
         function = publish
         source, first = inspect.getsourcelines(function)

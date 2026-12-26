@@ -3,7 +3,7 @@ DoubanCenter - 仪表盘模块
 """
 from typing import Any, Optional
 
-from app.chain.media import MediaChain
+from ..adapter.host_media import MediaChain
 from app.schemas.types import MediaType
 from app.sdk.media import MetaInfo
 
@@ -19,6 +19,7 @@ from . import dashboard_rank_subscription as dashboard_rank_subscription_service
 from . import dashboard_stats as dashboard_stats_service
 from . import dashboard_subscribe_history as dashboard_subscribe_history_service
 from . import observation as observation_service
+from . import observation_decision
 
 DETAIL_SECTION_LIMIT = 5
 
@@ -104,12 +105,14 @@ def api_config(self):
     }
 
 
-def api_rank_history(self):
+def api_rank_history(self, scope: str = "dashboard", limit: int = 0):
     """返回前端使用的榜单历史快照。"""
     from .rank_pipeline import get_dashboard_rank_items
     return dashboard_rank_history_service.build_rank_history_response(
         self,
         lambda plugin, rank_key, limit=5: get_dashboard_rank_items(plugin, rank_key, limit=limit),
+        limit=limit or (30 if scope == "discovery" else 5),
+        scope=scope,
     )
 
 
@@ -292,6 +295,24 @@ def api_delete_observation(self, unique: str = "", rank_key: str = "", title: st
     )
 
 
+def api_promote_observation(self, unique: str = "", rank_key: str = "", title: str = ""):
+    """把提前订阅决策交给串行观察服务。"""
+    from .rank_pipeline import get_rank_definitions, get_rank_history_by_key
+    return observation_decision.promote_observation(
+        self, unique=unique, rank_key=rank_key, title=title, ranks=get_rank_definitions(self),
+        rank_history_reader=get_rank_history_by_key, subscribe_callback=api_subscribe_from_rank,
+    )
+
+
+def api_blacklist_observation(self, unique: str = "", rank_key: str = "", title: str = "", keyword: str = ""):
+    """把手动黑名单决策交给串行观察服务。"""
+    from .rank_pipeline import get_rank_definitions, get_rank_history_by_key
+    return observation_decision.blacklist_observation(
+        self, unique=unique, rank_key=rank_key, title=title, keyword=keyword, ranks=get_rank_definitions(self),
+        rank_history_reader=get_rank_history_by_key, archive_record_callback=_archive_record,
+    )
+
+
 def _finished_observation_titles(self) -> set:
     """收集已经结束观察的条目标题，用于清理观察日志。"""
     records = storage.read_subscribe_records(self)
@@ -379,8 +400,10 @@ def api_delete_anti_cheat_log(self, time: str = "", title: str = "", reason: str
     )
 
 
-def api_folio_data(self, raw: bool = False):
+def api_folio_data(self, raw: bool = False, all_months: bool = False):
     """适配控制层的self命名参数，业务委托给时间线服务。"""
+    if all_months:
+        return dashboard_folio_service.get_folio_data(self, raw=raw, all_months=True)
     return dashboard_folio_service.get_folio_data(self, raw=raw)
 
 

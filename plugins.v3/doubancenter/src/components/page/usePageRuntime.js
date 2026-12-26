@@ -5,10 +5,11 @@ import { sourceDescriptor } from '../source'
 import { useRankMediaActions } from '../useRankMediaActions'
 import { useRankDialog } from '../useRankDialog'
 import { useRequestScope } from '../useRequestScope'
+import { observationProgress, radarLetters } from '../mediaPresentation'
 
 const INITIAL_LOAD_TIMEOUT_MS = 8000
 
-export function usePageRuntime({ api, pluginId, nativeSubscribe, hostSdk = () => null }) {
+export function usePageRuntime({ api, pluginId, nativeSubscribe, hostSdk = () => null, canManage = () => false }) {
   const loading = ref(false)
   const stats = ref(null)
   const historyData = ref({ items: [], total: 0, page: 1, page_size: 20, total_pages: 0 })
@@ -24,6 +25,12 @@ export function usePageRuntime({ api, pluginId, nativeSubscribe, hostSdk = () =>
   const actionMessage = ref('')
   const actionOk = ref(true)
   const loadError = ref('')
+  const onlyUnsubscribed = ref(false)
+  const blacklistDialog = ref(false)
+  const blacklistKeyword = ref('')
+  const blacklistTarget = ref(null)
+  const archiveDeleteDialog = ref(false)
+  const archiveDeleteTarget = ref(null)
   const { dialogItem, showDialog, dialogResolving, dialogResolveError, dialogResolveToken, showActionDialog } = useRankDialog({
     requestScope: () => requestScope,
     resolveRankMedia: (...args) => resolveRankMedia(...args),
@@ -46,6 +53,11 @@ export function usePageRuntime({ api, pluginId, nativeSubscribe, hostSdk = () =>
     historyData.value = { items: [], total: 0, page: 1, page_size: 20, total_pages: 0 }
     pendingObservations.value = []
     rankHistory.value = {}
+    blacklistDialog.value = false
+    blacklistKeyword.value = ''
+    blacklistTarget.value = null
+    archiveDeleteDialog.value = false
+    archiveDeleteTarget.value = null
   }, loadAll)
 
 
@@ -71,7 +83,11 @@ export function usePageRuntime({ api, pluginId, nativeSubscribe, hostSdk = () =>
 
   function rankChipStyle(key) {
     const color = rankColorOf(key)
-    return { color, backgroundColor: `${color}1f`, borderColor: `${color}73` }
+    return { color, backgroundColor: `color-mix(in srgb, ${color} 12%, transparent)`, borderColor: `color-mix(in srgb, ${color} 35%, transparent)` }
+  }
+
+  function visibleRankItems(items) {
+    return (items || []).filter(item => !onlyUnsubscribed.value || !(item.is_subscribed || item.in_library)).slice(0, 5)
   }
 
   function rowKey(prefix, item, index) {
@@ -157,14 +173,14 @@ export function usePageRuntime({ api, pluginId, nativeSubscribe, hostSdk = () =>
         path: `subscribe_history?page=${historyData.value.page}&page_size=${historyData.value.page_size}`,
         apply: value => { if (value) historyData.value = value },
       },
-      { label: '观察日志', path: 'anti_cheat_logs', apply: value => {
+      { label: '待定日志', path: 'anti_cheat_logs', apply: value => {
         if (value) {
           const logs = Array.isArray(value) ? value : []
           cheatLogs.value = logs.filter(log => !log || !['黑名拦截', '黑名单关键词'].includes(log.reason)).slice(-5)
           blacklistEntries.value = logs.filter(log => log && ['黑名拦截', '黑名单关键词'].includes(log.reason)).slice().reverse().slice(0, 5)
         }
       } },
-      { label: '观察队列', path: 'pending_observations', apply: value => { if (value) pendingObservations.value = value } },
+      { label: '订阅待定', path: 'pending_observations', apply: value => { if (value) pendingObservations.value = value } },
       { label: '榜单快照', path: 'rank_history', apply: value => { if (value) rankHistory.value = value } },
       { label: '运行配置', path: 'config', apply: value => {
         if (value) {
@@ -238,7 +254,7 @@ export function usePageRuntime({ api, pluginId, nativeSubscribe, hostSdk = () =>
   }
 
   async function runDelete(path, body, key, successText) {
-    if (actionKey.value || !requestScope.isActive()) return
+    if (!canManage() || actionKey.value || !requestScope.isActive()) return false
     const current = requestScope.capture()
     actionKey.value = key
     actionMessage.value = ''
@@ -249,8 +265,11 @@ export function usePageRuntime({ api, pluginId, nativeSubscribe, hostSdk = () =>
       if (!current()) return
       actionOk.value = !!response?.success
       actionMessage.value = response?.message || (actionOk.value ? successText : '操作失败')
+      if (!actionOk.value) return false
+      if (path === 'blacklist_observation') blacklistDialog.value = false
       if (archivePage.value) await loadArchive()
       else await loadAll()
+      return current()
     } catch (error) {
       if (!current() || isApiRequestCancellation(error)) return
       actionOk.value = false
@@ -261,7 +280,24 @@ export function usePageRuntime({ api, pluginId, nativeSubscribe, hostSdk = () =>
   }
 
   async function deleteObservation(item, index) {
-    await runDelete('delete_observation', { unique: item?.unique || '', rank_key: item?.rank_key || '', title: item?.title || '' }, rowKey('obs', item, index), '已删除观察条目')
+    await runDelete('delete_observation', { unique: item?.unique || '', rank_key: item?.rank_key || '', title: item?.title || '' }, rowKey('obs', item, index), '已删除待定条目')
+  }
+
+  async function promoteObservation(item, index) {
+    await runDelete('promote_observation', { unique: item?.unique || '', rank_key: item?.rank_key || '', title: item?.title || '' }, rowKey('obs-promote', item, index), '已提前订阅')
+  }
+
+  function openBlacklistDialog(item, index) {
+    if (!canManage() || actionKey.value || !requestScope.isActive()) return
+    blacklistTarget.value = { item, index }
+    blacklistKeyword.value = item?.title || ''
+    blacklistDialog.value = true
+  }
+
+  async function confirmBlacklistObservation() {
+    if (!blacklistTarget.value || !blacklistKeyword.value.trim()) return
+    const { item, index } = blacklistTarget.value
+    await runDelete('blacklist_observation', { unique: item?.unique || '', rank_key: item?.rank_key || '', title: item?.title || '', keyword: blacklistKeyword.value.trim() }, rowKey('obs-blacklist', item, index), '已加入黑名单')
   }
 
   async function deleteSubscribeHistory(item, index) {
@@ -275,15 +311,33 @@ export function usePageRuntime({ api, pluginId, nativeSubscribe, hostSdk = () =>
   }
 
   async function deleteAntiCheatLog(item, index) {
-    await runDelete('delete_anti_cheat_log', { time: item?.time || '', title: item?.title || '', reason: item?.reason || '' }, rowKey('log', item, index), '已删除观察日志')
+    await runDelete('delete_anti_cheat_log', { time: item?.time || '', title: item?.title || '', reason: item?.reason || '' }, rowKey('log', item, index), '已删除待定日志')
   }
 
   async function restoreArchive(item, index) {
     await runDelete('restore_archive', { archive_id: item?.id || '' }, rowKey('archive-restore', item, index), '已恢复归档记录')
   }
 
+  function requestDeleteArchive(item, index) {
+    if (!canManage() || actionKey.value || !requestScope.isActive()) return
+    archiveDeleteTarget.value = { item, index }
+    archiveDeleteDialog.value = true
+  }
+
+  function cancelDeleteArchive() {
+    archiveDeleteDialog.value = false
+    archiveDeleteTarget.value = null
+  }
+
+  async function confirmDeleteArchive() {
+    const target = archiveDeleteTarget.value
+    if (!target || !canManage() || actionKey.value || !requestScope.isActive()) return false
+    cancelDeleteArchive()
+    return await deleteArchive(target.item, target.index)
+  }
+
   async function deleteArchive(item, index) {
-    await runDelete('delete_archive', { archive_id: item?.id || '' }, rowKey('archive-delete', item, index), '已删除归档记录')
+    return await runDelete('delete_archive', { archive_id: item?.id || '' }, rowKey('archive-delete', item, index), '已删除归档记录')
   }
 
 
@@ -384,6 +438,9 @@ export function usePageRuntime({ api, pluginId, nativeSubscribe, hostSdk = () =>
   }
 
   return reactive({
+    onlyUnsubscribed, visibleRankItems, radarLetters, observationProgress, canManage,
+    promoteObservation, blacklistDialog, blacklistKeyword, blacklistTarget, openBlacklistDialog, confirmBlacklistObservation,
+    archiveDeleteDialog, archiveDeleteTarget, requestDeleteArchive, cancelDeleteArchive, confirmDeleteArchive,
     loading, stats, historyData, archiveData, archivePage, cheatLogs, pendingObservations,
     rankHistory, blacklistKeywords, blacklistEntries, actionKey, actionMessage, actionOk,
     loadError, dialogItem, showDialog, dialogResolving, dialogResolveError,

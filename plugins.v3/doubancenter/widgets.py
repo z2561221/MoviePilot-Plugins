@@ -6,7 +6,7 @@ from time import strftime, strptime
 def get_widgets():
     """声明订阅记录摘要。"""
     return [{"key": "main", "name": "豆瓣订阅记录", "kind": "metrics",
-             "description": "已保存的订阅及观察日志数量与最近订阅"}]
+             "description": "已保存的订阅及待定日志数量与最近订阅"}]
 
 
 def _records(plugin, key):
@@ -34,11 +34,11 @@ def get_widget_data(plugin, key=""):
     payload = {"kind": "metrics", "title": "豆瓣中心",
                "subtitle": "已保存记录，非当前全部订阅", "metrics": [], "items": []}
     if not records and not logs:
-        payload["subtitle"] = "尚无已保存的订阅或观察日志"
+        payload["subtitle"] = "尚无已保存的订阅或待定日志"
         return payload
     payload["metrics"] = [
         {"id": "subscriptions", "label": "订阅记录", "value": str(len(records))},
-        {"id": "observations", "label": "观察日志", "value": str(len(logs))},
+        {"id": "observations", "label": "待定日志", "value": str(len(logs))},
     ]
     recent = sorted(records, key=lambda item: _date(item.get("time")), reverse=True)[:5]
     for index, item in enumerate(recent):

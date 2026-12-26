@@ -59,7 +59,7 @@ async function load(file) {
   const vueModule = new vm.SyntheticModule(Object.keys(vue), function () {
     for (const [key, value] of Object.entries(vue)) this.setExport(key, value)
   }, { context })
-  async function read(file) {
+  function read(file) {
     if (cache.has(file)) return cache.get(file)
     let code = fs.readFileSync(file, 'utf8')
     if (file.endsWith('.vue')) {
@@ -68,20 +68,27 @@ async function load(file) {
     }
     const module = new vm.SourceTextModule(code, { context, identifier: file })
     cache.set(file, module)
-    await module.link(async (name, parent) => {
-      if (name === 'vue') return vueModule
-      let target = path.resolve(path.dirname(parent.identifier), name)
-      if (!path.extname(target)) target += '.js'
-      return read(target)
-    })
     return module
   }
-  const module = await read(path.join(root, 'src/components', file))
+  const module = read(path.join(root, 'src/components', file))
+  // Let VM link the complete graph once, including shared panel composables.
+  await module.link((name, parent) => {
+    if (name === 'vue') return vueModule
+    let target = path.resolve(path.dirname(parent.identifier), name)
+    if (!path.extname(target)) target += '.js'
+    return read(target)
+  })
   await module.evaluate()
   return module.namespace
 }
 
 async function mount(file, props, { keepAlive = false } = {}) {
+  // Authorize the maintenance scenarios without mixing permission probes into
+  // their deferred data reads. Permission denial has separate regressions.
+  if (props.api) {
+    const get = props.api.get?.bind(props.api)
+    props.api = { ...props.api, get: url => url.endsWith('/permissions') ? Promise.resolve(ok({ can_manage: true })) : get?.(url) }
+  }
   const module = await load(file)
   let state
   const component = { ...module.default, setup(props, context) {
@@ -113,7 +120,7 @@ test('删除旧实例的回执不回写、不刷新新实例且不清除新操�
   const id = vue.ref('DoubanCenter'), pending = [], reads = []
   const api = { post: () => new Promise(resolve => pending.push(resolve)), get: url => { reads.push(url); return Promise.resolve(ok(null)) } }
   const scope = vue.effectScope()
-  const page = scope.run(() => usePageRuntime({ api: () => api, pluginId: () => id.value, nativeSubscribe: () => null }))
+  const page = scope.run(() => usePageRuntime({ api: () => api, pluginId: () => id.value, nativeSubscribe: () => null, canManage: () => true }))
   try {
     const old = page.deleteArchive({ id: 'old' }, 0)
     id.value = 'DoubanCenterClone'

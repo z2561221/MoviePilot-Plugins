@@ -2,7 +2,7 @@
 
 import datetime
 
-from app.chain.media import MediaChain
+from ..adapter.host_media import MediaChain
 from app.schemas.types import MediaSource, MediaType
 from app.sdk.logging import logger
 from app.sdk.media import MetaInfo
@@ -108,8 +108,9 @@ def run_wish_sync(self, api=None, request_get=None) -> None:
     state["initialized"] = True
     if not state.get("baseline_at"):
         state["baseline_at"] = now
-    storage.save_folio_wish_seen(self, seen)
+    # 先持久化待处理项；若重载恰好打断后续写入，下一轮仍能从队列补齐 seen。
     storage.save_folio_wish_queue(self, queue)
+    storage.save_folio_wish_seen(self, seen)
     storage.save_folio_wish_failed(self, failed)
     storage.save_folio_wish_state(self, state)
     logger.info(

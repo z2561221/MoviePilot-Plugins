@@ -1,5 +1,5 @@
-import { computed, nextTick, reactive, ref, watch } from 'vue'
-import { getPluginApi } from '../api'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { getPluginApi, getPluginConfig, isApiRequestCancellation } from '../api'
 import { useRequestScope } from '../useRequestScope'
 
 const defaults = {
@@ -71,7 +71,7 @@ const subTabs = {
   rank: [
     { key: 'basic', title: '基础设置', icon: 'mdi-tune-variant' },
     { key: 'list', title: '榜单列表', icon: 'mdi-format-list-bulleted' },
-    { key: 'filter', title: '订阅观察', icon: 'mdi-shield-search' },
+    { key: 'filter', title: '订阅待定', icon: 'mdi-shield-search' },
   ],
   folio: [
     { key: 'wish', title: '同步想看', icon: 'mdi-heart-plus-outline' },
@@ -107,6 +107,8 @@ function validCustomRoute(route) {
 }
 
 export function useConfigForm({ api, pluginId, initialConfig, emit, hostSdk = () => null }) {
+  let configEpoch = 0
+  let baseline = {}
   let overviewEpoch = 0
   let notificationOptionsEpoch = 0
   const form = reactive({})
@@ -114,6 +116,8 @@ export function useConfigForm({ api, pluginId, initialConfig, emit, hostSdk = ()
   const activeSub = ref('overview')
   const overview = ref(null)
   const loadingOverview = ref(false)
+  const loadingConfig = ref(false)
+  const configError = ref('')
   const notificationTypeOptions = ref([{ title: '插件', value: 'Plugin' }])
   const customRankError = ref('')
   const expandedRankKeys = ref(new Set())
@@ -139,6 +143,7 @@ export function useConfigForm({ api, pluginId, initialConfig, emit, hostSdk = ()
     return [
       {
         title: '榜单订阅',
+        main: 'rank', sub: 'list',
         icon: 'mdi-rss',
         color: cards.rss?.enabled ? 'success' : 'warning',
         value: `${cards.rss?.enabled || 0}/${cards.rss?.total || rankDefs.value.length}`,
@@ -146,20 +151,23 @@ export function useConfigForm({ api, pluginId, initialConfig, emit, hostSdk = ()
       },
       {
         title: '订阅记录',
+        main: 'rank', sub: 'basic',
         icon: 'mdi-playlist-check',
         color: cards.subscribe?.enabled ? 'primary' : 'default',
         value: `${cards.subscribe?.total || 0} 条`,
         desc: `本月新增 ${cards.subscribe?.month_new || 0} 条`,
       },
       {
-        title: '归档治理',
+        title: '订阅待定',
+        main: 'rank', sub: 'filter',
         icon: 'mdi-shield-check-outline',
         color: cards.observe?.pending ? 'warning' : 'success',
-        value: `${cards.observe?.pending || 0} 待观察`,
-        desc: `观察期 ${cards.observe?.days || 0} 天，已忽略 ${cards.observe?.ignored || 0}`,
+        value: `${cards.observe?.pending || 0} 条待定`,
+        desc: `待定期 ${cards.observe?.days || 0} 天，已忽略 ${cards.observe?.ignored || 0}`,
       },
       {
         title: '豆瓣时间',
+        main: 'folio', sub: 'sync',
         icon: 'mdi-book-clock-outline',
         color: cards.folio?.enabled ? 'success' : 'default',
         value: `${cards.folio?.items || 0} 条`,
@@ -275,8 +283,12 @@ export function useConfigForm({ api, pluginId, initialConfig, emit, hostSdk = ()
       activeSub.value = 'list'
       return
     }
+    // A submitted draft supersedes every earlier read, even before host readback.
+    configEpoch += 1
+    loadingConfig.value = false
+    baseline = cloneConfig(form)
     emit('save', {
-      ...form,
+      ...cloneConfig(form),
       custom_ranks: (form.custom_ranks || []).map(rank => ({
         key: String(rank.key || '').trim(),
         name: String(rank.name || '').trim(),
@@ -303,6 +315,48 @@ export function useConfigForm({ api, pluginId, initialConfig, emit, hostSdk = ()
     activeMain.value = key
     activeSub.value = subTabs[key]?.[0]?.key || ''
     if (key === 'rank') loadNotificationOptions()
+  }
+
+  function navigateTo(main, sub) {
+    if (!mainTabs.some(item => item.key === main)) return
+    selectMain(main)
+    if (subTabs[main]?.some(item => item.key === sub)) activeSub.value = sub
+  }
+
+  // Three-way merge protects edited leaves (including nested rank fields); arrays
+  // remain atomic so a remote read cannot undo a selection or a custom-rank edit.
+  function mergeDraft(current, previous, incoming) {
+    if (isPlainObject(current) && isPlainObject(previous) && isPlainObject(incoming)) {
+      return Object.fromEntries([...new Set([...Object.keys(current), ...Object.keys(incoming)])]
+        .map(key => [key, mergeDraft(current[key], previous[key], incoming[key])])
+        .filter(([, value]) => value !== undefined))
+    }
+    return JSON.stringify(current) !== JSON.stringify(previous) ? current : incoming
+  }
+
+  function applyConfig(value, reset = false) {
+    const incoming = normalizeInitialConfig(value)
+    const next = reset ? incoming : mergeDraft(cloneConfig(form), baseline, incoming)
+    Object.keys(form).forEach(key => delete form[key])
+    Object.assign(form, next)
+    baseline = cloneConfig(incoming)
+  }
+
+  async function loadSavedConfig() {
+    if (!requestScope.isActive() || (!hostSdk() && typeof initialConfig()?.enabled === 'boolean')) return
+    const owner = requestScope.capture()
+    const epoch = ++configEpoch
+    const current = () => owner() && epoch === configEpoch
+    loadingConfig.value = true
+    configError.value = ''
+    try {
+      const value = await getPluginConfig(api(), pluginId())
+      if (current()) applyConfig(value)
+    } catch (error) {
+      if (current() && !isApiRequestCancellation(error)) configError.value = error?.message || '配置读取失败'
+    } finally {
+      if (current()) loadingConfig.value = false
+    }
   }
 
   async function loadNotificationOptions() {
@@ -343,18 +397,25 @@ export function useConfigForm({ api, pluginId, initialConfig, emit, hostSdk = ()
   }
 
   const requestScope = useRequestScope(() => [pluginId(), api(), hostSdk()], () => {
+    configEpoch += 1
+    loadingConfig.value = false
     overviewEpoch += 1
     notificationOptionsEpoch += 1
     notificationTypeOptions.value = [{ title: '插件', value: 'Plugin' }]
     loadingOverview.value = false
     deleteDialog.value = false
     overview.value = {}
-  }, loadOverview)
+  }, () => { loadSavedConfig(); loadOverview() })
 
-  watch(initialConfig, value => {
-    Object.keys(form).forEach(key => delete form[key])
-    Object.assign(form, normalizeInitialConfig(value))
-  }, { immediate: true, deep: true })
+  let identity
+  let initialValue
+  watch(() => [pluginId(), api(), hostSdk(), initialConfig()], ([id, client, sdk, value]) => {
+    const changed = !identity || identity.some((part, index) => part !== [id, client, sdk][index])
+    applyConfig(changed && identity && value === initialValue ? {} : value, changed)
+    if (changed) { expandedRankKeys.value = new Set(); customRankError.value = ''; configError.value = '' }
+    identity = [id, client, sdk]
+    initialValue = value
+  }, { immediate: true, deep: true, flush: 'sync' })
 
   return reactive({
     form,
@@ -362,6 +423,9 @@ export function useConfigForm({ api, pluginId, initialConfig, emit, hostSdk = ()
     activeSub,
     overview,
     loadingOverview,
+    loadingConfig,
+    configError,
+    loadSavedConfig,
     notificationTypeOptions,
     customRankError,
     deleteTarget,
@@ -385,7 +449,41 @@ export function useConfigForm({ api, pluginId, initialConfig, emit, hostSdk = ()
     saveConfig,
     limitDashboardRanks,
     selectMain,
+    navigateTo,
     loadOverview,
     loadNotificationOptions,
   })
+}
+
+// Shared by the two existing panels; measure the actual field, not the App form row.
+export function useSingleLineSelection(selected) {
+  const select = ref(null)
+  const fieldWidth = ref(Infinity)
+  const containerWidth = ref(Infinity)
+  const viewportWidth = ref(Infinity)
+  const selectionLimit = computed(() => fieldWidth.value <= 320 || containerWidth.value <= 760 || viewportWidth.value <= 760 ? 1 : 3)
+  const hiddenCount = computed(() => Math.max(0, (selected() || []).length - selectionLimit.value))
+  let observer
+  let field
+  let container
+  function measure() {
+    viewportWidth.value = window.innerWidth
+    const width = field?.getBoundingClientRect().width
+    const outer = container?.getBoundingClientRect().width
+    if (width > 0) fieldWidth.value = width
+    if (outer > 0) containerWidth.value = outer
+  }
+  onMounted(() => {
+    if (typeof window === 'undefined') return
+    field = select.value?.$el?.querySelector?.('.v-field')
+    container = select.value?.$el?.closest?.('.dc-ui')
+    measure()
+    window.addEventListener('resize', measure)
+    if (typeof ResizeObserver === 'undefined') return
+    observer = new ResizeObserver(measure)
+    if (field) observer.observe(field)
+    if (container) observer.observe(container)
+  })
+  onBeforeUnmount(() => { observer?.disconnect(); if (typeof window !== 'undefined') window.removeEventListener('resize', measure) })
+  return reactive({ select, selectionLimit, hiddenCount })
 }

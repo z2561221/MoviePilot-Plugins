@@ -12,7 +12,7 @@ from ..storage import records as storage
 def overview_flows() -> List[Dict[str, Any]]:
     """返回总览页流程说明。"""
     return [
-        {"label": "榜单订阅", "steps": ["榜单刷新", "订阅观察", "观察入池", "自动订阅", "记录写入"]},
+        {"label": "榜单订阅", "steps": ["榜单刷新", "条件筛选", "订阅待定", "自动订阅", "记录写入"]},
         {
             "label": "豆瓣时间",
             "flows": [

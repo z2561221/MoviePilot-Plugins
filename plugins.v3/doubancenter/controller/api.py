@@ -36,11 +36,13 @@ def get_api(plugin) -> List[Dict[str, Any]]:
         ("/refresh_rss", plugin.api_refresh_rss, ["POST"], "刷新 RSS 榜单数据"),
         ("/stats", plugin.api_stats, ["GET"], "获取订阅统计"),
         ("/subscribe_history", plugin.api_subscribe_history, ["GET"], "获取订阅历史"),
-        ("/pending_observations", plugin.api_pending_observations, ["GET"], "获取观察期待订阅条目"),
-        ("/anti_cheat_logs", plugin.api_anti_cheat_logs, ["GET"], "获取观察日志"),
+        ("/pending_observations", plugin.api_pending_observations, ["GET"], "获取订阅待定条目"),
+        ("/anti_cheat_logs", plugin.api_anti_cheat_logs, ["GET"], "获取待定日志"),
         ("/delete_subscribe_history", plugin.api_delete_subscribe_history, ["POST"], "删除订阅历史记录"),
-        ("/delete_observation", plugin.api_delete_observation, ["POST"], "删除观察队列条目"),
-        ("/delete_anti_cheat_log", plugin.api_delete_anti_cheat_log, ["POST"], "删除观察日志"),
+        ("/delete_observation", plugin.api_delete_observation, ["POST"], "删除待定条目"),
+        ("/promote_observation", plugin.api_promote_observation, ["POST"], "提前订阅待定条目"),
+        ("/blacklist_observation", plugin.api_blacklist_observation, ["POST"], "将待定条目加入黑名单"),
+        ("/delete_anti_cheat_log", plugin.api_delete_anti_cheat_log, ["POST"], "删除待定日志"),
         ("/archive_records", plugin.api_archive_records, ["GET"], "获取归档记录"),
         ("/restore_archive", plugin.api_restore_archive, ["POST"], "恢复归档记录"),
         ("/delete_archive", plugin.api_delete_archive, ["POST"], "彻底删除归档记录"),
@@ -115,9 +117,10 @@ def _normalize_request_identity(media_source: Any, media_id: Any):
     return source, normalized_id
 
 
-def api_folio_data(plugin, raw: bool = False):
+def api_folio_data(plugin, raw: bool = False, all_months: bool = False):
     """返回豆瓣时间数据。"""
-    return _invoke(api_schemas.FolioData, dash.api_folio_data, error_message="获取豆瓣时间数据失败", self=plugin, raw=raw)
+    return _invoke(api_schemas.FolioData, dash.api_folio_data, error_message="获取豆瓣时间数据失败",
+                   self=plugin, raw=raw, all_months=all_months)
 
 
 def api_folio_repair_preview(plugin, request: api_schemas.FolioRepairPreviewRequest):
@@ -158,9 +161,10 @@ def api_config(plugin):
     return _invoke(api_schemas.ConfigData, dash.api_config, error_message="获取插件配置失败", self=plugin)
 
 
-def api_rank_history(plugin):
+def api_rank_history(plugin, scope: str = "dashboard", limit: int = 0):
     """返回仪表盘榜单历史。"""
-    return _invoke(api_schemas.RankHistoryData, dash.api_rank_history, error_message="获取榜单历史失败", self=plugin)
+    return _invoke(api_schemas.RankHistoryData, dash.api_rank_history, error_message="获取榜单历史失败",
+                   self=plugin, scope=scope, limit=limit)
 
 
 def api_resolve_media(
@@ -235,7 +239,7 @@ def api_refresh_rss(plugin):
     """刷新 RSS 榜单数据但不主动创建订阅。"""
     def _refresh():
         rank_keys = plugin._dashboard_rank_keys or None
-        return {"data": feed.refresh_rank_data(plugin, rank_keys=rank_keys)}
+        return {"data": feed.refresh_rank_data(plugin, rank_keys=rank_keys, raise_errors=True)}
 
     return _invoke(api_schemas.RefreshRssData, _refresh, error_message="刷新 RSS 失败", _plugin=plugin)
 
@@ -258,13 +262,13 @@ def api_subscribe_history(plugin, page=1, page_size=20):
 
 
 def api_pending_observations(plugin):
-    """返回仍处于观察期的榜单条目。"""
-    return _invoke(api_schemas.PendingObservationsData, dash.api_pending_observations, error_message="获取观察期条目失败", self=plugin)
+    """返回仍处于待定期的榜单条目。"""
+    return _invoke(api_schemas.PendingObservationsData, dash.api_pending_observations, error_message="获取待定条目失败", self=plugin)
 
 
 def api_anti_cheat_logs(plugin):
-    """返回观察日志。"""
-    return _invoke(api_schemas.AntiCheatLogsData, dash.api_anti_cheat_logs, error_message="获取观察日志失败", self=plugin)
+    """返回待定日志。"""
+    return _invoke(api_schemas.AntiCheatLogsData, dash.api_anti_cheat_logs, error_message="获取待定日志失败", self=plugin)
 
 
 def api_delete_subscribe_history(plugin, time="", title="", tmdbid=None, media_source=None, media_id=None):
@@ -287,7 +291,7 @@ def api_delete_observation(plugin, unique="", rank_key="", title=""):
     return _invoke(
         api_schemas.DeleteObservationData,
         dash.api_delete_observation,
-        error_message="删除观察条目失败",
+        error_message="删除待定条目失败",
         self=plugin,
         unique=unique,
         rank_key=rank_key,
@@ -295,12 +299,28 @@ def api_delete_observation(plugin, unique="", rank_key="", title=""):
     )
 
 
+def api_promote_observation(plugin, unique: str = "", rank_key: str = "", title: str = ""):
+    """返回管理员提前订阅待定条目的操作结果。"""
+    return _invoke(
+        api_schemas.PromoteObservationData, dash.api_promote_observation, error_message="提前订阅待定条目失败",
+        self=plugin, unique=unique, rank_key=rank_key, title=title,
+    )
+
+
+def api_blacklist_observation(plugin, unique: str = "", rank_key: str = "", title: str = "", keyword: str = ""):
+    """返回管理员手动黑名单与归档的操作结果。"""
+    return _invoke(
+        api_schemas.BlacklistObservationData, dash.api_blacklist_observation, error_message="加入黑名单失败",
+        self=plugin, unique=unique, rank_key=rank_key, title=title, keyword=keyword,
+    )
+
+
 def api_delete_anti_cheat_log(plugin, time="", title="", reason=""):
-    """删除并归档一条观察日志。"""
+    """删除并归档一条待定日志。"""
     return _invoke(
         api_schemas.DeleteAntiCheatLogData,
         dash.api_delete_anti_cheat_log,
-        error_message="删除观察日志失败",
+        error_message="删除待定日志失败",
         self=plugin,
         time=time,
         title=title,

@@ -29,11 +29,15 @@ def visible_timeline_records(data: dict) -> dict:
     return selected
 
 
-def get_folio_data(plugin, raw: bool = False) -> dict:
+def get_folio_data(plugin, raw: bool = False, all_months: bool = False) -> dict:
     """读取豆瓣时间数据，当前插件无数据时回退到原 DoubanCenter 数据。"""
     data = storage.read_folio_data(plugin)
     if not data:
         data = storage.read_folio_data(plugin, plugin_id="DoubanCenter")
+    if all_months and not raw:
+        all_records = timeline_records(data)
+        recent = visible_timeline_records(data)
+        return {"data": {**all_records, **folio_library.project_posters(plugin, recent)}}
     return {"data": data if raw else folio_library.project_posters(plugin, visible_timeline_records(data))}
 
 

@@ -21,16 +21,28 @@ function timeoutError(path, timeoutMs) {
   return error
 }
 
-async function getWithTimeout(api, url, path, timeoutMs) {
-  if (!timeoutMs) return api.get(url)
+async function getWithTimeout(api, url, path, timeoutMs, options = {}) {
+  const requestOptions = { ...options }
+  if (!timeoutMs) return api.get(url, requestOptions)
 
   const controller = typeof AbortController === 'function' ? new AbortController() : null
+  const callerSignal = requestOptions.signal
+  let relayAbort
+  if (controller) {
+    requestOptions.signal = controller.signal
+    if (callerSignal) {
+      relayAbort = () => controller.abort()
+      if (callerSignal.aborted) relayAbort()
+      else callerSignal.addEventListener('abort', relayAbort, { once: true })
+    }
+  }
   let timeoutId
-  const request = Promise.resolve().then(() => api.get(url, controller ? { signal: controller.signal } : undefined))
+  const request = Promise.resolve().then(() => api.get(url, requestOptions))
   const timeout = new Promise((_, reject) => {
     timeoutId = setTimeout(() => {
+      const error = timeoutError(path, timeoutMs)
+      reject(error)
       controller?.abort()
-      reject(timeoutError(path, timeoutMs))
     }, timeoutMs)
   })
 
@@ -38,6 +50,7 @@ async function getWithTimeout(api, url, path, timeoutMs) {
     return await Promise.race([request, timeout])
   } finally {
     clearTimeout(timeoutId)
+    if (relayAbort) callerSignal.removeEventListener('abort', relayAbort)
   }
 }
 
@@ -51,9 +64,11 @@ function pluginPath(pluginId, path = '') {
 export async function getPluginApi(api, pluginId, path, options = {}) {
   if (!api?.get) throw new Error('缺少 MoviePilot 注入的 api.get')
   const timeoutMs = Math.max(0, Number(options.timeoutMs) || 0)
+  const requestOptions = { ...options }
+  delete requestOptions.timeoutMs
   const startedAt = Date.now()
   try {
-    const response = await getWithTimeout(api, pluginPath(pluginId, path), path, timeoutMs)
+    const response = await getWithTimeout(api, pluginPath(pluginId, path), path, timeoutMs, requestOptions)
     return response
   } finally {
     const elapsedMs = Date.now() - startedAt

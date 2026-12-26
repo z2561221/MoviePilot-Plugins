@@ -189,5 +189,6 @@ def test_archive_view_is_paginated_without_forcing_home_page_scroll():
     assert ".dc-page--archive .dc-flow { flex: 1 1 auto; min-height: 0; overflow-y: auto" in page
     assert "height:" not in base_page_rule
     assert "overflow-y:" not in base_flow_rule
-    assert "import Page from './Page.vue'" in app_page
-    assert "app-page" in app_page
+    assert "import DiscoveryContent from './discovery/DiscoveryContent.vue'" in app_page
+    assert "<DiscoveryContent" in app_page
+    assert "import Page from" not in app_page

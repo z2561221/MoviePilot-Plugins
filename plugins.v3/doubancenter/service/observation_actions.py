@@ -9,11 +9,13 @@ from app.schemas.types import NotificationChannel
 from app.sdk.logging import logger
 
 from ..adapter import notification as notification_adapter
+from ..model.notification import build_observation_action_card, field, redact_credentials
 from ..storage import records as storage
 from . import lifecycle, rank_notifications
 
 SESSIONS_KEY = "observation_action_sessions"
 MAX_SESSIONS = 2048
+MAX_CLEANUP_ATTEMPTS = 3
 CALLBACK = re.compile(r"^dco:([A-Za-z0-9_-]{16}):([sr])$")
 
 
@@ -27,12 +29,12 @@ def fingerprint(item: dict) -> list[str]:
 
 def _buttons(plugin, token: str) -> list[list[dict]]:
     buttons = [{"text": text, "callback_data": f"[PLUGIN]{plugin.__class__.__name__}|dco:{token}:{action}"}
-               for text, action in (("立即订阅", "s"), ("移除观察", "r"))]
+               for text, action in (("立即订阅", "s"), ("移出待定", "r"))]
     return [buttons] if all(len(button["callback_data"].encode("utf-8")) <= 64 for button in buttons) else []
 
 
 def prepare_buttons(plugin, item: dict, route: dict, actor: str) -> list[list[dict]]:
-    """先保存不可猜测的引用；回调不接受任何客户端传来的媒体参数。"""
+    """保存不可猜测引用与有界展示摘要，回调执行仍只信任指纹匹配的当前条目。"""
     if not item.get("media_source") or not item.get("media_id") or item.get("media_type") not in ("tv", "movie"):
         return []
     token = secrets.token_urlsafe(12)
@@ -49,43 +51,73 @@ def prepare_buttons(plugin, item: dict, route: dict, actor: str) -> list[list[di
         "instance": plugin.__class__.__name__, "userid": actor, "source": route["name"], "source_id": route["id"],
         "rank_key": item["rank_key"], "unique": item["unique"], "fingerprint": fingerprint(item),
         "expires_at": now + rank_notifications.NOTICE_TTL, "state": "open",
+        "title": field(item.get("title"), 160), "rank_name": field(item.get("rank_name") or item["rank_key"]),
+        "season": item.get("season"), "media_type": item["media_type"],
     }
     storage.write_dict(plugin, SESSIONS_KEY, sessions)
     return buttons
 
 
-def _reply(plugin, data: dict, text: str, *, token: str = "", edit: bool = True) -> None:
-    """普通纯文本回执；业务成功与消息编辑成功分开，不重新生成操作令牌。"""
-    payload = {
-        "channel": NotificationChannel.Telegram, "source": data["source"], "userid": str(data["userid"]),
-        "targets": {"telegram_userid": str(data["userid"])}, "mtype": rank_notifications.resolve_notification_type(plugin),
-        "title": "豆瓣中心 · 观察操作", "text": text, "parse_mode": "plain",
-        "buttons": _buttons(plugin, token) if token else None,
-    }
+def _reply(plugin, data: dict, text: str, *, token: str = "", edit: bool = True,
+           session: dict | None = None, status: str = "请核验", completed: bool = False,
+           retract: bool = False, allow_reply: bool = True) -> str | None:
+    """只将已核验操作摘要交给卡片，并返回原卡清理结果。"""
+    text = redact_credentials(text, (getattr(plugin, "_folio_cookie", ""),))
+    summary = session if edit and session else {}
+    card = build_observation_action_card(
+        status=status if edit else "处理中", message=text, authorized=bool(summary), busy=not edit,
+        title=summary.get("title", ""), rank_name=summary.get("rank_name", ""), season=summary.get("season"),
+        media_type=summary.get("media_type"), completed=completed,
+    )
+
+    def before_post():
+        """在撤回回退或编辑失败后的投递边界再次检查发起时的运行代次。"""
+        lifecycle.checkpoint(plugin)
+
     try:
         lifecycle.checkpoint(plugin)
-        if edit:
-            chain = getattr(plugin, "chain", None)
-            edit_message = getattr(chain, "run_module", None)
-            if callable(edit_message):
-                try:
-                    edited = edit_message(
-                        "edit_message", channel=NotificationChannel.Telegram, source=data["source"],
-                        message_id=data["original_message_id"], chat_id=data["original_chat_id"],
-                        title=payload["title"], text=text, parse_mode="plain", buttons=payload["buttons"],
-                    )
-                    if edited is True:
-                        return
-                except Exception:
-                    logger.warning("豆瓣中心：原观察卡片编辑失败，改为无按钮回执")
-            lifecycle.checkpoint(plugin)
-        # 编辑失败也不再创建一张可操作卡，防止同一令牌出现多个入口。
-        payload["buttons"] = None
-        plugin.post_message(**payload)
+        return notification_adapter.edit_or_reply_card(
+            plugin, data=data, mtype=rank_notifications.resolve_notification_type(plugin), card=card,
+            buttons=_buttons(plugin, token) if token else None, edit=edit, before_post=before_post,
+            retract=retract, allow_reply=allow_reply,
+        )
     except lifecycle.RunStopped:
         raise
     except Exception as error:
-        logger.warning(f"豆瓣中心：观察操作回执提交失败（{type(error).__name__}），请以观察区状态为准")
+        logger.warning(f"豆瓣中心：观察操作回执提交失败（{type(error).__name__}），请以订阅待定区状态为准")
+        return "failed" if edit else None
+
+
+def _cleanup_matches(plugin, session: dict, data: dict) -> bool:
+    """重试前核对原消息身份及观察条目完整指纹，避免碰到新周期卡片。"""
+    message_id = str(data.get("original_message_id") or "")
+    chat_id = str(data.get("original_chat_id") or "")
+    if (message_id != str(session.get("cleanup_message_id") or "")
+            or chat_id != str(session.get("cleanup_chat_id") or "")):
+        return False
+    _history, item = _current_item(plugin, session)
+    expected = session.get("cleanup_fingerprint")
+    return (item is not None and expected == session.get("fingerprint")
+            and fingerprint(item) == expected)
+
+
+def _retry_cleanup(plugin, sessions: dict, session: dict, data: dict) -> None:
+    """只重试原卡清理，业务状态保持 done 且永不重新执行订阅。"""
+    if (session.get("cleanup_state") not in ("pending", "failed")
+            or int(session.get("cleanup_attempts") or 0) >= MAX_CLEANUP_ATTEMPTS
+            or not _cleanup_matches(plugin, session, data)):
+        return
+    session["cleanup_state"] = "pending"
+    session["cleanup_attempts"] = int(session.get("cleanup_attempts") or 0) + 1
+    storage.write_dict(plugin, SESSIONS_KEY, sessions)
+    outcome = _reply(
+        plugin, data, session.get("result") or "操作已完成", session=session,
+        status=session.get("cleanup_status") or "已完成", completed=True,
+        retract=session.get("cleanup_retract") is True,
+        allow_reply=(session["cleanup_attempts"] == 1 and session.get("cleanup_retract") is not True),
+    )
+    session["cleanup_state"] = outcome if outcome in ("deleted", "edited") else "failed"
+    storage.write_dict(plugin, SESSIONS_KEY, sessions)
 
 
 def _current_item(plugin, session: dict):
@@ -115,6 +147,7 @@ def _settle_subscription(plugin, session: dict, status: str) -> None:
 
 
 def _execute(plugin, session: dict, item: dict, action: str) -> dict:
+    """执行已认领的订阅或移出动作，并显式标记新订阅成功后的原卡撤回。"""
     from . import dashboard
 
     if action == "r":
@@ -130,11 +163,15 @@ def _execute(plugin, session: dict, item: dict, action: str) -> dict:
     status = result.get("status")
     if status in ("success", "existing"):
         _settle_subscription(plugin, session, status)
-        return {"success": True, "message": "已确认订阅，观察条目已收束" if status == "success" else "订阅已存在，观察条目已收束"}
-    return {"success": False, "message": result.get("message") or "订阅未成功，仍保留在观察区"}
+        return {"success": True, "status": "已订阅" if status == "success" else "已存在",
+                "message": "已确认订阅，已移出待定列表" if status == "success" else "订阅已存在，已移出待定列表",
+                "retract": action == "s" and status == "success"}
+    return {"success": False, "retract": False,
+            "message": result.get("message") or "订阅未成功，仍保留在订阅待定区"}
 
 
 def _handle_locked(plugin, data: dict, token: str, action: str) -> bool:
+    """核验用户、来源、期限和指纹后认领操作，异常结果禁止自动重试。"""
     from . import observation
 
     sessions = copy.deepcopy(storage.read_dict(plugin, SESSIONS_KEY))
@@ -150,10 +187,16 @@ def _handle_locked(plugin, data: dict, token: str, action: str) -> bool:
                and route["type"] == "telegram" for route in routes):
         return False
     if float(session.get("expires_at") or 0) <= time.time():
-        _reply(plugin, data, "这条通知已过期，请打开插件观察区处理。")
+        _reply(plugin, data, "这条通知已过期，请打开插件订阅待定区处理。")
         return True
     if session.get("state") != "open":
-        _reply(plugin, data, session.get("result") or "该操作已受理或结果待核验，不会重复提交；请查看观察区。")
+        if session.get("state") == "done":
+            if _cleanup_matches(plugin, session, data):
+                cleanup_data = dict(data)
+                cleanup_data["userid"] = session["userid"]
+                _retry_cleanup(plugin, sessions, session, cleanup_data)
+        else:
+            _reply(plugin, data, session.get("result") or "该操作已受理或结果待核验，不会重复提交；请查看订阅待定区。")
         return True
     history, item = _current_item(plugin, session)
     del history
@@ -161,24 +204,43 @@ def _handle_locked(plugin, data: dict, token: str, action: str) -> bool:
             or not observation.rank_observe_enabled(plugin, session["rank_key"])
             or item is None or not rank_notifications.is_observing(item)
             or fingerprint(item) != session["fingerprint"]):
-        _reply(plugin, data, "观察状态或配置已变化，这条旧通知不会执行操作。")
+        _reply(plugin, data, "待定状态或配置已变化，这条旧通知不会执行操作。")
         return True
     # 先认领动作。异常可能发生在宿主写入之后，未知结果不能自动恢复成可重试。
     session["state"] = "processing"
     storage.write_dict(plugin, SESSIONS_KEY, sessions)
+    retract = False
     try:
         result = _execute(plugin, session, item, action)
         lifecycle.checkpoint(plugin)
         success = result.get("success") is True
+        retract = action == "s" and success and result.get("retract") is True
         session["state"] = "done" if success else "open"
         session["result"] = str(result.get("message") or "操作未完成")
+        status = (result.get("status") or ("已移出" if action == "r" else "已订阅")) if success else "未完成"
     except lifecycle.RunStopped:
         raise
     except Exception as error:
         session.update(state="uncertain", result="处理结果未确认，请在 MoviePilot 检查后再操作，不会自动重复提交。")
+        status = "待核验"
         logger.warning(f"豆瓣中心：观察操作结果未确认（{type(error).__name__}）")
+    completed = session["state"] == "done"
+    if completed:
+        session.update(
+            cleanup_state="pending", cleanup_attempts=0, cleanup_status=status,
+            cleanup_retract=retract, cleanup_message_id=str(data["original_message_id"]),
+            cleanup_chat_id=str(data["original_chat_id"]), cleanup_fingerprint=session["fingerprint"],
+        )
     storage.write_dict(plugin, SESSIONS_KEY, sessions)
-    _reply(plugin, data, session["result"], token=token if session["state"] == "open" else "")
+    if completed:
+        if _cleanup_matches(plugin, session, data):
+            cleanup_data = dict(data)
+            cleanup_data["userid"] = session["userid"]
+            _retry_cleanup(plugin, sessions, session, cleanup_data)
+    else:
+        _reply(plugin, data, session["result"],
+               token=token if session["state"] == "open" else "",
+               session=session, status=status)
     return True
 
 

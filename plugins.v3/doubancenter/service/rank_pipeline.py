@@ -289,7 +289,8 @@ def get_dashboard_rank_items(self, rank_key: str, limit: int = 5) -> list[dict]:
     return rank_refresh_service.dashboard_rank_items(history, limit=limit)
 
 
-def refresh_rank_data(self, rank_keys=None, limit_by_rank: Optional[dict[str, int]] = None, with_snapshots: bool = False):
+def refresh_rank_data(self, rank_keys=None, limit_by_rank: Optional[dict[str, int]] = None,
+                      with_snapshots: bool = False, raise_errors: bool = False):
     """刷新 RSS 榜单数据供仪表盘展示，不触发订阅。"""
     return rank_refresh_service.refresh_rank_data(
         self,
@@ -302,6 +303,7 @@ def refresh_rank_data(self, rank_keys=None, limit_by_rank: Optional[dict[str, in
         rank_keys=rank_keys,
         limit_by_rank=limit_by_rank,
         with_snapshots=with_snapshots,
+        raise_errors=raise_errors,
     )
 
 

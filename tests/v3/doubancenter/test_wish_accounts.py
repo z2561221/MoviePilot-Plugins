@@ -365,3 +365,37 @@ def test_stop_during_first_read_prevents_second_account_and_any_storage_write(wi
 
     assert len(calls) == 1
     assert saved == {}
+
+
+def test_queue_commits_before_seen_and_recovers_after_stop(wish_lab):
+    """停止在首个持久化键后，待处理队列仍可在下一轮补齐 seen。"""
+    plugin, saved = wish_lab
+    plugin._wish_user = "alice"
+    saved["folio_wish_state"] = {"accounts": {"alice": {"initialized": True}}}
+    api = SimpleNamespace(
+        get_cookie_user_id=lambda: "",
+        get_wish_items=lambda **_kwargs: [{"subject_id": "10", "title": "新想看条目"}],
+    )
+    lifecycle.start(plugin)
+    original_save = plugin.save_data
+    first_commit = []
+
+    def stop_after_first_commit(key, value):
+        original_save(key, value)
+        if key in {"folio_wish_queue", "folio_wish_seen"} and not first_commit:
+            first_commit.append(key)
+            lifecycle.stop(plugin)
+
+    plugin.save_data = stop_after_first_commit
+    with pytest.raises(lifecycle.RunStopped):
+        folio.run_wish_sync(plugin, api=api)
+
+    assert first_commit == ["folio_wish_queue"]
+    assert [item["subject_id"] for item in saved["folio_wish_queue"]] == ["10"]
+    assert saved.get("folio_wish_seen") is None
+
+    lifecycle.start(plugin)
+    plugin.save_data = original_save
+    folio.run_wish_sync(plugin, api=api)
+    assert [item["subject_id"] for item in saved["folio_wish_seen"]] == ["10"]
+    assert [item["subject_id"] for item in saved["folio_wish_queue"]] == ["10"]

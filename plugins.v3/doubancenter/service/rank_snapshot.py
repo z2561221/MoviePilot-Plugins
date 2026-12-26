@@ -49,6 +49,7 @@ def _snapshot_entry(
         "rank_key": rank_key,
         "rank_name": rank.get("name", ""),
         "rank_refreshed_at": refresh_time,
+        "seen_count": 1,
     }
     source_link = item.get("source_link") or ""
     if source_link:
@@ -62,11 +63,24 @@ def _merge_existing(existing: dict, entry: dict, rank_key: str) -> dict:
     """合并已有历史，并保留观察期相关状态。"""
     merged = dict(existing)
     merged.update(entry)
+    prev_refreshed_at = existing.get("rank_refreshed_at") or ""
+    new_refreshed_at = entry.get("rank_refreshed_at") or ""
+    prev_seen = int(existing.get("seen_count") or 1)
+    merged["seen_count"] = prev_seen + 1 if new_refreshed_at and new_refreshed_at != prev_refreshed_at else prev_seen
     if rank_key != "bangumi":
         merged.pop("original_title", None)
     if existing.get("observing"):
         merged["observing"] = True
         merged["first_seen"] = existing.get("first_seen") or existing.get("time")
+        merged["first_rank_order"] = existing.get("first_rank_order") or existing.get("rank_order") or entry.get("rank_order")
+        if rank_key == "coming" and existing.get("first_wish_count") is not None:
+            merged["first_wish_count"] = existing["first_wish_count"]
+        elif existing.get("wish_count") is not None:
+            merged["first_wish_count"] = existing["wish_count"]
+        if existing.get("rank_order") is not None and existing.get("rank_order") != entry.get("rank_order"):
+            merged["prev_rank_order"] = existing["rank_order"]
+        elif "prev_rank_order" in existing:
+            merged["prev_rank_order"] = existing["prev_rank_order"]
     if existing.get("observe_deleted"):
         merged["observe_deleted"] = True
         if existing.get("observe_deleted_at"):
