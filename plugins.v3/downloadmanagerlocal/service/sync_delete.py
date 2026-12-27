@@ -28,7 +28,9 @@ from ..model.sync_delete import (
     event_key,
     event_snapshot,
     fingerprint,
+    local_fallback,
     mappings,
+    same_deletion,
     text,
     within,
 )
@@ -78,6 +80,7 @@ __all__ = (
 
 _INIT_LOCK = RLock()
 AUTO_RETRY_DELAYS = (15, 45, 120)
+DEDUP_SECONDS = 120
 
 
 def _result_card(job, *, needs_review=False):
@@ -141,6 +144,10 @@ class DeleteRuntime:
         self.settle_delay = max(0.0, float(settle_delay))
         self.retry_due = {}
         self.known_jobs = {}
+        # 只缓存通知快照，不在每次 webhook 到达时逐条读取历史执行清单。
+        self.webhooks = {}
+        self.waiting_native = set()
+        self.merged_queue_items = set()
 
     def jobs(self):
         """读取持久任务，损坏的数据不解释为空历史。"""
@@ -158,6 +165,8 @@ class DeleteRuntime:
                 self.known_jobs.pop(job["id"], None)
             else:
                 self.known_jobs[job["id"]] = deepcopy(job)
+            if job["state"] != "queued":
+                self.waiting_native.discard(job["id"])
 
     def check(self, config):
         """写入前确认当前实例、开关和执行配置仍然有效。"""
@@ -165,6 +174,52 @@ class DeleteRuntime:
                 or not getattr(self.plugin, "_sync_delete_enabled", False)
                 or fingerprint(config_for(self.plugin)) != fingerprint(config)):
             raise DeleteRejected("同步删除已停止或配置发生变化")
+
+    def _duplicate(self, jobs, event, key):
+        """在队列锁内合并同次删除；已开始、失败或重试中的任务不再换源。"""
+        now = time()
+        pending = []
+        for job_id in self.webhooks.keys() - jobs.keys():
+            del self.webhooks[job_id]
+        for job_id, row in jobs.items():
+            if row["state"] in TERMINAL_STATES and now - row["updated_at"] >= DEDUP_SECONDS:
+                continue
+            previous = self.webhooks.get(job_id)
+            if previous is None or event.get("channel") != "emby":
+                if row["event_key"] == key:
+                    return job_id
+                continue
+            if not same_deletion(previous, event):
+                continue
+            if previous.get("event") == event.get("event"):
+                if row["event_key"] == key or now - row["updated_at"] < DEDUP_SECONDS:
+                    return job_id
+                continue
+            if event.get("event") != "deep.delete" or job_id not in self.waiting_native:
+                return job_id
+            pending.append(job_id)
+        if not pending:
+            return None
+
+        return self._promote_pending(pending, event, key, now)
+
+    def _promote_pending(self, pending, event, key, now):
+        """一份神医版本清单可能覆盖多个排队项，按入队时间选择主任务。"""
+        pending.sort(key=lambda job_id: self.known_jobs[job_id]["created_at"])
+        primary = pending[0]
+        for job_id in pending:
+            job = deepcopy(self.known_jobs[job_id])
+            if job_id == primary:
+                job.update(event=event, event_key=key, updated_at=now)
+            else:
+                job.update(state="skipped", skip_reason=f"已合并到神医深度删除 {primary}", updated_at=now)
+            self.save(job)
+            self.waiting_native.discard(job_id)
+            if job_id != primary:
+                self.merged_queue_items.add(job_id)
+        self.webhooks[primary] = event
+        logger.info(f"同步删除已采用神医深度删除 [{primary}]：路径 {len(event['paths'])} 项")
+        return primary
 
     def submit(self, event, *, job_id=None, plan=None):
         """先记录删除意图，再将新事件或可重试任务加入队列。"""
@@ -185,9 +240,9 @@ class DeleteRuntime:
                         or (plan and plan.get("config_fingerprint") != fingerprint(config))):
                     raise DeleteRejected("事件受理期间配置或计划版本发生变化")
                 key = event_key(event)
-                for row in jobs.values():
-                    if row["event_key"] == key and (row["state"] not in TERMINAL_STATES or time() - row["updated_at"] < 120):
-                        return row["id"]
+                duplicate = self._duplicate(jobs, event, key)
+                if duplicate:
+                    return duplicate
                 if sum(row["state"] not in TERMINAL_STATES for row in jobs.values()) >= MAX_PENDING:
                     raise DeleteRejected("未完成记录已达上限，请先处理失败任务")
                 job = {"id": uuid4().hex, "event_key": key, "event": event, "plan": deepcopy(plan),
@@ -197,6 +252,10 @@ class DeleteRuntime:
             job.pop("auto_retry_at", None)
             job.pop("skip_reason", None)
             self.save(job, new_task=not bool(job_id))
+            if not job_id and event.get("channel") == "emby" and event.get("event") in {"deep.delete", "library.deleted"}:
+                self.webhooks[job["id"]] = event
+                if event["event"] == "library.deleted":
+                    self.waiting_native.add(job["id"])
             try:
                 self.queue.put_nowait(job["id"])
             except Full as error:
@@ -287,8 +346,10 @@ class DeleteRuntime:
             job = None
             needs_review = False
             try:
-                # 等待 Emby 完成文件移除，并允许停止即时打断。
-                if self.stop.wait(self.settle_delay):
+                # 已合并的队列项跳过等待。等待期间仍可收到新的神医通知。
+                with self.lock:
+                    merged = job_id in self.merged_queue_items
+                if not merged and self.stop.wait(self.settle_delay):
                     continue
                 guard = operation_lock(self.plugin)
                 acquired = False
@@ -299,6 +360,12 @@ class DeleteRuntime:
                 if not acquired:
                     continue
                 try:
+                    # 先在准入锁内结束等待，再读持久化快照，避免升级与执行拿到不同事件。
+                    with self.lock:
+                        if job_id in self.merged_queue_items:
+                            self.merged_queue_items.remove(job_id)
+                            continue
+                        self.waiting_native.discard(job_id)
                     try:
                         job = self.store.get(job_id)
                     except Exception as first_error:  # noqa: BLE001 -- retry one transient detail read before stopping.
@@ -404,12 +471,15 @@ def start_runtime(plugin):
         if old and old.thread and old.thread.is_alive():
             raise DeleteRejected("旧同步删除线程尚未退出")
         runtime = DeleteRuntime(plugin)
-        plugin._sync_delete_runtime = runtime
         for job in runtime.store.reconcile().values():
+            if (job.get("event") or {}).get("event") in {"deep.delete", "library.deleted"}:
+                runtime.webhooks[job["id"]] = job["event"]
             if job["state"] in {"queued", "running", "retry_wait"}:
                 job.update(state="failed", error="重载后保留未决任务，请核验后重试",
                            needs_review=True, updated_at=time())
                 runtime.save(job)
+        # 历史通知和待核验任务恢复完成后再开放新事件准入。
+        plugin._sync_delete_runtime = runtime
         if getattr(plugin, "_enabled", False) and getattr(plugin, "_sync_delete_enabled", False):
             mappings(config_for(plugin))
             SourcePaths(config_for(plugin))
@@ -436,17 +506,20 @@ def receive_webhook(plugin, event):
     try:
         data = getattr(event, "event_data", None) or {}
         event_type = text(data.get("event") if isinstance(data, dict) else getattr(data, "event", "")).lower()
-        allowed = {"deep.delete"}
-        if getattr(plugin, "_sync_delete_library_deleted", False):
-            allowed.add("library.deleted")
-        if event_type not in allowed:
+        if event_type not in {"deep.delete", "library.deleted"}:
             return {"accepted": False, "reason": "event_not_selected"}
+        config = config_for(plugin)
+        if event_type == "library.deleted" and not text(config["sync_delete_local_paths"]):
+            return {"accepted": False, "reason": "local_only"}
         snapshot = event_snapshot(data)
         if snapshot["channel"] != "emby":
             return {"accepted": False, "reason": "not_emby"}
-        configured = mappings(config_for(plugin))
+        configured = mappings(config)
         if not any(within(path, item["emby"]) for path in snapshot["paths"] for item in configured):
             return {"accepted": False, "reason": "path_not_mapped"}
+        if event_type == "library.deleted" and not local_fallback(snapshot, config):
+            return {"accepted": False, "reason": "local_only"}
+        snapshot["config_fingerprint"] = fingerprint(config)
         runtime = getattr(plugin, "_sync_delete_runtime", None)
         if runtime is None or runtime.stop.is_set():
             raise DeleteRejected("同步删除执行器未运行")

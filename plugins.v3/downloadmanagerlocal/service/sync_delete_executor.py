@@ -10,6 +10,7 @@ from ..model.sync_delete import (
     DeleteRejected,
     DeleteSkipped,
     fingerprint,
+    local_fallback,
     mapped_scope,
     text,
 )
@@ -76,6 +77,9 @@ class DeleteExecutor:
     def _prepare(self):
         """开始处理，复验或生成计划，并在执行实体前保存关联清单。"""
         self._check()
+        event = self.job["event"]
+        if event.get("event") == "library.deleted" and not local_fallback(event, self.config):
+            raise DeleteRejected("Emby 原生删除仅适用于本地媒体库")
         self.job.update(state="running", updated_at=time())
         self.log.info(f"同步删除开始处理 {_log_target(self.job)}")
         if not self.job.get("plan"):
@@ -84,6 +88,9 @@ class DeleteExecutor:
                 raise DeleteRejected("旧事件缺少当前版本或配置快照，不能直接重试")
             self.job["plan"] = self.plan_builder(self.plugin, self.job["event"], self.config, self.adapter)
         self.plan = self.job["plan"]
+        if event.get("event") == "library.deleted" and (self.plan["cloud_files"] or any(
+                text(row.get("dest")).lower().endswith(".strm") for row in self.plan["records"])):
+            raise DeleteRejected("Emby 原生删除不能清理网盘或 STRM 记录")
         self.source_paths = {item["path"] for item in self.plan["source_files"]}
         if self.plan.get("version") != PLAN_VERSION:
             raise DeleteRejected("旧版本删除计划需人工核验，不能直接重试")
