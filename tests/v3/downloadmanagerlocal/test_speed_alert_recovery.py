@@ -76,6 +76,7 @@ def test_direct_alert_edits_same_message_with_both_buttons_for_each_bot(rig):
         message, = direct.args
         assert isinstance(message, Message) and message.channel == NotificationChannel.Telegram
         assert message.mtype == MessageType.Plugin and not message.buttons and message.parse_mode == "HTML"
+        assert message.private_delivery and message.userid == "7"
         assert message.targets == {"telegram_userid": "7"} and message.disable_web_page_preview
         assert edit.args == ("edit_message",) and edit.kwargs["source"] == message.source
         assert edit.kwargs["chat_id"] == 12 and edit.kwargs["message_id"] == 34
@@ -104,10 +105,12 @@ def test_speed_alert_only_falls_back_before_any_direct_send(rig, case):
     if case == "no-method":
         telegram, other, web = rig.posts
         assert telegram["source"] == "bot" and telegram["parse_mode"] == "HTML" and len(telegram["buttons"][0]) == 2
+        assert telegram["channel"] == NotificationChannel.Telegram and telegram["userid"] == "7"
     else:
         other, web = rig.posts
         assert rig.chain.send_direct_message.call_count == 1
     assert other["parse_mode"] == web["parse_mode"] == "plain" and "buttons" not in web and "buttons" not in other
+    assert all(not {"private_delivery", "userid", "targets"} & item.keys() for item in (other, web))
     assert rig.chain.delete_message.call_count == int(case in {"edit-false", "edit-throws", "cannot-withdraw"})
     assert rig.alert()["telegram_messages"] == ([REF] if case == "cannot-withdraw" else [])
 
@@ -207,6 +210,8 @@ def test_no_admin_still_tracks_direct_alert_without_editing_buttons(rig, monkeyp
     monkeypatch.setattr(speed_notification, "_resolve_telegram_userid", lambda _: "")
     rig.scan(21)
     assert rig.alert()["telegram_messages"] == [REF] and "token" not in rig.alert()
+    message = rig.chain.send_direct_message.call_args.args[0]
+    assert message.channel == NotificationChannel.Telegram and not message.private_delivery and not message.userid
     rig.chain.run_module.assert_not_called()
 
 

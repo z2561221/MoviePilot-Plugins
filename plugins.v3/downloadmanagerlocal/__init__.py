@@ -116,7 +116,7 @@ class DownloadManagerLocal(_PluginBase):
     # 插件颜色
     plugin_color = "#0284C7"
     # 插件版本
-    plugin_version = "3.4.0"
+    plugin_version = "3.4.1"
     # 插件作者
     plugin_author = "Kurisu"
     # 作者主页

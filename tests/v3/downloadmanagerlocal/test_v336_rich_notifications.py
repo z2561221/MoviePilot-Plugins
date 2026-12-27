@@ -196,6 +196,30 @@ def test_custom_template_uses_sdk_once_instead_of_unrendered_direct_send(rig, ri
     assert len(telegram) == 1
     assert_rich(telegram[0], 'speed_monitor')
     assert telegram[0]['private_delivery'] and telegram[0]['buttons']
+    assert telegram[0]['channel'] == NotificationChannel.Telegram and telegram[0]['userid'] == '7'
+
+
+def test_private_speed_alert_attaches_buttons_to_confirmed_message(rig, rich):
+    """宿主私聊发送会清空原消息定位，挂按钮必须走回执绑定的编辑。"""
+    def send(message):
+        assert message.private_delivery and message.channel == NotificationChannel.Telegram
+        assert (message.source, message.userid) == ('bot', '7')
+        assert not message.buttons
+        return MessageResponse(**REF, success=True)
+
+    def edit(message, **context):
+        assert context == {'_strict_delivery': True}
+        assert not message.private_delivery and not message.save_history
+        assert (message.source, message.original_chat_id, message.original_message_id) == ('bot', '12', 34)
+        assert [button['text'] for button in message.buttons[0]] == ['关闭', '删除种子及全部数据']
+        return True
+
+    rig.chain.send_direct_message.side_effect = send
+    rig.chain.post_message.side_effect = edit
+    rig.scan(21)
+    assert rig.alert()['status'] == 'notified' and rig.alert()['telegram_messages'] == [REF]
+    assert rig.chain.send_direct_message.call_count == rig.chain.post_message.call_count == 1
+    rig.chain.run_module.assert_not_called()
 
 
 @pytest.mark.parametrize(('response', 'confirmed'), [(None, False), (True, True), (False, False)])
