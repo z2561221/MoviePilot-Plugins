@@ -415,7 +415,7 @@ def start_runtime(plugin):
             SourcePaths(config_for(plugin))
             runtime.thread = Thread(target=runtime.run, name=f"{plugin.__class__.__name__}-sync-delete", daemon=True)
             runtime.thread.start()
-            logger.info(f"同步删除执行器已启动：保留 {len(runtime.store.summaries())} 条历史，等待 Emby 删除通知")
+            logger.info(f"同步删除执行器已启动：保留 {len(runtime.store.summaries())} 条历史，等待神医助手深度删除通知或源文件删除事件")
 
 
 def stop_runtime(plugin, join_timeout=5.0):
@@ -430,16 +430,13 @@ def stop_runtime(plugin, join_timeout=5.0):
 
 
 def receive_webhook(plugin, event):
-    """将允许的 Emby 删除通知投递给当前实例的持久队列。"""
+    """媒体库仅接收神医助手深度删除，旧配置中的普通删除选项已停用。"""
     if not getattr(plugin, "_enabled", False) or not getattr(plugin, "_sync_delete_enabled", False):
         return {"accepted": False, "reason": "disabled"}
     try:
         data = getattr(event, "event_data", None) or {}
         event_type = text(data.get("event") if isinstance(data, dict) else getattr(data, "event", "")).lower()
-        allowed = {"deep.delete"}
-        if getattr(plugin, "_sync_delete_library_deleted", False):
-            allowed.add("library.deleted")
-        if event_type not in allowed:
+        if event_type != "deep.delete":
             return {"accepted": False, "reason": "event_not_selected"}
         snapshot = event_snapshot(data)
         if snapshot["channel"] != "emby":

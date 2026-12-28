@@ -3,7 +3,7 @@
 import hashlib
 import json
 
-from .sync_delete import PLAN_VERSION, TERMINAL_STATES, fingerprint
+from .sync_delete import PLAN_VERSION, TERMINAL_STATES, fingerprint, text
 
 
 def review_revision(job):
@@ -12,10 +12,22 @@ def review_revision(job):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def native_delete_rejection(job):
+    """旧任务及已生成的计划可能在更新前接收了原生删除通知。"""
+    for snapshot in (job, job.get("plan") or {}):
+        event = snapshot.get("event") or {}
+        if text(event.get("event")).lower() == "library.deleted":
+            return "已停用 Emby 原生删除，旧任务不能继续执行"
+    return ""
+
+
 def retry_rejection(job, config):
     """与执行队列共用的重试准入原因，不把旧错误正文当作当前事实。"""
     if not job or job["state"] in {"queued", "running", "retry_wait"} | TERMINAL_STATES:
         return "该记录不能重试"
+    reason = native_delete_rejection(job)
+    if reason:
+        return reason
     plan = job.get("plan")
     if plan and plan.get("version") != PLAN_VERSION:
         return "旧版本删除计划需人工核验，不能直接重试"

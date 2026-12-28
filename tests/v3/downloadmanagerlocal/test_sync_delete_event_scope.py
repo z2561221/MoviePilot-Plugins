@@ -5,6 +5,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from app.plugins.downloadmanagerlocal.controller import sync_delete as controller
+from app.plugins.downloadmanagerlocal.model.sync_delete import DeleteRejected
 from app.plugins.downloadmanagerlocal.service import sync_delete as service
 
 _fixtures = runpy.run_path(str(Path(__file__).with_name("test_sync_delete.py")))
@@ -15,6 +17,50 @@ def webhook(path, **extra):
     """构造规范化的神医通知，不连接真实媒体服务。"""
     return SimpleNamespace(event_data={"event": "deep.delete", "channel": "emby",
                                       "server_name": "Emby", "item_path": path, **extra})
+
+
+@pytest.mark.parametrize("legacy_enabled", [False, True])
+@pytest.mark.parametrize("path", ["/films/A.mkv", "/emby/A.strm"])
+def test_native_delete_is_ignored_even_with_legacy_setting(legacy_enabled, path):
+    plugin = Plugin()
+    plugin._sync_delete_local_paths = "/films#/library"
+    plugin._sync_delete_library_deleted = legacy_enabled
+    runtime = plugin._sync_delete_runtime = service.DeleteRuntime(plugin)
+    before = plugin.get_data()
+
+    result = service.receive_webhook(plugin, webhook(path, event="library.deleted"))
+
+    assert result == {"accepted": False, "reason": "event_not_selected"}
+    assert runtime.queue.empty() and plugin.get_data() == before
+    assert service.receive_webhook(plugin, webhook(path))["accepted"]
+
+
+@pytest.mark.parametrize("snapshot", ["event", "both", "plan"])
+def test_old_native_job_is_visible_but_cannot_retry_or_execute(snapshot):
+    plugin = Plugin()
+    plugin._sync_delete_local_paths = "/films#/library"
+    runtime = plugin._sync_delete_runtime = service.DeleteRuntime(plugin)
+    adapter = _fixtures["Adapter"]()
+    adapter.records[0].update(dest="/library/A.mkv", dest_storage="local")
+    event = service.event_snapshot(webhook("/films/A.mkv", event="library.deleted").event_data)
+    config = service.config_for(plugin)
+    event.update(plan_version=service.PLAN_VERSION, config_fingerprint=service.fingerprint(config))
+    plan = service.build_plan(plugin, event, config, adapter) if snapshot != "event" else None
+    if snapshot == "plan":
+        event = dict(event, event="deep.delete")
+    job = {"id": "old-native", "state": "failed", "event": event, "plan": plan,
+           "records_done": [], "sources_marked": []}
+    runtime.save(job)
+    before = plugin.get_data()
+
+    row = controller.history(plugin).items[0]
+    assert not row["review"]["retry_allowed"]
+    with pytest.raises(DeleteRejected, match="原生删除"):
+        runtime.submit(None, job_id=job["id"])
+    with pytest.raises(DeleteRejected, match="原生删除"):
+        runtime.execute(job, adapter)
+    assert runtime.queue.empty() and not adapter.calls
+    assert plugin.get_data() == before
 
 
 @pytest.mark.parametrize("path", ["/media115/strm-9kg/A.strm", "/media115/strm/01.med-other/A.strm", "/elsewhere/A.mkv"])

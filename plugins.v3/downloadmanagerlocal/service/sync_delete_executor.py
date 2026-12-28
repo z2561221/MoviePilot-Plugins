@@ -13,7 +13,7 @@ from ..model.sync_delete import (
     mapped_scope,
     text,
 )
-from ..model.sync_delete_review import side_effect_rejection
+from ..model.sync_delete_review import native_delete_rejection, side_effect_rejection
 from .sync_delete_planner import (
     check_history_plan,
     check_sidecar_references,
@@ -76,6 +76,9 @@ class DeleteExecutor:
     def _prepare(self):
         """开始处理，复验或生成计划，并在执行实体前保存关联清单。"""
         self._check()
+        reason = native_delete_rejection(self.job)
+        if reason:
+            raise DeleteRejected(reason)
         self.job.update(state="running", updated_at=time())
         self.log.info(f"同步删除开始处理 {_log_target(self.job)}")
         if not self.job.get("plan"):
