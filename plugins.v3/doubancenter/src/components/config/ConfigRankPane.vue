@@ -28,12 +28,10 @@ const selection = useSingleLineSelection(() => props.config.form.observe_rank_ke
 
   <div v-show="config.activeSub === 'list'" class="dc-pane">
     <div class="dc-rank-list-heading">
-      <div>
-        <div class="dc-section-title mb-1">榜单列表</div>
-        <div class="dc-rank-list-summary text-caption text-medium-emphasis">已启用 {{ config.enabledRankCount }} 个 · 自定义 {{ config.customRankCount }} 个</div>
-      </div>
+      <div class="dc-section-title dc-rank-list-title mb-1">榜单列表</div>
+      <div class="dc-rank-list-summary text-caption text-medium-emphasis">已启用 {{ config.enabledRankCount }} 个 · 自定义 {{ config.customRankCount }} 个</div>
       <div class="dc-rank-list-warning text-caption text-warning">
-        <VIcon icon="mdi-alert-outline" size="16" class="dc-rank-warning-icon" aria-hidden="true" />
+        <span class="dc-rank-warning-icon" aria-hidden="true"><VIcon icon="mdi-alert-outline" size="16" /></span>
         <span>部分豆瓣榜单仅有 10 条数据，榜单列表默认展示前 5 条。数量为自动订阅数量，0 表示不自动订阅，请谨慎填写，避免大批量自动订阅。</span>
       </div>
       <div class="dc-rank-list-actions">
@@ -127,11 +125,21 @@ const selection = useSingleLineSelection(() => props.config.form.observe_rank_ke
 <style scoped>
 .dc-pane { min-height: 100%; padding: 18px 20px; }
 .dc-section-title { font-size: 14px; font-weight: 600; margin-bottom: 8px; color: rgba(var(--v-theme-on-surface), .88); }
-.dc-rank-list-heading { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 6px 12px; margin-bottom: 10px; }
-.dc-rank-list-warning { display: flex; align-items: flex-start; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
-.dc-rank-warning-icon { flex: none; margin-top: 2px; }
-.dc-rank-list-actions { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
-.dc-rank-list-summary { line-height: 1.35; }
+.dc-rank-list-heading {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "title   title   actions"
+    "summary warning actions";
+  align-items: start;
+  column-gap: 12px;
+  margin-bottom: 10px;
+}
+.dc-rank-list-title { grid-area: title; }
+.dc-rank-list-summary { grid-area: summary; }
+.dc-rank-list-warning { grid-area: warning; display: flex; align-items: flex-start; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.dc-rank-warning-icon { display: flex; align-items: center; flex: none; height: 1lh; }
+.dc-rank-list-actions { grid-area: actions; align-self: center; display: flex; align-items: center; gap: 4px; }
 .dc-rank-list-1col { display: flex; flex-direction: column; gap: 4px; }
 .dc-rank-card { display: block; min-width: 0; padding: 0; overflow: hidden; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 8px; background: rgba(var(--v-theme-on-surface), .02); transition: border-color .2s, background .2s; }
 .dc-rank-card--on { border-color: rgba(var(--v-theme-on-surface), .88); background: rgba(var(--v-theme-primary), .04); }
@@ -160,8 +168,11 @@ const selection = useSingleLineSelection(() => props.config.form.observe_rank_ke
 .dc-rank-details-enter-active, .dc-rank-details-leave-active { transition: opacity .15s ease, transform .15s ease; will-change: opacity, transform; }
 .dc-rank-details-enter-from, .dc-rank-details-leave-to { opacity: 0; transform: translateY(-4px); }
 @media (max-width: 760px) {
-  .dc-rank-list-heading { grid-template-columns: minmax(0, 1fr) auto; }
-  .dc-rank-list-warning { grid-column: 1 / -1; grid-row: 2; }
+  .dc-rank-list-heading {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "title actions" "summary actions" "warning warning";
+  }
+  .dc-rank-list-warning { margin-top: 6px; }
   .dc-pane { padding: 12px; }
   .dc-section-title { margin-bottom: 6px; }
   .dc-rank-card-summary { grid-template-columns: 34px 34px minmax(0, 1fr) 40px; padding: 6px 4px; }
@@ -174,8 +185,11 @@ const selection = useSingleLineSelection(() => props.config.form.observe_rank_ke
   .dc-pane .dc-custom-rank-route-row.dc-custom-rank-route-row { grid-template-columns: 1fr; }
 }
 @container dc-ui (max-width: 760px) {
-  .dc-rank-list-heading { grid-template-columns: minmax(0, 1fr) auto; }
-  .dc-rank-list-warning { grid-column: 1 / -1; grid-row: 2; }
+  .dc-rank-list-heading {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "title actions" "summary actions" "warning warning";
+  }
+  .dc-rank-list-warning { margin-top: 6px; }
   .dc-pane { padding: 12px; }
   .dc-section-title { margin-bottom: 6px; }
   .dc-rank-card-summary { grid-template-columns: 34px 34px minmax(0, 1fr) 40px; padding: 6px 4px; }
