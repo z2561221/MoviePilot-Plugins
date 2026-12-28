@@ -131,53 +131,6 @@ def mapped_scope(path: str, config: dict) -> dict:
     raise DeleteRejected("事件路径没有匹配到配置的媒体库映射")
 
 
-def local_fallback(event: dict, config: dict) -> bool:
-    """原生删除只能指向本地媒体，不能借父目录覆盖嵌套的网盘映射。"""
-    if not event.get("paths") or text(event.get("container")).lower() == "strm":
-        return False
-    for path in event["paths"]:
-        if mapped_scope(path, config)["cloud"]:
-            return False
-        suffix = PurePosixPath(path).suffix.lower()
-        if suffix == ".strm" or suffix in SIDECAR_EXTENSIONS:
-            return False
-        if suffix not in MEDIA_EXTENSIONS:
-            if not event.get("media_source") or not event.get("media_id"):
-                return False
-            if any(item["cloud"] and within(item["emby"], path) for item in mappings(config)):
-                return False
-    return True
-
-
-def same_deletion(left: dict, right: dict) -> bool:
-    """两路通知的时间戳可不同，媒体、季集和实际文件范围必须相容。"""
-    if not left.get("paths") or not right.get("paths") or left.get("server") != right.get("server"):
-        return False
-    for key in ("kind", "media_source", "media_id", "item_id"):
-        if left.get(key) and right.get(key) and left[key] != right[key]:
-            return False
-    for key in ("season", "episode"):
-        left_number, right_number = left.get(key), right.get(key)
-        if left_number == right_number:
-            continue
-        if not (str(left_number).isdecimal() and str(right_number).isdecimal()
-                and int(left_number) == int(right_number)):
-            return False
-    if left["paths"] == right["paths"]:
-        return True
-    if {left.get("event"), right.get("event")} != {"library.deleted", "deep.delete"}:
-        return False
-    # 原生消息只带一个路径，神医可带多个版本；目录关联要求相同媒体身份。
-    native, deep = (left, right) if left["event"] == "library.deleted" else (right, left)
-    path = native["paths"][0]
-    if path in deep["paths"]:
-        return True
-    return bool(native.get("media_id") and deep.get("media_id") and (
-        all(within(version, path, strict=True) for version in deep["paths"])
-        or any(within(path, version, strict=True) for version in deep["paths"])
-    ))
-
-
 def event_snapshot(data) -> dict:
     """保留删除所需字段，不持久化含会话或凭据的完整 Webhook 报文。"""
     def get(key, default=None):
@@ -189,10 +142,8 @@ def event_snapshot(data) -> dict:
     if get("item_path") or get("path"):
         paths.append(path_text(get("item_path") or get("path")))
     # 神医的 Item Path 区段可能包含多行版本路径，遇下一字段结束。
-    event_type = text(get("event")).lower()
-    description = text(raw.get("Description")) if event_type == "deep.delete" else ""
     description_paths, in_paths = [], False
-    for line in description.splitlines():
+    for line in text(raw.get("Description")).splitlines():
         line = line.strip()
         match = re.match(r"Item Path\s*[:：]\s*(.*)", line, re.IGNORECASE)
         if match:
@@ -224,7 +175,7 @@ def event_snapshot(data) -> dict:
             raise DeleteRejected("单集删除通知缺少有效季号")
         if episode in (None, "") or not str(episode).isdigit():
             raise DeleteRejected("单集删除通知缺少有效集号")
-    return {"event": event_type, "channel": text(get("channel")).lower(),
+    return {"event": text(get("event")).lower(), "channel": text(get("channel")).lower(),
             "server": text(get("server_name")), "paths": sorted(set(paths)),
             "name": text(get("item_name")), "kind": kind, "item_id": text(get("item_id")),
             "season": season, "episode": episode, "media_source": text(get("media_source")),
