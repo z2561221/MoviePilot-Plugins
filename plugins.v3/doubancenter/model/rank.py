@@ -178,6 +178,16 @@ def record_history_item(history: List[dict], entry: dict) -> None:
     history.append(stored)
 
 
+def normalize_rank_count(value: Any) -> int:
+    """将空白和无效的自动订阅数量按零处理。"""
+    if isinstance(value, float) and not value.is_integer():
+        return 0
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def positive_number(value: Any) -> bool:
     """判断值是否能解析为正数。"""
     try:
