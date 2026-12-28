@@ -3,7 +3,7 @@
 from copy import deepcopy
 from typing import Any, Dict, List
 
-from .rank import default_observe_rank_keys
+from .rank import default_observe_rank_keys, normalize_rank_count
 
 DEFAULT_CRON = "0 8 * * *"
 DEFAULT_WISH_CRON = "*/30 * * * *"
@@ -164,6 +164,7 @@ def normalize_rank_configs(values: Any, ranks: List[dict]) -> Dict[str, Dict[str
             **deepcopy(defaults),
             **(current if isinstance(current, dict) else {}),
         }
+        normalized["count"] = normalize_rank_count(normalized["count"])
         normalized["regions"] = normalize_regions(normalized.get("regions"))
         if rank.get("custom"):
             normalized.pop("media_type", None)

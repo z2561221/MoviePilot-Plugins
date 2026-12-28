@@ -96,6 +96,11 @@ function normalizeDateMode(value) {
   return value === 'future' ? 'future' : 'recent'
 }
 
+function normalizeRankCount(value) {
+  const count = Number(value)
+  return Number.isSafeInteger(count) && count > 0 ? count : 0
+}
+
 function validCustomRoute(route) {
   const value = String(route || '').trim()
   if (!value.startsWith('/') || value.startsWith('//') || value.includes('#')) return false
@@ -263,8 +268,7 @@ export function useConfigForm({ api, pluginId, initialConfig, emit, hostSdk = ()
       rankConfig.regions = Array.isArray(rankConfig.regions)
         ? [...new Set(rankConfig.regions.map(item => String(item || '').trim()).filter(Boolean))]
         : []
-      const rawCount = rankConfig.count
-      rankConfig.count = rawCount === undefined || rawCount === null || rawCount === '' ? 1 : (Number(rawCount) === 0 ? '' : rawCount)
+      rankConfig.count = normalizeRankCount(rankConfig.count)
       for (const field of ['vote', 'year', 'wish_count', 'air_days']) {
         if (rankConfig[field] === undefined || rankConfig[field] === null || Number(rankConfig[field]) === 0) rankConfig[field] = ''
       }
@@ -297,6 +301,7 @@ export function useConfigForm({ api, pluginId, initialConfig, emit, hostSdk = ()
       })),
       rank_configs: Object.fromEntries(Object.entries(form.rank_configs || {}).map(([key, config]) => [key, {
         ...cloneConfig(config),
+        count: normalizeRankCount(config.count),
         regions: Array.isArray(config?.regions) ? [...new Set(config.regions.map(value => String(value || '').trim()).filter(Boolean))] : [],
       }])),
       region_filters: [],

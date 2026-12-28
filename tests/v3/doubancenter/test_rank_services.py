@@ -6,6 +6,9 @@ import pytest
 from fastapi import HTTPException
 
 from app.plugins.doubancenter.controller import api as api_controller
+from app.plugins.doubancenter.model.config import normalize_rank_configs
+from app.plugins.doubancenter.service import rank_candidates
+from app.plugins.doubancenter.service import rank_pipeline
 from app.schemas.types import MediaType
 
 from app.plugins.doubancenter.service import rank_recognition
@@ -145,6 +148,66 @@ def test_snapshot_subscription_applies_count_limit(monkeypatch):
     assert processed[0]["entry"]["title"] == "一"
     assert "候选 1 条" in summaries[0][1]
     assert summaries[0][2] == ["- 已处理"]
+
+
+@pytest.mark.parametrize("count", [0, "0", "", None, "  ", -1])
+def test_zero_count_rank_only_refreshes_even_with_other_filters(monkeypatch, count):
+    """有评分、待定和其他启用榜单时，零数量的榜单也只刷新展示。"""
+    ranks = rank_pipeline.get_rank_definitions(SimpleNamespace())
+    configs = normalize_rank_configs({
+        "coming": {"enabled": True, "count": count, "vote": 8},
+        "movie_weekly": {"enabled": True, "count": 2},
+    }, ranks)
+    plugin = SimpleNamespace(
+        _rank_configs=configs, _observe_days=1, _observe_rank_keys=["coming"],
+        _blacklist_keywords="", _rsshub_domain="https://rsshub.test",
+    )
+    assert configs["coming"]["count"] == 0
+    assert rank_pipeline._subscription_limit_by_rank(plugin) == {"coming": 5, "movie_weekly": 5}
+
+    processed = []
+
+    def record(_plugin, items, rank, **kwargs):
+        """记录交给订阅处理器的候选或旧入口请求地址。"""
+        processed.append((rank["key"], items))
+
+    monkeypatch.setattr(rank_subscription.time, "sleep", lambda *_: None)
+    for name in ("_process_coming_snapshots", "_process_general_snapshots", "_process_coming", "_process_general"):
+        monkeypatch.setattr(rank_pipeline, name, record)
+    items = [{"entry": {"title": str(index)}} for index in range(10)]
+    snapshots = {key: {"items": items} for key in ("coming", "movie_weekly")}
+    rank_pipeline.subscribe_to_rank_snapshots(plugin, snapshots)
+    assert processed == [("movie_weekly", items[:2])]
+
+    processed.clear()
+    rank_pipeline.subscribe_to_ranks(plugin)
+    assert processed == [("movie_weekly", "https://rsshub.test/douban/list/movie_weekly_best?limit=2")]
+
+
+@pytest.mark.parametrize("count", [0, 1, 5, 10])
+def test_direct_rss_caps_oversized_response(monkeypatch, count):
+    """旧入口收到过量条目时也只能处理本榜前 N 条。"""
+    plugin = SimpleNamespace(_rank_configs={"hot": {"count": count}})
+    processed = []
+    items = [{"title": str(index)} for index in range(12)]
+    monkeypatch.setattr(rank_candidates, "_fetch_rss", lambda *_: items)
+    monkeypatch.setattr(rank_candidates.storage, "read_rank_history", lambda *_: [])
+    monkeypatch.setattr(rank_candidates.storage, "save_rank_history", lambda *_: None)
+    monkeypatch.setattr(rank_candidates.rank_notifications, "send_pending", lambda *_: None)
+    monkeypatch.setattr(rank_candidates, "_process_snapshot", lambda _p, item, *_: processed.append(item.raw))
+    rank_candidates._process_general(plugin, "https://example.test/rss", {"key": "hot"})
+    assert processed == items[:count]
+
+
+def test_rank_count_above_display_size_and_missing_defaults():
+    """明确的数量允许大于展示条数，老配置缺少数量时沿用默认值。"""
+    ranks = [{"key": "custom_hot", "custom": True}, {"key": "movie_weekly"}]
+    configs = normalize_rank_configs({
+        "custom_hot": {"enabled": True, "count": "10"},
+        "movie_weekly": {"enabled": True},
+    }, ranks)
+    assert configs["movie_weekly"]["count"] == 1
+    assert rank_subscription.subscription_limits(configs, ranks, 50) == {"custom_hot": 10, "movie_weekly": 5}
 
 
 def test_rank_recognition_uses_bangumi_context(monkeypatch):

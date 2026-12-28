@@ -74,7 +74,6 @@ normalize_bangumi_history = _rank_media_compat.normalize_bangumi_history
 # 旧函数导出兼容；核心识别的实际依赖只位于rank_media。
 
 RANK_HISTORY_LIMIT = 500
-UNLIMITED_RANK_FETCH_LIMIT = 50
 DEFAULT_OBSERVE_RANK_KEYS = rank_model.DEFAULT_OBSERVE_RANK_KEYS
 BUILTIN_RANKS: list[dict[str, Any]] = rank_model.BUILTIN_RANKS
 
@@ -191,7 +190,6 @@ def subscribe_to_ranks(self, refresh_when_unsafe: bool = True) -> None:
         process_coming=_process_coming,
         process_general=_process_general,
         refresh_rank_data=refresh_rank_data,
-        unlimited_limit=UNLIMITED_RANK_FETCH_LIMIT,
         refresh_when_unsafe=refresh_when_unsafe,
     )
 
@@ -201,7 +199,6 @@ def _subscription_limit_by_rank(self) -> dict[str, int]:
     return rank_subscription_service.subscription_limits(
         self._rank_configs,
         get_rank_definitions(self),
-        UNLIMITED_RANK_FETCH_LIMIT,
     )
 
 
