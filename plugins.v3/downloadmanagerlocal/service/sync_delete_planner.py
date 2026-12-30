@@ -247,9 +247,11 @@ def build_plan(plugin, event: dict, config: dict, adapter=None, *, preview=False
     scopes = [mapped_scope(path, config) for path in event["paths"]]
     plan = {"version": PLAN_VERSION, "server": server, "event": event, "config_fingerprint": fingerprint(config),
             "cloud_files": [], "source_files": [], "tasks": [], "records": [], "sources": []}
+    cloud_enabled = config["sync_delete_cloud"] and not config.get("sync_delete_mv_enabled")
     records, cloud, library_files = {}, {}, {}
     for scope in scopes:
-        if not preview and adapter.lookup("local", scope["local_path"], scope["local"]) is not None:
+        waiting_for_mv = scope["cloud"] and config.get("sync_delete_mv_enabled")
+        if not preview and not waiting_for_mv and adapter.lookup("local", scope["local_path"], scope["local"]) is not None:
             raise DeleteSkipped("媒体库文件尚未删除或已重新生成")
         target = scope["target_path"]
         file_scope = PurePosixPath(target).suffix.lower() in MEDIA_EXTENSIONS
@@ -263,7 +265,7 @@ def build_plan(plugin, event: dict, config: dict, adapter=None, *, preview=False
                 raise DeleteSkipped("显式映射的本地整理目录没有对应记录")
             for row in bridged:
                 local_file, cloud_path, cloud_file = _bridge_file(
-                    adapter, row, scope, cloud_enabled=config["sync_delete_cloud"],
+                    adapter, row, scope, cloud_enabled=cloud_enabled,
                 )
                 if config["sync_delete_source"]:
                     library_files[local_file["path"]] = local_file
@@ -280,7 +282,7 @@ def build_plan(plugin, event: dict, config: dict, adapter=None, *, preview=False
             raise DeleteRejected("删除路径对应多个版本，需明确具体目标")
         for row in found:
             records[row["id"]] = row
-        if scope["cloud"] and config["sync_delete_cloud"]:
+        if scope["cloud"] and cloud_enabled:
             if not found and not config["sync_delete_force_cloud"]:
                 raise DeleteSkipped("没有整理记录，且未开启按映射删除网盘文件")
             if not found and event.get("kind") == "season":

@@ -9,6 +9,9 @@ from pathlib import PurePosixPath
 
 DEFAULTS = {
     "sync_delete_enabled": False,
+    "sync_delete_mv_enabled": False,
+    "sync_delete_mv_host": "",
+    "sync_delete_mv_api_key": "",
     "sync_delete_servers": [],
     "sync_delete_local_paths": "",
     "sync_delete_cloud_paths": "",
@@ -84,6 +87,13 @@ def config_for(plugin) -> dict:
 def fingerprint(config: dict) -> str:
     """把影响执行范围的配置绑定到任务，修改配置后不重放旧删除。"""
     values = {key: value for key, value in config.items() if key != "sync_delete_notify"}
+    # 关闭联动时保留升级前的指纹，旧队列仍按原配置校验。
+    if not config.get("sync_delete_mv_enabled"):
+        for key in ("sync_delete_mv_enabled", "sync_delete_mv_host", "sync_delete_mv_api_key"):
+            values.pop(key, None)
+    else:
+        secret = text(values.pop("sync_delete_mv_api_key", ""))
+        values["mv_key_digest"] = hashlib.sha256(secret.encode()).hexdigest()
     return hashlib.sha256(json.dumps(values, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -186,6 +196,8 @@ def event_snapshot(data) -> dict:
 def event_key(event: dict) -> str:
     """相同资源的重复通知共用键，不按整包 hash 吞掉其它集。"""
     value = {key: event.get(key) for key in ("server", "paths", "timestamp", "season")}
+    if event.get("channel") == "muvyo":
+        value.update(channel="muvyo", source=event["source"], old=event.get("old"))
     if event.get("channel") == "download":
         value.update(channel="download", source_hash=event.get("source_hash"),
                      source_downloader=event.get("source_downloader"))

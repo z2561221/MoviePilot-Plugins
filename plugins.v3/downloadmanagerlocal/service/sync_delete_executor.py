@@ -8,12 +8,15 @@ from ..model.sync_delete import (
     MEDIA_EXTENSIONS,
     PLAN_VERSION,
     DeleteRejected,
+    DeleteRetryable,
     DeleteSkipped,
     fingerprint,
     mapped_scope,
     text,
 )
 from ..model.sync_delete_review import native_delete_rejection, side_effect_rejection
+from .coordination import operation_lock
+from .muvyo_sync import confirm_deep_delete
 from .sync_delete_planner import (
     check_history_plan,
     check_sidecar_references,
@@ -294,7 +297,24 @@ class DeleteExecutor:
     def run(self):
         """按原顺序推进阶段，任何失败交还运行队列结算。"""
         self._prepare()
+        if self.config.get("sync_delete_mv_enabled"):
+            confirm_deep_delete(self.runtime, self.job, self.config, self.adapter)
+        if not self.job.get("mv_deadline"):
+            return self._run_local()
+        guard = operation_lock(self.plugin)
+        if not guard.acquire(blocking=False):
+            raise DeleteRetryable("等待下载器操作完成后重新确认")
+        try:
+            self._run_local()
+        finally:
+            guard.release()
+
+    def _run_local(self):
+        """取得实例互斥后，重查所有本地对象和任务身份再执行。"""
+        self._check()
         self._verify_resume()
+        if self.job.get("mv_deadline") and time() >= self.job["mv_deadline"]:
+            raise DeleteRejected("MV 确认超过 120 秒，保留本地源与任务")
         if self.plan.get("skip_reason"):
             blocks = self.plugin.get_data(BLOCKS_KEY)
             rejection = side_effect_rejection(self.job, {} if blocks is None else blocks)

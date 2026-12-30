@@ -169,6 +169,7 @@ onMounted(() => {
 })
 
 const defaults = {
+  sync_delete_mv_enabled: false, sync_delete_mv_host: '', sync_delete_mv_api_key: '',
   sync_delete_enabled: false, sync_delete_servers: [], sync_delete_local_paths: '',
   sync_delete_cloud_paths: '', sync_delete_storage: '115网盘Plus', sync_delete_source_paths: '',
   sync_delete_source_aliases: '',

@@ -14,6 +14,7 @@ from ..model.state import (
     TRANSFER_SCHEDULE_KEY,
     TRANSFER_SCHEDULE_SCHEMA_VERSION,
 )
+from .muvyo_sync import transfer_event
 from .site_tag import cleanup_temporary_tags_for_event
 from .speed_monitor import handle_download_added_event as create_speed_monitor_session
 from .speed_worker import start_speed_monitor_worker
@@ -24,6 +25,7 @@ DateTime = datetime
 
 def handle_transfer_complete_event(plugin, event) -> None:
     """保留最早转种时间，同种重复事件合并，后续种子的到期时间接续执行。"""
+    transfer_event(plugin, event, before=False)
     if not plugin._transfer_active:
         return
 

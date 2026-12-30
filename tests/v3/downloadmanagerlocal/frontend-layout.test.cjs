@@ -2486,7 +2486,7 @@ test('v33 grouped switches have unique associated titles, right-edge rows and pr
         switches.forEach(control => ids.add(control.props['aria-labelledby']))
       }
     }
-    assert.equal(ids.size, 32)
+    assert.equal(ids.size, 33)
     assert.deepEqual(view.writes, [])
     assert.deepEqual(view.errors, [])
     assert.deepEqual(view.warnings, [])
@@ -3357,7 +3357,7 @@ test('UI 2.0 fields follow business order and singleton fields span full rows', 
     assert.deepEqual(fields(), ['启用自动开始做种', '跳过校验 · qBittorrent', '检查间隔', '最大等待'])
     assert.equal(view.all(node => hasClass(node, 'dm-subtab')).length, 0)
     await navigate('同步删除')
-    const topSwitches = ['启用同步删除', '发送结果通知']
+    const topSwitches = ['启用同步删除', '发送结果通知', '启用 MV 联动']
     const actionSwitches = ['删除网盘文件', '删除下载源文件', '移除源种、转种和辅种', '清理整理记录']
     assert.deepEqual(fields(), [...topSwitches, 'Emby 服务器', ...actionSwitches])
     const syncBasic = view.all(node => node.props['data-config-section'] === 'basic' && view.visible(node))[0]
@@ -3366,6 +3366,16 @@ test('UI 2.0 fields follow business order and singleton fields span full rows', 
     assert.deepEqual(view.all(node => hasClass(node, 'dm-form-section-heading'), syncBasic).map(view.text), ['基础设置', '删除对象与动作'])
     assert.equal(view.all(node => node.type === 'VBtn', syncBasic).length, 0)
     fullRow('Emby 服务器')
+    const mv = view.all(node => node.type === 'VSwitch' && view.label(node) === '启用 MV 联动', syncBasic)[0]
+    mv.props['onUpdate:modelValue'](true)
+    await settle()
+    assert.deepEqual(fields(), [...topSwitches, 'Emby 服务器', 'MV 地址', 'MV API Key', ...actionSwitches.slice(1)])
+    const key = view.all(node => node.props.label === 'MV API Key' && view.visible(node))[0]
+    assert.equal(key.props.type, 'password')
+    assert.match(key.parent.parent.props.class, /dm-form-grid--three/)
+    mv.props['onUpdate:modelValue'](false)
+    await settle()
+    assert.deepEqual(fields(), [...topSwitches, 'Emby 服务器', ...actionSwitches])
     assert.deepEqual(view.all(node => hasClass(node, 'dm-subtab')).map(view.text), ['基础设置', '路径映射'])
     await navigate('上传限速')
     assert.deepEqual(fields(), ['启用上传限速', '限速下载器', '总上限', '新种宽限'])

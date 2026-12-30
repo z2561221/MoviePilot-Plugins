@@ -34,12 +34,19 @@ from ..model.sync_delete import (
 )
 from ..model.sync_delete_review import retry_rejection, side_effect_rejection
 from ..storage.sync_delete_jobs import DeleteJobStore
+from ..utils.operation_errors import STORAGE_ERRORS
 from .activity import observed
 from .coordination import (
     coordinated,
     operation_lock,
     operation_stopped,
     task_blocked,
+)
+from .muvyo_sync import (
+    RETRY_DELAYS,
+    WAIT_SECONDS,
+    TransferSnapshots,
+    cleanup_reorganized,
 )
 from .notification_format import Card, field, send_card
 from .sync_delete_executor import (
@@ -88,6 +95,8 @@ def _result_card(job, *, needs_review=False):
              "skipped": "ℹ️ 下载中心 · 同步删除无需处理"}.get(
                  "review" if needs_review else job.get("state"), "⚠️ 下载中心 · 同步删除待处理")
     lines = [field(event.get("name") or "媒体", 96)]
+    if job.get("mv_result"):
+        lines.append(job["mv_result"])
     file_counts = []
     deleted_counts = []
     missing = []
@@ -194,6 +203,11 @@ class DeleteRuntime:
                        "created_at": time(), "records_done": [], "sources_marked": []}
             job.update(state="queued", error="", updated_at=time(), needs_review=False,
                        auto_retry_count=0, auto_retry_limit=len(self.retry_delays))
+            action = job["event"]
+            if config.get("sync_delete_mv_enabled") and (action.get("channel") == "muvyo" or (
+                    action.get("channel") == "emby" and any(
+                        m["cloud"] and within(path, m["emby"]) for path in action["paths"] for m in mappings(config)))):
+                job.update(mv_deadline=time() + WAIT_SECONDS, auto_retry_limit=len(RETRY_DELAYS))
             job.pop("auto_retry_at", None)
             job.pop("skip_reason", None)
             self.save(job, new_task=not bool(job_id))
@@ -212,6 +226,15 @@ class DeleteRuntime:
         """把已受理任务交给分阶段执行器，队列层保留失败结算职责。"""
         config = config_for(self.plugin)
         adapter = adapter or SyncDeleteAdapter(self.plugin, config)
+        if job.get("mv_deadline") and time() >= job["mv_deadline"]:
+            raise DeleteRejected("MV 确认超过 120 秒，请人工核对")
+        if job["event"].get("channel") == "muvyo":
+            result = cleanup_reorganized(self, job, config, adapter)
+            job.pop("side_effect_operation", None)
+            job.update(state="completed", error="", updated_at=time(), mv_result=result)
+            self.save(job)
+            logger.info(f"同步删除完成 {_log_target(job)}：{result}")
+            return
         return DeleteExecutor(self, job, config, adapter, build_plan, logger).run()
 
     def _side_effect_rejection(self, job):
@@ -227,10 +250,15 @@ class DeleteRuntime:
         if self._side_effect_rejection(job):
             return False
         count = job.get("auto_retry_count", 0)
-        job.update(auto_retry_limit=len(self.retry_delays), auto_retry_reason=reason)
-        if count >= len(self.retry_delays):
+        delays = RETRY_DELAYS if job.get("mv_deadline") else self.retry_delays
+        job.update(auto_retry_limit=len(delays), auto_retry_reason=reason)
+        if count >= len(delays):
             return False
-        delay = self.retry_delays[count]
+        delay = delays[count]
+        if job.get("mv_deadline"):
+            delay = min(delay, job["mv_deadline"] - time())
+            if delay <= 0:
+                return False
         job.update(state="retry_wait", error=reason, needs_review=False,
                    auto_retry_count=count + 1, auto_retry_at=time() + delay, updated_at=time())
         self.save(job)
@@ -288,7 +316,8 @@ class DeleteRuntime:
             needs_review = False
             try:
                 # 等待 Emby 完成文件移除，并允许停止即时打断。
-                if self.stop.wait(self.settle_delay):
+                pending = self.known_jobs.get(job_id, {})
+                if not pending.get("mv_deadline") and self.stop.wait(self.settle_delay):
                     continue
                 guard = operation_lock(self.plugin)
                 acquired = False
@@ -324,9 +353,16 @@ class DeleteRuntime:
                             rejection = retry_rejection(dict(job, state="failed"), config)
                             if rejection:
                                 raise DeleteRejected(rejection)
+                        if job.get("mv_deadline"):
+                            # MV 网络轮询不占下载器操作锁，本地执行器在写入前重新加锁并核验。
+                            job.update(state="running", updated_at=time())
+                            self.save(job)
+                            guard.release()
+                            acquired = False
                         self.execute(job)
                 finally:
-                    guard.release()
+                    if acquired:
+                        guard.release()
             except Exception as error:  # noqa: BLE001 -- 外部适配器故障必须结算为可重试任务。
                 if job:
                     message = str(error) if isinstance(error, DeleteRejected) else f"外部操作未完成：{type(error).__name__}"
@@ -411,8 +447,14 @@ def start_runtime(plugin):
                            needs_review=True, updated_at=time())
                 runtime.save(job)
         if getattr(plugin, "_enabled", False) and getattr(plugin, "_sync_delete_enabled", False):
-            mappings(config_for(plugin))
-            SourcePaths(config_for(plugin))
+            config = config_for(plugin)
+            mappings(config)
+            SourcePaths(config)
+            if config.get("sync_delete_mv_enabled"):
+                try:
+                    runtime.mv_transfers = TransferSnapshots(runtime, config)
+                except STORAGE_ERRORS as error:
+                    logger.warning(f"MV 整理索引初始化失败，暂停重整清旧：{type(error).__name__}")
             runtime.thread = Thread(target=runtime.run, name=f"{plugin.__class__.__name__}-sync-delete", daemon=True)
             runtime.thread.start()
             logger.info(f"同步删除执行器已启动：保留 {len(runtime.store.summaries())} 条历史，等待神医助手深度删除通知或源文件删除事件")

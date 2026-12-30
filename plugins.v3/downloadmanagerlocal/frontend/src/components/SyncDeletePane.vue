@@ -274,13 +274,24 @@ defineExpose({ refresh: load, refreshing: computed(() => loading.value || histor
         <div class="dm-switch-group">
           <div class="dm-switch-row"><span :id="`${controlId}-enabled`">启用同步删除</span><VSwitch :disabled="!canManage" v-model="form.sync_delete_enabled" :aria-labelledby="`${controlId}-enabled`" color="success" density="compact" inset hide-details /></div>
           <div class="dm-switch-row"><span :id="`${controlId}-notify`">发送结果通知</span><VSwitch :disabled="!canManage" v-model="form.sync_delete_notify" :aria-labelledby="`${controlId}-notify`" color="success" density="compact" inset hide-details /></div>
+          <div class="dm-switch-row"><span :id="`${controlId}-mv`">启用 MV 联动</span><VSwitch :disabled="!canManage" v-model="form.sync_delete_mv_enabled" :aria-labelledby="`${controlId}-mv`" color="success" density="compact" inset hide-details /></div>
         </div>
-        <VRow class="dm-form-grid dm-form-grid--one"><VCol cols="12" class="dm-form-field"><VSelect :disabled="!canManage" v-model="form.sync_delete_servers" :items="servers" multiple clearable class="dm-multiselect" label="Emby 服务器" density="compact" variant="outlined" hide-details>
-          <template #selection="{ item, index }"><MultiSelectSelection v-if="index < 3" :item="item" :index="index" :total="form.sync_delete_servers.length" /></template>
-        </VSelect></VCol></VRow>
+        <VRow class="dm-form-grid" :class="form.sync_delete_mv_enabled && canManage ? 'dm-form-grid--three' : 'dm-form-grid--one'">
+          <VCol cols="12" class="dm-form-field"><VSelect :disabled="!canManage" v-model="form.sync_delete_servers" :items="servers" multiple clearable class="dm-multiselect" label="Emby 服务器" density="compact" variant="outlined" hide-details>
+            <template #selection="{ item, index }"><MultiSelectSelection v-if="index < 3" :item="item" :index="index" :total="form.sync_delete_servers.length" /></template>
+          </VSelect></VCol>
+          <template v-if="form.sync_delete_mv_enabled && canManage">
+            <VCol cols="12" class="dm-form-field">
+              <VTextField v-model="form.sync_delete_mv_host" label="MV 地址" placeholder="留空复用 MP 媒体服务器地址" density="compact" variant="outlined" hide-details />
+            </VCol>
+            <VCol cols="12" class="dm-form-field">
+              <VTextField v-model="form.sync_delete_mv_api_key" label="MV API Key" type="password" autocomplete="new-password" placeholder="留空复用 MP 媒体服务器密钥" density="compact" variant="outlined" hide-details />
+            </VCol>
+          </template>
+        </VRow>
         <div class="dm-form-section-heading mt-4"><h3 class="dm-section-title">删除对象与动作</h3></div>
         <div class="dm-switch-group">
-          <div class="dm-switch-row"><span :id="`${controlId}-cloud`">删除网盘文件</span><VSwitch :disabled="!canManage" v-model="form.sync_delete_cloud" :aria-labelledby="`${controlId}-cloud`" color="error" density="compact" inset hide-details /></div>
+          <div v-if="!form.sync_delete_mv_enabled" class="dm-switch-row"><span :id="`${controlId}-cloud`">删除网盘文件</span><VSwitch :disabled="!canManage" v-model="form.sync_delete_cloud" :aria-labelledby="`${controlId}-cloud`" color="error" density="compact" inset hide-details /></div>
           <div class="dm-switch-row"><span :id="`${controlId}-source`">删除下载源文件</span><VSwitch :disabled="!canManage" v-model="form.sync_delete_source" :aria-labelledby="`${controlId}-source`" color="error" density="compact" inset hide-details /></div>
           <div class="dm-switch-row"><span :id="`${controlId}-torrents`">移除源种、转种和辅种</span><VSwitch :disabled="!canManage" v-model="form.sync_delete_torrents" :aria-labelledby="`${controlId}-torrents`" color="error" density="compact" inset hide-details /></div>
           <div class="dm-switch-row"><span :id="`${controlId}-records`">清理整理记录</span><VSwitch :disabled="!canManage" v-model="form.sync_delete_records" :aria-labelledby="`${controlId}-records`" color="error" density="compact" inset hide-details /></div>
@@ -323,7 +334,7 @@ defineExpose({ refresh: load, refreshing: computed(() => loading.value || histor
       <div v-if="history.state.data && !rows.length" class="dm-history-empty">{{ pendingOnly ? '暂无待处理记录，可关闭筛选查看全部记录。' : '暂无同步删除记录' }}</div>
       <HistoryRow v-for="job in rows" :key="props.pluginId + ':' + job.id" :data-sync-record="job.id"
         :time="dateText(job.updated_at)" :name="job.event?.name || job.event?.paths?.[0] || '媒体删除'"
-        :subtitle="job.error || job.skip_reason || job.plan?.skip_reason || job.event?.paths?.[0] || ''"
+        :subtitle="job.error || job.mv_result || job.skip_reason || job.plan?.skip_reason || job.event?.paths?.[0] || ''"
         :status="label(job.state)" :color="color(job.state)">
         <div v-if="job.error" :class="job.state === 'dismissed' ? 'text-medium-emphasis' : 'text-warning'">{{ job.state === 'dismissed' ? '原失败原因：' : '' }}{{ job.error }}</div>
         <div v-if="job.state === 'skipped'" class="text-medium-emphasis">{{ job.skip_reason || job.plan?.skip_reason }}</div>
@@ -344,7 +355,8 @@ defineExpose({ refresh: load, refreshing: computed(() => loading.value || histor
           <VDivider />
           <VCardText class="dm-dialog-body">
             <div class="font-weight-medium mb-3">{{ actionJob?.event?.name || '媒体删除' }}</div>
-            <div>将按这条记录原有范围重新核验，并可能继续删除文件、移除种子或清理记录。请先确认关联明细及失败原因已经处理。</div>
+            <div v-if="actionJob?.event?.channel === 'muvyo'">将核验新版和旧资源归属，确认后清理旧资源。已发出的删除请求只回读结果。</div>
+            <div v-else>将按这条记录原有范围重新核验，并可能继续删除文件、移除种子或清理记录。请先确认关联明细及失败原因已经处理。</div>
             <VAlert v-if="actionError" type="warning" variant="tonal" density="compact" class="mt-3">{{ actionError }}</VAlert>
           </VCardText>
           <VDivider />
