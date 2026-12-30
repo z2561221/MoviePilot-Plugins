@@ -173,6 +173,42 @@ def test_historical_preview_binds_exact_path_and_id(case):
     assert not adapter.calls and job["state"] == "completed"
 
 
+def test_deep_delete_confirms_historical_library_record(case):
+    """神医回执按旧 LK 记录映射的云端路径和本地 STRM 核对。"""
+    plugin, adapter, server = case
+    plugin._sync_delete_source_paths = "/downloads"
+    plugin._sync_delete_source_aliases = "/vol2/1000/downloads#/downloads"
+    adapter.records[0].update(dest="/vol2/1000/library/A.mkv", dest_storage="local",
+                              dest_fileitem={"size": 100})
+    runtime, job = queued(plugin)
+
+    with pytest.raises(DeleteRetryable, match="media_del"):
+        runtime.execute(job, adapter)
+    server.receipt()
+    server.remove_old()
+    runtime.execute(job, adapter)
+
+    assert job["state"] == "completed"
+    assert not adapter.records and not adapter.tasks
+
+
+def test_transfer_snapshots_capture_historical_library_record(case):
+    """初始化时预读旧 LK 目标，重整成功后仍提交唯一旧快照。"""
+    plugin, adapter, server = case
+    plugin._sync_delete_source_paths = "/downloads"
+    plugin._sync_delete_source_aliases = "/vol2/1000/downloads#/downloads"
+    adapter.records[0].update(dest="/vol2/1000/library/A.mkv", dest_storage="local",
+                              dest_fileitem={"size": 100})
+
+    runtime, job = reorganize(case, "B.mkv")
+
+    assert job["event"]["old"]["library"] == "/library/A.mkv"
+    assert job["event"]["paths"] == ["/library/B.mkv"]
+    runtime.execute(job, adapter)
+    assert job["state"] == "completed"
+    assert server.writes == [("DELETE", "monitor/events/1", {"cascade": "true"})]
+
+
 @pytest.mark.parametrize("changes", [{"unverified_count": 1}, {"unresolved_count": 1}, {"strm_count": 2},
                                      {"affected": [{"id": 999}]}, {"affected": []}])
 def test_historical_preview_rejects_uncertainty(case, changes):

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import PurePosixPath
 
-from ..adapter.sync_delete import SyncDeleteAdapter
+from ..adapter.sync_delete import SyncDeleteAdapter, library_histories
 from ..model.source_paths import SourcePaths
 from ..model.sync_delete import (
     MAX_TARGETS,
@@ -88,10 +88,11 @@ def _same_record_identity(current: dict, expected: dict) -> bool:
             and current.get("dest_fileitem") == expected.get("dest_fileitem"))
 
 
-def check_history_plan(plan: dict, adapter, completed_record_ids=(), *, source_target=None) -> None:
+def check_history_plan(plan: dict, adapter, completed_record_ids=(), *, source_target=None, config=None) -> None:
     """重验原整理行身份，并拒绝云端或源文件新增的整理引用。"""
     record_ids = {record["id"] for record in plan.get("records", [])}
     completed = set(completed_record_ids)
+    paths = SourcePaths(config if config is not None else getattr(adapter, "config", {}))
     for record in plan.get("records", []):
         if record["id"] in completed:
             continue
@@ -106,9 +107,9 @@ def check_history_plan(plan: dict, adapter, completed_record_ids=(), *, source_t
                     and row.get("id") not in record_ids):
                 raise DeleteSkipped("网盘目标出现新增整理记录引用，停止旧任务重试")
     for target in ([source_target] if source_target else plan.get("source_files", [])):
-        for row in adapter.histories(search=target["path"]):
-            if (path_text(row.get("dest")) == target["path"]
-                    and text(row.get("dest_storage") or "local") == target["storage"]
+        for row in library_histories(adapter, paths, target["path"]):
+            if (text(row.get("dest_storage") or "local") == target["storage"]
+                    and paths.normalize_library(row.get("dest")) == target["path"]
                     and row.get("id") not in record_ids):
                 raise DeleteSkipped("本地目标出现新增整理记录引用，停止旧任务重试")
         for row in adapter.histories(source=target["path"]):
@@ -168,13 +169,16 @@ def check_source_download_references(plan, adapter, reference_index=None):
             raise DeleteSkipped("源文件已被其它下载引用，保留新下载")
 
 
-def _matching_histories(adapter, target, storage, event, file_scope):
+def _matching_histories(adapter, target, storage, event, file_scope, library_paths=None):
     """只按明确存储、目标路径和媒体身份匹配整理记录。"""
     search = target[:-5] if target.lower().endswith(".strm") else target
+    rows = library_histories(adapter, library_paths, search) if library_paths else adapter.histories(search=search)
     result = []
-    for row in adapter.histories(search=search):
-        dest = path_text(row.get("dest"))
-        if text(row.get("dest_storage") or "local") != storage or not _dest_matches(dest, target, file_scope):
+    for row in rows:
+        if text(row.get("dest_storage") or "local") != storage:
+            continue
+        dest = library_paths.normalize_library(row.get("dest")) if library_paths else path_text(row.get("dest"))
+        if not _dest_matches(dest, target, file_scope):
             continue
         if not file_scope and (text(row.get("media_id")) != event["media_id"]
                                or text(row.get("media_source")) != event["media_source"]):
@@ -194,9 +198,9 @@ def _matching_histories(adapter, target, storage, event, file_scope):
     return result
 
 
-def _bridge_file(adapter, row, scope, *, cloud_enabled=True):
+def _bridge_file(adapter, row, scope, paths, *, cloud_enabled=True):
     """按明确目录和历史核验副本，仅开启网盘处理时读取云端实体。"""
-    local_path = path_text(row["dest"])
+    local_path = paths.checked_library(row["dest"])
     if not within(local_path, scope["library"], strict=True):
         raise DeleteRejected("本地整理副本越过映射范围")
     relative = PurePosixPath(local_path).relative_to(scope["library"])
@@ -249,6 +253,7 @@ def build_plan(plugin, event: dict, config: dict, adapter=None, *, preview=False
             "cloud_files": [], "source_files": [], "tasks": [], "records": [], "sources": []}
     cloud_enabled = config["sync_delete_cloud"] and not config.get("sync_delete_mv_enabled")
     records, cloud, library_files = {}, {}, {}
+    paths = SourcePaths(config)
     for scope in scopes:
         waiting_for_mv = scope["cloud"] and config.get("sync_delete_mv_enabled")
         if not preview and not waiting_for_mv and adapter.lookup("local", scope["local_path"], scope["local"]) is not None:
@@ -260,12 +265,12 @@ def build_plan(plugin, event: dict, config: dict, adapter=None, *, preview=False
         found = _matching_histories(adapter, target, scope["storage"], event, file_scope)
         bridge_targets, bridge_paths = {}, {}
         if scope.get("library"):
-            bridged = _matching_histories(adapter, scope["library_path"], "local", event, file_scope)
+            bridged = _matching_histories(adapter, scope["library_path"], "local", event, file_scope, paths)
             if not found and not bridged:
                 raise DeleteSkipped("显式映射的本地整理目录没有对应记录")
             for row in bridged:
                 local_file, cloud_path, cloud_file = _bridge_file(
-                    adapter, row, scope, cloud_enabled=cloud_enabled,
+                    adapter, row, scope, paths, cloud_enabled=cloud_enabled,
                 )
                 if config["sync_delete_source"]:
                     library_files[local_file["path"]] = local_file
@@ -311,7 +316,6 @@ def build_plan(plugin, event: dict, config: dict, adapter=None, *, preview=False
             raise DeleteSkipped("没有对应的整理记录")
     plan["records"] = list(records.values())
     plan["cloud_files"] = list(cloud.values())
-    paths = SourcePaths(config)
     source_paths, roots, known_roots, source_nodes = {}, set(), {}, {}
     source_record_snapshots = {}
     relationships = relation_records(plugin)

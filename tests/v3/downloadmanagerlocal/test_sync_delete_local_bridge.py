@@ -109,6 +109,42 @@ def test_uploaded_move_uses_recorded_size_when_local_copy_is_absent():
         service.build_plan(plugin, event(), service.config_for(plugin), adapter)
 
 
+def historical_library_case(dest="/vol2/1000/library/A.mkv"):
+    """只用已显式下载源别名推导旧 LK 路径，并保留历史原文。"""
+    plugin, adapter = bridge_case()
+    plugin._sync_delete_source_paths = "/downloads"
+    plugin._sync_delete_source_aliases = "/vol2/1000/downloads#/downloads"
+    adapter.records[0].update(dest=dest, dest_storage="local", dest_fileitem={"size": 100})
+    return plugin, adapter
+
+
+def test_historical_library_prefix_plans_and_deletes_original_record():
+    """旧 LK 路径映射到当前文件后仍以数据库原始 dest 完成复核与删除。"""
+    plugin, adapter = historical_library_case()
+    deleted_rows = []
+    delete_record = adapter.delete_record
+    adapter.delete_record = lambda row: (deleted_rows.append(dict(row)), delete_record(row))
+
+    runtime, job = queued(plugin)
+    runtime.execute(job, adapter)
+
+    assert job["state"] == "completed"
+    assert job["plan"]["records"][0]["dest"] == "/vol2/1000/library/A.mkv"
+    assert {item["path"] for item in job["plan"]["source_files"]} == {"/downloads/A.mkv", "/library/A.mkv"}
+    assert [row["dest"] for row in deleted_rows] == ["/vol2/1000/library/A.mkv"]
+    assert not adapter.records
+
+
+def test_unconfigured_library_prefix_is_not_planned():
+    """只有已配置下载源别名推导出的挂载前缀可以命中旧整理目录。"""
+    plugin, adapter = historical_library_case("/other-host/library/A.mkv")
+
+    with pytest.raises(DeleteRejected, match="没有对应记录"):
+        service.build_plan(plugin, event(), service.config_for(plugin), adapter, preview=True)
+
+    assert not adapter.calls
+
+
 def test_cloud_deleted_before_notification_still_cleans_exact_source():
     """实体先被其它同步链删除时，完整历史身份允许幂等续办本集关联。"""
     plugin, adapter = bridge_case()

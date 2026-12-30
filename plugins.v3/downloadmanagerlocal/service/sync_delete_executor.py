@@ -115,7 +115,7 @@ class DeleteExecutor:
             if current is not None and current.get("identity") != target.get("identity"):
                 raise DeleteSkipped("文件身份已变化，停止旧删除任务")
         self.record_ids = {record["id"] for record in self.plan["records"]}
-        check_history_plan(self.plan, self.adapter, self.job.get("records_done", ()))
+        check_history_plan(self.plan, self.adapter, self.job.get("records_done", ()), config=self.config)
         for target in self.plan["source_files"]:
             if any(row["id"] not in self.record_ids for row in self.adapter.histories(source=target["path"])):
                 raise DeleteSkipped("源文件已有其它整理记录引用，停止旧任务重试")
@@ -191,7 +191,8 @@ class DeleteExecutor:
                             check_source_download_references({**self.plan, "source_files": [target]}, self.adapter)
                         check_sidecar_references(self.plan, self.adapter, target=target)
                     check_history_plan(self.plan, self.adapter, self.job.get("records_done", ()),
-                                       source_target=target if key == "source_files" else None)
+                                       source_target=target if key == "source_files" else None,
+                                       config=self.config)
                     self._source_check(target=target)
                     self._begin_write()
                     outcome = self.adapter.delete_file(target)
@@ -213,7 +214,7 @@ class DeleteExecutor:
             if task["status"] == "removed":
                 continue
             if task["action"] == "remove":
-                check_history_plan(self.plan, self.adapter, self.job.get("records_done", ()))
+                check_history_plan(self.plan, self.adapter, self.job.get("records_done", ()), config=self.config)
                 current = self.adapter.torrent(task["downloader"], task["id"])
                 if current is None or current["identity"] != task["identity"]:
                     raise DeleteSkipped("删除前关联任务身份消失或变化，停止删除")
@@ -273,7 +274,7 @@ class DeleteExecutor:
             for record in self.plan["records"]:
                 self._check()
                 if record["id"] not in self.job["records_done"]:
-                    check_history_plan(self.plan, self.adapter, self.job.get("records_done", ()))
+                    check_history_plan(self.plan, self.adapter, self.job.get("records_done", ()), config=self.config)
                     self._begin_write()
                     self.adapter.delete_record(record)
                     self.job["records_done"].append(record["id"])

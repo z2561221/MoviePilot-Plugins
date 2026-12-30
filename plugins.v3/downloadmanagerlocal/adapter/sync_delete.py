@@ -48,6 +48,25 @@ def packed(item) -> dict:
             ("storage", "path", "type", "name", "fileid", "parent_fileid", "size", "modify_time_ns")}
 
 
+def _merge_histories(batches):
+    """等价路径查询可能重复命中同一行，按原始身份合并并限制总量。"""
+    result = {}
+    for rows in batches:
+        for row in rows:
+            if row["id"] in result and result[row["id"]] != row:
+                raise DeleteRetryable("整理历史身份在查询期间变化")
+            result[row["id"]] = row
+            if len(result) > 20000:
+                raise DeleteRetryable("整理历史查询规模过大")
+    return list(result.values())
+
+
+def library_histories(adapter, paths, target, *, directory=False):
+    """查询整理目录的所有等价名称，调用方仍须精确核对存储和目标。"""
+    suffix = "/" if directory else ""
+    return _merge_histories(adapter.histories(search=path + suffix) for path in paths.library_equivalents(target))
+
+
 class SyncDeleteAdapter:
     """隔离所有外部影响，测试以同一接口的内存替身验证执行顺序。"""
 
@@ -70,15 +89,9 @@ class SyncDeleteAdapter:
     def histories(self, *, search: str = "", source: str = "") -> list[dict]:
         """完整分页读取相关整理历史，截断、重复或总数漂移均拒绝执行。"""
         if source:
-            result = {}
-            for candidate in SourcePaths(self.config).equivalents(source):
-                for row in self._histories(search=search, source=candidate):
-                    if row["id"] in result and result[row["id"]] != row:
-                        raise DeleteRetryable("整理历史身份在查询期间变化")
-                    result[row["id"]] = row
-                    if len(result) > 20000:
-                        raise DeleteRetryable("整理历史查询规模过大")
-            return list(result.values())
+            paths = SourcePaths(self.config)
+            return _merge_histories(self._histories(search=search, source=path)
+                                    for path in paths.equivalents(source))
         return self._histories(search=search)
 
     def _histories(self, *, search: str = "", source: str = "") -> list[dict]:

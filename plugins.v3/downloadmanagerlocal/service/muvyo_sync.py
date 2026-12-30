@@ -7,7 +7,7 @@ from time import time
 from app.sdk.logging import logger
 
 from ..adapter.muvyo import Muvyo
-from ..adapter.sync_delete import SyncDeleteAdapter
+from ..adapter.sync_delete import SyncDeleteAdapter, library_histories
 from ..model.source_paths import SourcePaths
 from ..model.sync_delete import (
     MAX_PENDING,
@@ -18,7 +18,6 @@ from ..model.sync_delete import (
     fingerprint,
     mapped_scope,
     mappings,
-    path_text,
     text,
     within,
 )
@@ -35,7 +34,8 @@ def _field(value, key):
 
 def _paths(target, config):
     """只由唯一四段映射反推双路径，复用原排除目录校验。"""
-    target = PurePosixPath(path_text(target))
+    source_paths = SourcePaths(config)
+    target = PurePosixPath(source_paths.checked_library(target))
     if target.suffix.lower() not in MEDIA_EXTENSIONS - {".strm"}:
         return None
     roots = [m for m in mappings(config) if m["library"] and within(target, m["library"], strict=True)]
@@ -137,16 +137,19 @@ def _new_version(mv, event, config):
     return new
 
 
-def _check_transfer(adapter, event):
+def _check_transfer(adapter, event, config):
     """旧源必须仍由本次新版独占，旧目标不能已交给别的整理记录。"""
     target = event["paths"][0]
     rows = adapter.histories(source=event["source"])
-    if (len(rows) != 1 or rows[0].get("dest") != target or rows[0].get("dest_storage") != "local"
+    sources = SourcePaths(config)
+    if (len(rows) != 1 or rows[0].get("dest_storage") != "local"
+            or sources.checked_library(rows[0].get("dest")) != target
             or (event.get("history_id") and rows[0]["id"] != event["history_id"])):
         raise DeleteRejected("重整后的 MP 整理记录已变化，需人工核对")
     previous = event["old"]["library"]
-    if any(row["id"] != rows[0]["id"] and row.get("dest") == previous
-           for row in adapter.histories(search=previous)):
+    if any(row["id"] != rows[0]["id"] and text(row.get("dest_storage") or "local") == "local"
+           and sources.normalize_library(row.get("dest")) == previous
+           for row in library_histories(adapter, sources, previous)):
         raise DeleteRejected("旧整理目标已有其它记录引用")
 
 
@@ -173,7 +176,7 @@ def cleanup_reorganized(runtime, job, config, adapter):
     mv = Muvyo(runtime.plugin, config, job["mv_deadline"])
     if mv.identity != event["connection"]:
         raise DeleteRejected("MV 连接已变化，保留旧资源")
-    _check_transfer(adapter, event)
+    _check_transfer(adapter, event, config)
     new = _new_version(mv, event, config)
     shared = old["cloud"] == new["cloud"] or old["strm"] == new["strm"]
     if job.get("side_effects_started"):
@@ -206,7 +209,7 @@ def cleanup_reorganized(runtime, job, config, adapter):
         result = "已清理旧监控事件和资源" if old["event_id"] else "已按预览清理历史资源"
     if _new_version(mv, event, config) != new:
         raise DeleteRejected("MV 清理前新版身份变化")
-    _check_transfer(adapter, event)
+    _check_transfer(adapter, event, config)
     mv.check()
     runtime.check(config)
     if time() >= job["mv_deadline"]:
@@ -219,13 +222,16 @@ def cleanup_reorganized(runtime, job, config, adapter):
     return result
 
 
-def _history_target(scope, records):
+def _history_target(scope, records, source_paths):
     """只允许一个确切的整理版本，无 ID 的本地整理记录由 MV 回执补足。"""
     matches = []
     for row in records:
         dest = PurePosixPath(row["dest"])
-        if scope["library"] and row.get("dest_storage") == "local" and within(dest, scope["library"], strict=True):
-            dest = PurePosixPath(scope["target"]) / dest.relative_to(scope["library"])
+        if scope["library"] and row.get("dest_storage") == "local":
+            normalized = source_paths.checked_library(row["dest"])
+            if not within(normalized, scope["library"], strict=True):
+                continue
+            dest = PurePosixPath(scope["target"]) / PurePosixPath(normalized).relative_to(scope["library"])
         elif row.get("dest_storage") != scope["storage"]:
             continue
         if str(dest.with_suffix(".strm")) == scope["target_path"]:
@@ -257,9 +263,10 @@ def confirm_deep_delete(runtime, job, config, adapter):
     paths = {scope[key] for scope in scopes for key in ("local_path", "emby_path")}
     receipts = mv.receipts(paths, job["created_at"] - 10)
     identities = job.setdefault("mv_targets", {})
+    source_paths = SourcePaths(config)
     for scope in scopes:
         strm = scope["local_path"]
-        cloud, history_id = _history_target(scope, job["plan"]["records"])
+        cloud, history_id = _history_target(scope, job["plan"]["records"], source_paths)
         rows = [r for r in receipts if r["path"] in {strm, scope["emby_path"]}]
         if not rows:
             raise DeleteRetryable("等待 MV 接收对应的 media_del 通知")
@@ -300,12 +307,14 @@ class TransferSnapshots:
         self.sources = SourcePaths(config)
         adapter = SyncDeleteAdapter(runtime.plugin, config)
         for root in {m["library"] for m in mappings(config) if m["library"]}:
-            for row in adapter.histories(search=root + "/"):
+            for row in library_histories(adapter, self.sources, root, directory=True):
                 if (row.get("src_storage") != "local" or row.get("dest_storage") != "local"
-                        or not row.get("src") or not row.get("dest") or not within(row["dest"], root, strict=True)):
+                        or not row.get("src") or not row.get("dest")):
                     continue
-                source = self.sources.canonical(row["src"])
-                self.targets.setdefault(source, set()).add(row["dest"])
+                dest = self.sources.normalize_library(row["dest"])
+                if within(dest, root, strict=True):
+                    source = self.sources.canonical(row["src"])
+                    self.targets.setdefault(source, set()).add(dest)
 
     def capture(self, event):
         """写入前冻结旧身份，快照失败只阻止联动，绝不取消宿主整理。"""
@@ -361,7 +370,7 @@ class TransferSnapshots:
                 or _field(target, "storage") != "local"):
             return
         source = self.sources.canonical(_field(item, "path"))
-        dest = path_text(_field(target, "path"))
+        dest = self.sources.normalize_library(_field(target, "path"))
         with self.runtime.lock:
             entry = self.pending.pop((source, dest), None)
             if _paths(dest, self.config):
