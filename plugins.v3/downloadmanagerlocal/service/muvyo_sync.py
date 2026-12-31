@@ -1,12 +1,13 @@
 """Muvyo 联动：重整仅处理旧 MV 资源，神医删除仅核验外部结果。"""
 
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import PurePosixPath
 from time import time
 
 from app.sdk.logging import logger
 
-from ..adapter.muvyo import Muvyo
+from ..adapter.muvyo import Muvyo, MuvyoWriteUncertain
 from ..adapter.sync_delete import SyncDeleteAdapter, library_histories
 from ..model.source_paths import SourcePaths
 from ..model.sync_delete import (
@@ -18,6 +19,7 @@ from ..model.sync_delete import (
     fingerprint,
     mapped_scope,
     mappings,
+    path_text,
     text,
     within,
 )
@@ -98,7 +100,7 @@ def _snapshot(mv, paths, *, previous=None):
                 event_id=_event(events, paths, storage))
 
 
-def _require_absent(mv, old):
+def _require_absent(mv, old, *, directory_member=False):
     """已绑定的 115 文件和 STRM 双路径都须为空，错误或新身份绝不视作已删除。"""
     cloud, strm = old["cloud"], old["strm"]
     info = mv.file(old["storage"], cloud)
@@ -106,7 +108,9 @@ def _require_absent(mv, old):
         if text(info["file_id"]) != old["file_id"]:
             raise DeleteRejected("同路径已出现新版 115 文件")
         raise DeleteRetryable("MV 旧 115 文件仍在")
-    mv.verify_id_absent(old)
+    # 整个目录已消失时，所有成员的旧 ID 在同一次上级目录枚举中复核。
+    if not directory_member:
+        mv.verify_id_absent(old)
     records = mv.matching(cloud, strm)
     if records:
         row = _record(records, old)
@@ -217,29 +221,150 @@ def cleanup_reorganized(runtime, job, config, adapter):
     job.update(side_effects_started=True, mv_new=new, side_effect_operation="mv_delete_pending")
     runtime.save(job)
     runtime.check(config)
-    mv.delete(old, new)
+    try:
+        mv.delete(old, new)
+    except MuvyoWriteUncertain:
+        runtime.stop.wait(min(2, max(0, job["mv_deadline"] - time())))
+        runtime.check(config)
+        mv.check()
+        _check_transfer(adapter, event, config)
+        result = "MV 删除请求异常，已只读回读确认清理完成"
     _verify_cleanup(mv, event, config, new, shared)
     return result
 
 
-def _history_target(scope, records, source_paths):
-    """只允许一个确切的整理版本，无 ID 的本地整理记录由 MV 回执补足。"""
-    matches = []
-    for row in records:
-        dest = PurePosixPath(row["dest"])
-        if scope["library"] and row.get("dest_storage") == "local":
-            normalized = source_paths.checked_library(row["dest"])
-            if not within(normalized, scope["library"], strict=True):
+def _history_targets(scopes, records, config):
+    """每条整理记录只能归属一个通知范围，每个 STRM 只能对应一个整理版本。"""
+    sources = SourcePaths(config)
+    groups = []
+    seen = set()
+    paths = set()
+    for scope in scopes:
+        folder = not scope["local_path"].lower().endswith(".strm")
+        targets = []
+        for row in records:
+            dest = PurePosixPath(path_text(row["dest"]))
+            local = row.get("dest_storage") == "local"
+            if local and scope["library"]:
+                normalized = sources.checked_library(row["dest"])
+                if not within(normalized, scope["library"], strict=True):
+                    continue
+                dest = PurePosixPath(scope["target"]) / PurePosixPath(normalized).relative_to(scope["library"])
+            elif row.get("dest_storage") != scope["storage"]:
                 continue
-            dest = PurePosixPath(scope["target"]) / PurePosixPath(normalized).relative_to(scope["library"])
-        elif row.get("dest_storage") != scope["storage"]:
-            continue
-        if str(dest.with_suffix(".strm")) == scope["target_path"]:
-            file_id = (row.get("dest_fileitem") or {}).get("fileid") if row.get("dest_storage") != "local" else None
-            matches.append((str(dest), text(file_id)))
-    if len(matches) != 1:
-        raise DeleteRejected("MV 删除无法唯一定位整理版本")
-    return matches[0]
+            if folder:
+                if not within(dest, scope["target_path"], strict=True):
+                    continue
+            elif str(dest.with_suffix(".strm")) != scope["target_path"]:
+                continue
+            if dest.suffix.lower() not in MEDIA_EXTENSIONS - {".strm"}:
+                raise DeleteRejected("MV 整理记录缺少可核验的媒体文件")
+            relative = dest.relative_to(scope["target"]).with_suffix(".strm")
+            child = mapped_scope(str(PurePosixPath(scope["emby"]) / relative), config)
+            strm = child["local_path"]
+            if (child["emby"] != scope["emby"] or strm in paths or row["id"] in seen):
+                raise DeleteRejected("MV 删除无法唯一定位整理版本")
+            seen.add(row["id"])
+            paths.add(strm)
+            file_id = None if local else (row.get("dest_fileitem") or {}).get("fileid")
+            targets.append({"cloud": str(dest), "strm": strm, "emby": child["emby_path"], "file_id": text(file_id)})
+        if not targets:
+            raise DeleteRejected("MV 删除范围缺少对应整理版本")
+        groups.append((scope, folder, targets))
+    if len(seen) != len(records):
+        raise DeleteRejected("MV 删除计划包含未匹配的整理记录")
+    return groups
+
+
+def _confirmed(rows, target, event, *, folder=False, child=False):
+    """仅忽略同目标的冗余失败。不同文件 ID、账号或条目不能被正回执掩盖。"""
+    positives = [row for row in rows if row["status"] == "deleted"]
+    if not positives:
+        raise DeleteRetryable("等待 MV 确认 deep.delete 或 media_del 删除结果")
+    if len({row["event_type"] for row in positives}) != len(positives):
+        raise DeleteRejected("MV 删除回执不唯一")
+    receipt = next((row for row in positives if row["event_type"] == "deep.delete"), positives[0])
+    file_id = receipt["file_id"]
+    if (not receipt["storage"] or not file_id.isdecimal() or not int(file_id)
+            or (target.get("file_id") and file_id != target["file_id"])):
+        raise DeleteRejected("MV 删除回执缺少唯一的 115 身份")
+    expected = {"storage": receipt["storage"], "type": "115", "cloud": target["cloud"],
+                "strm": target["strm"], "file_id": file_id}
+    for row in rows:
+        if row["status"] not in {"deleted", "failed", "skipped", "not_found"}:
+            raise DeleteRetryable("等待 MV 完成同路径删除")
+        deleted = row["status"] == "deleted"
+        if row["folder"] != folder or (folder and deleted and row["event_type"] != "deep.delete"):
+            raise DeleteRejected("MV 删除回执范围冲突")
+        if any((deleted or row[key]) and row[key] != value for key, value in expected.items()):
+            raise DeleteRejected("MV 删除回执与原资源身份不一致")
+        if row["item_id"] and receipt["item_id"] and row["item_id"] != receipt["item_id"]:
+            raise DeleteRejected("MV 删除回执条目冲突")
+        # MP 的单集通知可能使用 SeriesId，MV 的 item_id 是单集 Id。
+        ids = {row["item_id"]}
+        if row["kind"] in {"episode", "season"} and (child or row["kind"] == event.get("kind")):
+            ids.add(row["series_id"])
+            if child and event.get("kind") == "season":
+                ids.add(row["season_id"])
+        if event.get("item_id") and (deleted or row["item_id"]) and event["item_id"] not in ids:
+            raise DeleteRejected("MV 删除回执与 Emby 条目不一致")
+    return expected
+
+
+def _check_group(mv, adapter, job, scope, folder, targets, receipts):
+    """整季或整剧须有目录凭据，或所有成员逐一提供删除凭据。"""
+    event = job["event"]
+    identities = job.setdefault("mv_targets", {})
+    root = {"cloud": scope["target_path"], "strm": scope["local_path"]}
+    folder_rows = receipts.get(root["strm"], []) if folder else []
+    directory = None
+    if folder_rows:
+        directory = _confirmed(folder_rows, root, event, folder=True)
+        if identities.setdefault(root["strm"], directory) != directory:
+            raise DeleteRejected("MV 目录身份在等待期间发生变化")
+    elif folder and root["strm"] in identities:
+        raise DeleteRejected("MV 删除目录凭据已变化")
+    storage = directory["storage"] if directory else None
+    ids = set()
+    work = []
+    for target in targets:
+        strm = target["strm"]
+        rows = receipts.get(strm, [])
+        if rows or not directory:
+            old = _confirmed(rows, target, event, child=folder)
+        else:
+            old = dict(target, storage=storage)
+        storage = storage or old["storage"]
+        if storage != old["storage"] or old["file_id"] in ids:
+            raise DeleteRejected("MV 目录内存储账号或文件身份冲突")
+        if old["file_id"]:
+            ids.add(old["file_id"])
+        if identities.setdefault(strm, old) != old:
+            raise DeleteRejected("MV 删除目标在等待期间发生变化")
+        work.append(old)
+
+    if folder:
+        # 仅并发读取 MV；任务检查点和本地存储适配器都由队列线程持有。
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            for start in range(0, len(work), 3):
+                batch = work[start:start + 3]
+                checks = [pool.submit(_require_absent, mv, old, directory_member=True) for old in batch]
+                for check in checks:
+                    check.result()
+    else:
+        _require_absent(mv, work[0])
+    for old in work:
+        if adapter.lookup("local", old["strm"], scope["local"]) is not None:
+            raise DeleteRejected("同路径 STRM 已重新出现")
+    if folder:
+        if mv.directory(storage, root["cloud"]) is not None:
+            raise DeleteRetryable("MV 旧云端目录仍在")
+        old_folder = directory or dict(root, storage=storage, file_id="")
+        mv.verify_id_absent(dict(old_folder, child_ids=ids))
+        if mv.matching(root["cloud"], root["strm"], directory=True):
+            raise DeleteRetryable("MV 目录内仍有 STRM 记录")
+        if adapter.lookup("local", root["strm"], scope["local"]) is not None:
+            raise DeleteRetryable("本地 STRM 目录仍在")
 
 
 def confirm_deep_delete(runtime, job, config, adapter):
@@ -255,38 +380,25 @@ def confirm_deep_delete(runtime, job, config, adapter):
         raise DeleteRejected("MV 缺少本轮等待时限，请重新核验")
     if event.get("event") != "deep.delete" or job["plan"].get("cloud_files"):
         raise DeleteRejected("MV 联动只允许神医深度删除的本地阶段")
-    if any(not scope["local_path"].lower().endswith(".strm") for scope in scopes):
-        raise DeleteRejected("MV 需要逐文件 STRM 路径，不能按目录放行")
     mv = Muvyo(runtime.plugin, config, job["mv_deadline"])
     if job.setdefault("mv_connection", mv.identity) != mv.identity:
         raise DeleteRejected("MV 连接已变化，请人工核对")
-    paths = {scope[key] for scope in scopes for key in ("local_path", "emby_path")}
-    receipts = mv.receipts(paths, job["created_at"] - 10)
-    identities = job.setdefault("mv_targets", {})
-    source_paths = SourcePaths(config)
-    for scope in scopes:
-        strm = scope["local_path"]
-        cloud, history_id = _history_target(scope, job["plan"]["records"], source_paths)
-        rows = [r for r in receipts if r["path"] in {strm, scope["emby_path"]}]
-        if not rows:
-            raise DeleteRetryable("等待 MV 接收对应的 media_del 通知")
-        if len(rows) != 1:
-            raise DeleteRejected("MV 删除回执不唯一")
-        receipt = rows[0]
-        if receipt["status"] in {"failed", "skipped", "skipped_self_delete"}:
-            raise DeleteRejected("MV 删除失败或已跳过，保留本地源文件与任务")
-        if receipt["status"] != "deleted":
-            raise DeleteRetryable("等待 MV 处理删除通知")
-        if (receipt["type"] != "115" or receipt["cloud"] != cloud or receipt["strm"] != strm
-                or not receipt["storage"] or not receipt["file_id"].isdecimal() or not int(receipt["file_id"])
-                or (history_id and receipt["file_id"] != history_id)
-                or (event.get("item_id") and receipt["item_id"] != event["item_id"])):
-            raise DeleteRejected("MV 删除回执与原资源身份不一致")
-        if identities.setdefault(strm, receipt) != receipt:
-            raise DeleteRejected("MV 删除目标在等待期间发生变化")
-        _require_absent(mv, receipt)
-        if adapter.lookup("local", strm, scope["local"]) is not None:
-            raise DeleteRejected("同路径 STRM 已重新出现")
+    groups = _history_targets(scopes, job["plan"]["records"], config)
+    aliases = {}
+    for scope, folder, targets in groups:
+        if folder:
+            if event.get("kind") not in {"season", "series"}:
+                raise DeleteRejected("MV 仅支持整季或整剧目录删除")
+            aliases[scope["emby_path"]] = aliases[scope["local_path"]] = scope["local_path"]
+        for target in targets:
+            aliases[target["emby"]] = aliases[target["strm"]] = target["strm"]
+    receipts = {}
+    for row in mv.receipts(set(aliases), job["created_at"] - 10):
+        if row["path"] not in aliases:
+            raise DeleteRejected("MV 目录内存在未匹配的删除回执")
+        receipts.setdefault(aliases[row["path"]], []).append(row)
+    for scope, folder, targets in groups:
+        _check_group(mv, adapter, job, scope, folder, targets, receipts)
     mv.check()
     runtime.check(config)
     if time() >= job["mv_deadline"]:

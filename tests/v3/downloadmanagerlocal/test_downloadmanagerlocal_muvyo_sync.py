@@ -18,6 +18,7 @@ from app.plugins.downloadmanagerlocal.model.sync_delete import (
     DeleteRejected,
     DeleteRetryable,
     config_for,
+    event_snapshot,
     fingerprint,
 )
 from app.plugins.downloadmanagerlocal.service import muvyo_sync as sync
@@ -59,11 +60,11 @@ class Server:
         self.records.pop("/strm/A.strm", None)
         self.files.pop("/media/A.mkv", None)
 
-    def receipt(self, status="deleted", **changes):
+    def receipt(self, status="deleted", event_type="media_del", **changes):
         target = {"storage_type": "115", "storage_slug": "drive", "file_id": "1001", "cloud_file": "/media/A.mkv",
                       "strm_path": "/strm/A.strm", "strm_content": SECRET}
         target.update(changes)
-        self.receipts.append({"id": len(self.receipts) + 1, "event_type": "media_del", "item_path": "/emby/A.strm",
+        self.receipts.append({"id": len(self.receipts) + 1, "event_type": event_type, "item_path": "/emby/A.strm",
                                   "created_at": datetime.now().astimezone().isoformat(), "delete_status": status,
                                   "delete_target": json.dumps(target)})
 
@@ -72,7 +73,13 @@ class Server:
         return self
 
     def request(self, method, url, *, timeout, allow_redirects, raise_exception, **kwargs):
-        assert 0 < timeout <= 8 and not allow_redirects and raise_exception
+        write = method == "DELETE" or url.endswith("/files/115/delete")
+        read_timeout = 20 if url.endswith("/files/115/info") else 8
+        assert 0 < timeout <= (60 if write else read_timeout) and not allow_redirects and raise_exception
+        if url.endswith("/files/115/info"):
+            self.info_timeout = timeout
+        if write:
+            self.write_timeout = timeout
         assert url.startswith(HOST + "/api/v1/")
         data = self.route(method, url.split("/api/v1/")[1], kwargs.get("params", {}), kwargs.get("json", {}))
         return SimpleNamespace(status_code=200, json=lambda: {"success": True, "data": deepcopy(data)})
@@ -251,7 +258,7 @@ def test_uncertain_ownership_keeps_both_versions(case, conflict):
     assert not adapter.calls and not server.writes
 
 
-def test_wait_for_upload_and_read_back_after_ambiguous_write(case):
+def test_wait_for_upload_and_read_back_after_ambiguous_write(case, monkeypatch):
     plugin, adapter, server = case
     runtime, job = reorganize(case, publish=False)
     with pytest.raises(DeleteRetryable):
@@ -259,13 +266,159 @@ def test_wait_for_upload_and_read_back_after_ambiguous_write(case):
     assert not server.writes
     server.publish("B.mkv", 2)
     server.fail_after_write = True
-    with pytest.raises(DeleteRetryable) as exc:
-        runtime.execute(job, adapter)
-    assert SECRET not in str(exc.value) and SECRET not in str(plugin.data)
-    job = runtime.jobs()[job["id"]]
-    assert job["side_effects_started"] and not runtime._schedule_retry(job, "timeout")
+    waits = []
+    monkeypatch.setattr(runtime.stop, "wait", waits.append)
     runtime.execute(job, adapter)
+    job = runtime.jobs()[job["id"]]
+    assert waits == [2] and server.write_timeout == 60
+    assert SECRET not in str(plugin.data) and "side_effect_operation" not in job
+    assert job["side_effects_started"] and not runtime._schedule_retry(job, "timeout")
     assert job["state"] == "completed" and len(server.writes) == 1 and not adapter.calls
+
+
+@pytest.mark.parametrize("fault", ["event", "replaced", "missing_new"])
+def test_timeout_never_replays_an_unconfirmed_write(case, monkeypatch, fault):
+    plugin, adapter, server = case
+    runtime, job = reorganize(case)
+    server.fail_after_write = True
+    old_event = server.events[1]
+
+    def during_wait(delay):
+        assert delay == 2 and len(server.writes) == 1
+        if fault == "event":
+            server.events[1] = old_event
+        elif fault == "replaced":
+            server.publish("A.mkv", 3)
+        else:
+            server.files.clear()
+
+    monkeypatch.setattr(runtime.stop, "wait", during_wait)
+    for _ in range(2):
+        with pytest.raises(DeleteRejected):
+            runtime.execute(job, adapter)
+        job = runtime.jobs()[job["id"]]
+        assert job["side_effect_operation"] == "mv_delete_pending" and not runtime._schedule_retry(job, "timeout")
+    assert len(server.writes) == 1 and not adapter.calls and SECRET not in str(plugin.data)
+
+
+@pytest.mark.parametrize("redundant", ["failed", "skipped", "not_found"])
+def test_deep_receipt_recognizes_mp_series_id_and_mv_episode_id(case, redundant):
+    plugin, adapter, server = case
+    runtime, job = queued(plugin)
+    job["event"].update(kind="episode", item_id="84988", media_source="themoviedb", media_id="286171",
+                        season=1, episode=39)
+    adapter.records[0].update(media_source="themoviedb", media_id="286171", seasons="S01", episodes="E39")
+    server.receipt(redundant, storage_type=None)
+    server.remove_old()
+    with pytest.raises(DeleteRetryable):
+        runtime.execute(job, adapter)
+    assert not adapter.calls
+    server.receipt(event_type="deep.delete")
+    item = {"Id": "86134", "SeriesId": "84988", "Type": "Episode"}
+    server.receipts[-1].update(item_id="86134", raw_data=json.dumps({"Item": item, "extra": SECRET}))
+    runtime.execute(job, adapter)
+    assert job["state"] == "completed" and not adapter.tasks and not adapter.records
+    assert not server.writes and SECRET not in str(plugin.data)
+
+
+@pytest.mark.parametrize("conflict", ["storage", "file_id", "item", "pending", "local", "cloud", "record"])
+def test_conflicting_receipt_or_replacement_preserves_local_files(case, conflict):
+    plugin, adapter, server = case
+    runtime, job = queued(plugin)
+    server.receipt("pending" if conflict == "pending" else "failed",
+                   file_id="2222" if conflict == "file_id" else "1001",
+                   storage_slug="other" if conflict == "storage" else "drive")
+    server.receipt(event_type="deep.delete")
+    if conflict == "item":
+        job["event"]["item_id"] = "expected"
+        server.receipts[-1]["item_id"] = "other"
+    if conflict != "cloud":
+        server.remove_old()
+    if conflict == "local":
+        adapter.put("local", "/strm/A.strm")
+    if conflict == "record":
+        server.publish("A.mp4", 2)
+    with pytest.raises(DeleteRejected):
+        runtime.execute(job, adapter)
+    assert not adapter.calls and not server.writes
+
+
+def directory_case(case, kind, *, individual=False):
+    """通过正常删除队列、映射和 HTTP 适配器处理一剧两集。"""
+    plugin, adapter, server = case
+    server.remove_old()
+    folder = "/Series/Season 01" if kind == "season" else "/Series"
+    event = event_snapshot({"event": "deep.delete", "channel": "emby", "server_name": "Emby",
+                            "item_path": "/emby" + folder, "media_type": kind, "season_id": 1,
+                            "media_id": "286171", "media_source": "themoviedb"})
+    row = adapter.records.pop()
+    for number in (1, 2):
+        stem = f"/Series/Season 01/E{number:02d}"
+        src = f"/downloads/E{number:02d}.mkv"
+        adapter.put("local", src)
+        adapter.records.append(dict(row, id=number, src=src, src_fileitem={"size": 100},
+                                    dest="/library" + stem + ".mkv",
+                                    media_id="286171", media_source="themoviedb", seasons="S01", episodes=f"E{number:02d}"))
+        if individual:
+            server.receipt(event_type="deep.delete", cloud_file="/media" + stem + ".mkv",
+                           strm_path="/strm" + stem + ".strm", file_id=str(1000 + number))
+            server.receipts[-1]["item_path"] = "/emby" + stem + ".strm"
+    for task in adapter.tasks.values():
+        task["files"] = [r["src"] for r in adapter.records]
+    if not individual:
+        target = {"type": "folder", "cloud_file": "/media" + folder, "storage_slug": "drive"}
+        for action, status in [("media_del", "skipped"), ("deep.delete", "deleted")]:
+            if status == "deleted":
+                target.update(cloud_file_id="3547685256960148521", storage_type="115",
+                              item_path="/strm" + folder, matched_records=2, db_records=3)
+            server.receipts.append({"id": len(server.receipts) + 1, "event_type": action,
+                                    "item_path": "/emby" + folder, "delete_status": status,
+                                    "created_at": datetime.now().astimezone().isoformat(), "delete_target": json.dumps(target)})
+    runtime = service.DeleteRuntime(plugin)
+    job_id = runtime.submit(event)
+    return runtime, runtime.jobs()[job_id]
+
+
+@pytest.mark.parametrize("kind", ["season", "series"])
+@pytest.mark.parametrize("individual", [False, True])
+def test_directory_confirms_every_file_before_local_cleanup(case, kind, individual):
+    _, adapter, server = case
+    runtime, job = directory_case(case, kind, individual=individual)
+    runtime.execute(job, adapter)
+    assert server.info_timeout == 20
+    assert job["state"] == "completed" and not adapter.records and not adapter.tasks and not server.writes
+    for number in (1, 2):
+        assert ("file", "local", f"/downloads/E{number:02d}.mkv") in adapter.calls
+
+
+@pytest.mark.parametrize("fault", ["directory", "cloud", "local", "strm", "orphan", "alias", "missing", "extra", "id"])
+def test_directory_partial_deletion_keeps_the_entire_plan(case, fault):
+    _, adapter, server = case
+    runtime, job = directory_case(case, "series", individual=fault == "missing")
+    if fault == "directory":
+        server.files["/media/Series"] = {"storage_slug": "drive", "storage_type": "115",
+                                         "is_dir": True, "path": "/media/Series"}
+    if fault == "cloud":
+        server.publish("Series/Season 01/E02.mkv", 2)
+    if fault == "local":
+        adapter.put("local", "/strm/Series", "dir")
+    if fault == "strm":
+        adapter.put("local", "/strm/Series/Season 01/E02.strm")
+    if fault == "orphan":
+        server.records["orphan"] = {"id": 4, "strm_path": "/strm/Series/unrelated.strm"}
+    if fault == "alias":
+        adapter.records[1]["dest"] = "/library/Series/Season 01/E01.mp4"
+    if fault == "missing":
+        server.receipts.pop()
+    if fault == "extra":
+        server.receipt()
+        server.receipts[-1]["item_path"] = "/emby/Series/other.strm"
+    if fault == "id":
+        server.receipts[-1]["item_id"] = "wrong"
+        job["event"]["item_id"] = "expected"
+    with pytest.raises(DeleteRejected):
+        runtime.execute(job, adapter)
+    assert job["plan"] and not adapter.calls and not server.writes and len(adapter.records) == 2
 
 
 @pytest.mark.parametrize("cloud_enabled", [True, False])

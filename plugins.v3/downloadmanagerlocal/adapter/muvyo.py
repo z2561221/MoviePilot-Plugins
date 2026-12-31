@@ -10,8 +10,16 @@ from urllib.parse import urlsplit
 from app.schemas.types import SystemConfigKey
 from app.sdk.network import RequestUtils
 
-from ..model.sync_delete import DeleteRejected, DeleteRetryable, path_text, text
+from ..model.sync_delete import DeleteRejected, DeleteRetryable, path_text, text, within
 from ..utils.sensitive import sanitize_error
+
+READ_TIMEOUT = 8
+FILE_INFO_TIMEOUT = 20
+WRITE_TIMEOUT = 60
+
+
+class MuvyoWriteUncertain(DeleteRetryable):
+    """写入结果未知时保留已执行检查点，禁止自动重放写入。"""
 
 
 def connection(plugin, config):
@@ -50,6 +58,39 @@ def _record_id(value):
     return value
 
 
+def _object(value):
+    """MV 的目标和原事件可能是内嵌 JSON 字符串。"""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            raise DeleteRetryable("MV 删除回执格式无效") from None
+    if not isinstance(value, dict):
+        raise DeleteRetryable("MV 删除回执目标无效")
+    return value
+
+
+def _receipt(row):
+    """只保留必要身份，不传递原始报文、取件码和播放地址。"""
+    target = _object(row.get("delete_target") or {})
+    folder = target.get("type") == "folder"
+    item = {}
+    if row["event_type"] == "deep.delete":
+        item = _object(_object(row.get("raw_data") or {}).get("Item") or {})
+    item_id = text(row.get("item_id"))
+    if item.get("Id") and text(item["Id"]) != item_id:
+        raise DeleteRejected("MV 原始条目与回执 ID 冲突")
+    return {
+        "event_type": row["event_type"], "status": row.get("delete_status"),
+        "item_id": item_id, "series_id": text(item.get("SeriesId")), "season_id": text(item.get("SeasonId")),
+        "kind": text(row.get("item_type") or item.get("Type")).lower(), "path": row["item_path"],
+        "folder": folder, "cloud": target.get("cloud_file"),
+        "strm": target.get("item_path" if folder else "strm_path"),
+        "file_id": text(target.get("cloud_file_id" if folder else "file_id")),
+        "storage": target.get("storage_slug"), "type": target.get("storage_type"),
+    }
+
+
 class Muvyo:
     """不缓存账号配置、播放地址、原始报文或错误正文。"""
 
@@ -72,9 +113,12 @@ class Muvyo:
         remaining = self.deadline - time()
         if remaining <= 0:
             raise DeleteRejected("MV 等待超时，请人工核对")
+        write = method == "DELETE" or endpoint == "files/115/delete"
+        read_timeout = FILE_INFO_TIMEOUT if endpoint == "files/115/info" else READ_TIMEOUT
         try:
             response = self.http.request(method, f"{self.host}/api/v1/{endpoint}",
-                                         timeout=min(8, remaining), allow_redirects=False,
+                                         timeout=min(WRITE_TIMEOUT if write else read_timeout, remaining),
+                                         allow_redirects=False,
                                          raise_exception=True, **kwargs)
             if response is None or response.status_code != 200:
                 raise DeleteRetryable("MV 接口请求未成功")
@@ -82,10 +126,13 @@ class Muvyo:
         except DeleteRetryable:
             raise
         except (OSError, ValueError, TypeError, RuntimeError) as error:
+            # RequestUtils 的 ReadTimeout、连接中断和原生 TimeoutError 都属于 OSError。
+            if write and isinstance(error, OSError):
+                raise MuvyoWriteUncertain("MV 删除请求网络异常，结果待确认") from None
             raise DeleteRetryable(f"MV 请求异常：{sanitize_error(type(error).__name__)}") from None
         if not isinstance(result, dict) or result.get("success") is not True:
             raise DeleteRetryable("MV 未确认请求成功")
-        if method == "DELETE" or endpoint == "files/115/delete":
+        if write:
             # 写入只接受明确成功，最终结果还须独立回读。
             return {}
         data = result.get("data")
@@ -120,7 +167,7 @@ class Muvyo:
                 break
         raise DeleteRetryable("MV 记录未读取完整")
 
-    def matching(self, cloud, strm, *, monitor=False):
+    def matching(self, cloud, strm, *, monitor=False, directory=False):
         """两条路径分别检索后取并集，不能漏掉只复用其中一个路径的新版。"""
         endpoint = "monitor/events" if monitor else "strm/records"
         field = "dest_path" if monitor else "source_path"
@@ -128,7 +175,9 @@ class Muvyo:
         for path in (cloud, strm):
             for row in self._rows(endpoint, keyword=path):
                 pair = (row.get(field), row.get("strm_path"))
-                if cloud not in pair and strm not in pair:
+                descendant = directory and any(value and within(value, root)
+                                               for value, root in zip(pair, (cloud, strm)))
+                if not descendant and cloud not in pair and strm not in pair:
                     continue
                 if row["id"] in found and row != found[row["id"]]:
                     raise DeleteRetryable("MV 记录在核验期间发生变化")
@@ -144,12 +193,16 @@ class Muvyo:
             raise DeleteRetryable("MV 未返回准确的 STRM 状态")
         return rows[0]
 
-    def file(self, storage, path):
-        """4.4.24 只按路径取 info，返回的文件 ID 与取件码由上层绑定。"""
+    def _info(self, storage, path):
+        """只有明确的 info=null 能证明路径消失。"""
         data = self._request("GET", "files/115/info", params={"storage": storage, "path": path})
         if "info" not in data:
             raise DeleteRetryable("MV 未返回 115 文件状态")
-        info = data["info"]
+        return data["info"]
+
+    def file(self, storage, path):
+        """按路径取 info，文件 ID 与取件码由上层绑定。"""
+        info = self._info(storage, path)
         if info is None:
             return None
         if (not isinstance(info, dict) or info.get("path") != path or not storage
@@ -159,6 +212,17 @@ class Muvyo:
             raise DeleteRejected("MV 115 文件身份不明确")
         return info
 
+    def directory(self, storage, path):
+        """按完整路径确认目录仍在或已消失，不把目录误当作文件。"""
+        info = self._info(storage, path)
+        if info is None:
+            return None
+        if (not isinstance(info, dict) or info.get("path") != path
+                or info.get("storage_slug") != storage or info.get("storage_type") != "115"
+                or info.get("is_dir") is not True):
+            raise DeleteRejected("MV 目录身份不明确")
+        return info
+
     def verify_id_absent(self, old):
         """按原目录逐页核对回执 ID，避免把改名当删除。空目录被清理时核对上级目录。"""
         storage = old["storage"]
@@ -166,16 +230,10 @@ class Muvyo:
         for parent in missing.parents:
             if str(parent) == "/":
                 break
-            data = self._request("GET", "files/115/info", params={"storage": storage, "path": str(parent)})
-            if "info" not in data:
-                raise DeleteRetryable("MV 未返回父目录状态")
-            info = data["info"]
-            if info is not None:
-                if (info.get("path") != str(parent) or info.get("storage_slug") != storage
-                        or info.get("storage_type") != "115" or info.get("is_dir") is not True):
-                    raise DeleteRejected("MV 父目录归属不明确")
+            if self.directory(storage, str(parent)) is not None:
                 break
             missing = parent
+        old_ids = {old["file_id"], *old.get("child_ids", ())}
         seen = set()
         total = None
         for _ in range(50):
@@ -194,7 +252,7 @@ class Muvyo:
                         or row.get("storage_slug") != storage or row.get("storage_type") != "115"
                         or PurePosixPath(path_text(row.get("path"))).parent != parent):
                     raise DeleteRetryable("MV 目录文件身份不稳定")
-                if file_id == old["file_id"] or row["path"] == str(missing):
+                if file_id in old_ids or row["path"] == str(missing):
                     raise DeleteRejected("MV 目录仍有旧 115 文件 ID 或同路径资源")
                 seen.add(file_id)
             if len(seen) == total:
@@ -204,21 +262,22 @@ class Muvyo:
         raise DeleteRetryable("MV 目录分页未读取完整")
 
     def receipts(self, paths, since):
-        """仅取本次通知时间窗内的 media_del 回执，丢弃原始报文和播放内容。"""
+        """目录内未关联的回执也交由上层检查。"""
+        folders = [path for path in paths if not path.lower().endswith(".strm")]
         result = []
-        for row in self._rows("webhook/events", event_type="media_del"):
-            if row.get("event_type") != "media_del" or row.get("item_path") not in paths:
-                continue
-            stamp = datetime.fromisoformat(row["created_at"]).timestamp()
-            if stamp < since or stamp > time() + 5:
-                continue
-            target = row.get("delete_target") or {}
-            if isinstance(target, str):
-                target = json.loads(target)
-            result.append({"status": row.get("delete_status"), "item_id": text(row.get("item_id")),
-                           "path": row["item_path"], "cloud": target.get("cloud_file"),
-                           "strm": target.get("strm_path"), "file_id": text(target.get("file_id")),
-                           "storage": target.get("storage_slug"), "type": target.get("storage_type")})
+        for kind in ("deep.delete", "media_del"):
+            for row in self._rows("webhook/events", event_type=kind):
+                path = row.get("item_path")
+                if row.get("event_type") != kind or not path:
+                    continue
+                if path not in paths and not any(within(path, root, strict=True) for root in folders):
+                    continue
+                try:
+                    stamp = datetime.fromisoformat(row["created_at"]).timestamp()
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    raise DeleteRetryable("MV 删除回执时间无效") from None
+                if since <= stamp <= time() + 5:
+                    result.append(_receipt(row))
         return result
 
     @staticmethod
