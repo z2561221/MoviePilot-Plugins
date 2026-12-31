@@ -36,6 +36,8 @@ class Server:
     def __init__(self):
         self.files = {}
         self.records = {}
+        self.strm_exists = {}
+        self.status_queries = []
         self.events = {}
         self.receipts = []
         self.writes = []
@@ -99,8 +101,10 @@ class Server:
             return {"items": rows, "total": len(rows), "page": params["page"]}
         if method == "POST" and path == "strm/records/cloud-status":
             target, = body["paths"]
+            self.status_queries.append(target)
             row = self.records.get(target)
-            return {"strm_details": [{"strm_path": target, "matched": bool(row), "strm_exists": bool(row),
+            exists = self.strm_exists.get(target, bool(row))
+            return {"strm_details": [{"strm_path": target, "matched": bool(row), "strm_exists": exists,
                                           "records": [row] if row else [], "reason": "" if row else "not_found"}]}
         if method == "POST" and path == "files/115/delete/strm-preview":
             self.previews.append(body)
@@ -226,6 +230,29 @@ def test_historical_preview_rejects_uncertainty(case, changes):
     with pytest.raises(DeleteRejected, match="预览"):
         runtime.execute(job, adapter)
     assert not adapter.calls and not server.writes
+
+
+def add_other_record(server, path, exists, *, stem="/A", record_id=8231):
+    """模拟数据库仍匹配，但磁盘状态独立于该记录的旧挂载。"""
+    server.records[path] = {"id": record_id, "source_path": "/media" + stem + ".mkv", "strm_path": path,
+                            "storage_type": "115", "storage_slug": "drive", "pick_code": "ticket-1"}
+    server.strm_exists[path] = exists
+
+
+@pytest.mark.parametrize("washed", [False, True])
+def test_reorganized_ignores_missing_retired_strm_only(case, washed):
+    """旧快照、写前复核与洗版完成回读均允许已退役的空路径。"""
+    _, adapter, server = case
+    other = "/med.115/strm/A.strm"
+    add_other_record(server, other, False)
+    runtime, job = reorganize(case)
+    assert job["event"]["old"]["record_id"] == 1
+    if washed:
+        server.remove_old()
+    runtime.execute(job, adapter)
+    assert job["state"] == "completed" and not adapter.calls
+    assert server.writes == ([] if washed else [("DELETE", "monitor/events/1", {"cascade": "true"})])
+    assert set(server.records) == {other, "/strm/B.strm"}
 
 
 def test_wash_already_complete(case):
@@ -377,6 +404,61 @@ def directory_case(case, kind, *, individual=False):
     runtime = service.DeleteRuntime(plugin)
     job_id = runtime.submit(event)
     return runtime, runtime.jobs()[job_id]
+
+
+def test_deep_delete_ignores_missing_retired_strm(case):
+    """单集只剩旧挂载记录时仍须核验目标 STRM 消失。"""
+    plugin, adapter, server = case
+    runtime, job = queued(plugin)
+    server.receipt()
+    server.remove_old()
+    other = "/med.115/strm/A.strm"
+    add_other_record(server, other, False)
+    runtime.execute(job, adapter)
+    assert job["state"] == "completed" and not adapter.records and not server.writes
+    assert set(server.status_queries) == {other, "/strm/A.strm"}
+
+
+def test_directory_reuses_missing_status_only_within_one_round(case):
+    """目录终检复用逐集证据，下一轮重新识别恢复的外库文件。"""
+    _, adapter, server = case
+    runtime, job = directory_case(case, "series")
+    paths = []
+    for number in (1, 2, 30):
+        stem = f"/Series/Season 01/E{number:02d}"
+        paths.append("/med.115/strm" + stem + ".strm")
+        add_other_record(server, paths[-1], False, stem=stem, record_id=8200 + number)
+    server.strm_exists[paths[-1]] = True
+    with pytest.raises(DeleteRejected, match="目录内仍有 STRM|路径冲突"):
+        runtime.execute(job, adapter)
+    assert not adapter.calls and not server.writes
+    assert all(server.status_queries.count(path) == 1 for path in paths)
+    server.strm_exists[paths[-1]] = False
+    runtime.execute(job, adapter)
+    assert job["state"] == "completed" and not adapter.records and not server.writes
+    assert all(server.status_queries.count(path) == 2 for path in paths)
+
+
+@pytest.mark.parametrize("transfer", [False, True])
+@pytest.mark.parametrize(("path", "exists"), [
+    ("/external/A.strm", True), ("/external/A.strm", None), ("/external/A.strm", 0),
+    ("/strm/other.strm", False), ("/second-local/A.strm", False), ("/second-emby/A.strm", False),
+])
+def test_conflicting_strm_protects_both_libraries(case, transfer, path, exists):
+    """现用映射内或未明确消失的其他路径，必须阻断深删和重整。"""
+    plugin, adapter, server = case
+    plugin._sync_delete_cloud_paths += "\n/second-emby#/second-local#/other-cloud"
+    add_other_record(server, path, exists)
+    if transfer:
+        runtime, job = reorganize(case)
+    else:
+        runtime, job = queued(plugin)
+        server.receipt()
+        server.remove_old()
+    with pytest.raises(DeleteRejected, match="路径冲突"):
+        runtime.execute(job, adapter)
+    assert not adapter.calls and not server.writes and adapter.records and adapter.tasks
+    assert (path in server.status_queries) == path.startswith("/external/")
 
 
 @pytest.mark.parametrize("kind", ["season", "series"])

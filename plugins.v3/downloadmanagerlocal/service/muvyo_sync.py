@@ -2,6 +2,7 @@
 
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
+from functools import cache
 from pathlib import PurePosixPath
 from time import time
 
@@ -54,6 +55,25 @@ def _paths(target, config):
     return {"cloud": scope["target_path"], "strm": strm["local_path"], "library": str(target)}
 
 
+def _matching_records(mv, paths, *, directory=False, status=None):
+    """只剔除云路径反查到、在所有现用映射外且已确认文件消失的历史记录。"""
+    cloud, strm = paths["cloud"], paths["strm"]
+    rows = mv.matching(cloud, strm, directory=directory)
+    roots = {mapping[key] for mapping in mappings(mv.config) if mapping["cloud"] for key in ("local", "emby")}
+    status = status or mv.cloud_status
+    retained = []
+    for row in rows:
+        path = row.get("strm_path")
+        source = row.get("source_path")
+        by_cloud = source == cloud or (directory and source and within(source, cloud, strict=True))
+        if (by_cloud and roots and isinstance(path, str) and path != strm and path.lower().endswith(".strm")
+                and path_text(path) == path and not any(within(path, root) for root in roots)
+                and status(path).get("strm_exists") is False):
+            continue
+        retained.append(row)
+    return retained
+
+
 def _record(rows, paths):
     """不按标题或文件名猜版本，必须整条路径一对一对应。"""
     if not rows:
@@ -81,7 +101,7 @@ def _event(rows, paths, storage):
 def _snapshot(mv, paths, *, previous=None):
     """关联云端 ID、取件码摘要、记录和监控事件；不保存原始播放内容。"""
     cloud, strm = paths["cloud"], paths["strm"]
-    row = _record(mv.matching(cloud, strm), paths)
+    row = _record(_matching_records(mv, paths), paths)
     storage = row["storage_slug"]
     status = mv.cloud_status(strm)
     records = status["records"]
@@ -100,7 +120,7 @@ def _snapshot(mv, paths, *, previous=None):
                 event_id=_event(events, paths, storage))
 
 
-def _require_absent(mv, old, *, directory_member=False):
+def _require_absent(mv, old, *, directory_member=False, status=None):
     """已绑定的 115 文件和 STRM 双路径都须为空，错误或新身份绝不视作已删除。"""
     cloud, strm = old["cloud"], old["strm"]
     info = mv.file(old["storage"], cloud)
@@ -111,7 +131,7 @@ def _require_absent(mv, old, *, directory_member=False):
     # 整个目录已消失时，所有成员的旧 ID 在同一次上级目录枚举中复核。
     if not directory_member:
         mv.verify_id_absent(old)
-    records = mv.matching(cloud, strm)
+    records = _matching_records(mv, old, status=status)
     if records:
         row = _record(records, old)
         if row["storage_slug"] != old["storage"] or (old.get("record_id") and row["id"] != old["record_id"]):
@@ -199,7 +219,7 @@ def cleanup_reorganized(runtime, job, config, adapter):
     else:
         if new["file_id"] == old["file_id"] or new["record_id"] == old["record_id"]:
             raise DeleteRejected("新旧资源共享实体，需人工核对")
-        if not mv.matching(old["cloud"], old["strm"]) and not mv.file(old["storage"], old["cloud"]):
+        if not _matching_records(mv, old) and not mv.file(old["storage"], old["cloud"]):
             _require_absent(mv, old)
             if _new_version(mv, event, config) != new:
                 raise DeleteRejected("MV 洗版后新版身份变化")
@@ -344,11 +364,14 @@ def _check_group(mv, adapter, job, scope, folder, targets, receipts):
         work.append(old)
 
     if folder:
+        # 仅本轮逐集与目录终检共享映射外路径的状态，目标文件和下轮重试始终实时查。
+        outside_status = cache(mv.cloud_status)
         # 仅并发读取 MV；任务检查点和本地存储适配器都由队列线程持有。
         with ThreadPoolExecutor(max_workers=3) as pool:
             for start in range(0, len(work), 3):
                 batch = work[start:start + 3]
-                checks = [pool.submit(_require_absent, mv, old, directory_member=True) for old in batch]
+                checks = [pool.submit(_require_absent, mv, old, directory_member=True, status=outside_status)
+                          for old in batch]
                 for check in checks:
                     check.result()
     else:
@@ -361,7 +384,7 @@ def _check_group(mv, adapter, job, scope, folder, targets, receipts):
             raise DeleteRetryable("MV 旧云端目录仍在")
         old_folder = directory or dict(root, storage=storage, file_id="")
         mv.verify_id_absent(dict(old_folder, child_ids=ids))
-        if mv.matching(root["cloud"], root["strm"], directory=True):
+        if _matching_records(mv, root, directory=True, status=outside_status):
             raise DeleteRetryable("MV 目录内仍有 STRM 记录")
         if adapter.lookup("local", root["strm"], scope["local"]) is not None:
             raise DeleteRetryable("本地 STRM 目录仍在")
@@ -464,7 +487,7 @@ class TransferSnapshots:
             if entry["size"] and old["size"] != entry["size"]:
                 raise DeleteRejected("旧文件大小与重整来源不一致")
             if (old["cloud"] != new["cloud"] and old["strm"] != new["strm"]
-                    and (mv.matching(new["cloud"], new["strm"]) or mv.file(old["storage"], new["cloud"]))):
+                    and (_matching_records(mv, new) or mv.file(old["storage"], new["cloud"]))):
                 raise DeleteRejected("新目标在重整前已有其它资源")
             entry.update(old=old, connection=mv.identity)
         except DeleteRejected as error:
