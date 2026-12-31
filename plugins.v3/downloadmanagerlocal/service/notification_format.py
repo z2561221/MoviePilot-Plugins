@@ -255,7 +255,6 @@ def _uses_host_template(plugin):
 def _direct_telegram(plugin, payload, refs, on_reference):
     """已发送但回执缺少定位字段时不重复发，也不伪造引用。"""
     from app.schemas.message import Message
-    from app.schemas.types import NotificationChannel
 
     send = getattr(getattr(plugin, "chain", None), "send_direct_message", None)
     if not callable(send) or (payload.get("notice_type") and _uses_host_template(plugin)):
@@ -263,7 +262,7 @@ def _direct_telegram(plugin, payload, refs, on_reference):
     try:
         direct = {key: value for key, value in payload.items()
                   if key not in {"buttons", "notice_type", "template_vars", "_legacy_html"}}
-        response = delivery_call(send, Message(channel=NotificationChannel.Telegram, **direct))
+        response = delivery_call(send, Message(**direct))
     except DeliveryError as error:
         logger.warning("Telegram 直发未取得回执：%s", error)
         raise DeliveryError("telegram_receipt_unknown", uncertain=True) from None
@@ -310,8 +309,9 @@ def edit_rich_telegram(plugin, ref, payload, buttons):
         return False
     # 直发与挂按钮相邻，留足 Telegram 单聊天编辑间隔，失败仍由旧接口有界等待。
     time.sleep(1.1)
+    # 强制私聊会清空原消息地址，挂按钮时必须保留首发回执的定位。
     values = {key: value for key, value in payload.items()
-              if key not in {'notice_type', 'template_vars', '_legacy_html'}}
+              if key not in {'notice_type', 'template_vars', '_legacy_html', 'private_delivery'}}
     values.update(channel=NotificationChannel.Telegram, source=ref['source'], buttons=buttons,
                   original_message_id=ref['message_id'], original_chat_id=str(ref['chat_id']), save_history=False)
     context = {"_strict_delivery": True}
@@ -378,13 +378,14 @@ def send_card(plugin, card, *, buttons=None, targets=None, return_tg_refs=False,
         if telegram:
             if not rich:
                 payload.update(text=card.render(True), parse_mode="HTML")
-            payload.update(disable_web_page_preview=True)
+            payload.update(channel=NotificationChannel.Telegram, disable_web_page_preview=True)
             if buttons:
                 payload["buttons"] = buttons
             if targets:
                 payload["targets"] = targets
-                if isinstance(targets, dict) and str(targets.get("telegram_userid") or "").strip():
-                    payload["private_delivery"] = True
+                userid = str(targets.get("telegram_userid") or "").strip() if isinstance(targets, dict) else ""
+                if userid:
+                    payload.update(userid=userid, private_delivery=True)
         try:
             direct = dict(payload, _legacy_html=card.render(True)) if rich else payload
             if not (telegram and return_tg_refs and _direct_telegram(plugin, direct, refs, on_reference)):

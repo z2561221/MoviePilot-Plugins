@@ -10,7 +10,7 @@ from typing import Any
 from app.plugins import _PluginBase
 from app.schemas import ServiceInfo
 from app.schemas.response import Response
-from app.schemas.types import EventType
+from app.schemas.types import ChainEventType, EventType
 from app.sdk.events import Event, eventmanager
 from app.sdk.logging import logger
 from fastapi import Depends, HTTPException
@@ -63,6 +63,7 @@ from .service.iyuu import trim_seed_cache as _trim_seed_cache_impl
 from .service.iyuu import update_iyuu_config as _update_iyuu_config_impl
 from .service.lifecycle import initialize_plugin as _initialize_plugin_impl
 from .service.lifecycle import stop_plugin_service as _stop_plugin_service_impl
+from .service.muvyo_sync import transfer_event
 from .service.notification_types import build_notification_types
 from .service.recheck import register_seed_recheck as _register_seed_recheck_impl
 from .service.recheck import run_recheck_cycle as _check_recheck_impl
@@ -116,7 +117,7 @@ class DownloadManagerLocal(_PluginBase):
     # 插件颜色
     plugin_color = "#0284C7"
     # 插件版本
-    plugin_version = "3.4.0"
+    plugin_version = "3.4.1"
     # 插件作者
     plugin_author = "Kurisu"
     # 作者主页
@@ -522,6 +523,11 @@ class DownloadManagerLocal(_PluginBase):
 
     def rename_archive_stats(self):
         """统计当前重命名归档数量和状态。"""; return _rename_archive_stats_impl(self)
+
+    @eventmanager.register(ChainEventType.TransferIntercept)
+    def on_transfer_intercept(self, event: Event):
+        """重整写入前保留旧目标身份，沿用宿主原有整理裁决。"""
+        transfer_event(self, event, before=True)
 
     @eventmanager.register(EventType.TransferComplete)
     def on_transfer_complete(self, event: Event):

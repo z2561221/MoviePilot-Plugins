@@ -105,6 +105,20 @@ def test_transfer_references_include_both_path_names():
     assert set(queries) == {"/legacy/A.mkv", "/downloads/A.mkv"}
 
 
+def test_library_alias_uses_only_an_explicit_mount_prefix():
+    """四段整理目录从完整源别名推导，未声明宿主目录不会被接受。"""
+    settings = config(sync_delete_source_paths="/media.01/med.01/DL",
+                      sync_delete_source_aliases="/vol2/1000/media.01/med.01/DL#/media.01/med.01/DL",
+                      sync_delete_cloud_paths="/emby#/strm#/media#/media.01/med.01/LK")
+    paths = SourcePaths(settings)
+    current = "/media.01/med.01/LK/Show/E01.mkv"
+    historical = "/vol2/1000/media.01/med.01/LK/Show/E01.mkv"
+
+    assert paths.library_equivalents(current) == [current, historical]
+    assert paths.normalize_library(historical) == current
+    assert paths.normalize_library("/other-host/media.01/med.01/LK/Show/E01.mkv") != current
+
+
 def test_torrent_files_normalize_after_provider_mapping():
     adapter = native_adapter()
     adapter.plugin = SimpleNamespace(service_info=lambda _: SimpleNamespace(
@@ -153,6 +167,28 @@ class HistoricalAdapter(Adapter):
         return [deepcopy(row) for row in self.records
                 if (not source or self.paths.canonical(row["src"]) == self.paths.canonical(source))
                 and (not search or search in row["dest"])]
+
+
+def test_delete_record_rechecks_and_deletes_the_original_historical_dest(monkeypatch):
+    """历史身份复核使用数据库 dest 原值，删除只传目标行 ID。"""
+    record = {"id": 23851, "src": "/downloads/A.mkv", "dest": "/vol2/1000/media.01/med.01/LK/A.mkv",
+              "src_storage": "local", "dest_storage": "local", "download_hash": "source",
+              "media_source": "themoviedb", "media_id": "286171"}
+    reads = iter((deepcopy(record), None))
+    deleted = []
+    monkeypatch.setattr(adapters, "get_transfer_history", lambda history_id: next(reads))
+    monkeypatch.setattr(adapters, "TransferHistoryOper", lambda: SimpleNamespace(delete=deleted.append))
+    adapter = native_adapter(config(sync_delete_source_paths="/media.01/med.01/DL",
+                                     sync_delete_source_aliases=
+                                     "/vol2/1000/media.01/med.01/DL#/media.01/med.01/DL",
+                                     sync_delete_cloud_paths=
+                                     "/emby#/strm#/media#/media.01/med.01/LK"))
+    adapter.check_write = lambda: None
+
+    adapter.delete_record(deepcopy(record))
+
+    assert deleted == [23851]
+    assert record["dest"].startswith("/vol2/1000/")
 
 
 def historical_case():

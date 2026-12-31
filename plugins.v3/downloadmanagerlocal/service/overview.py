@@ -149,7 +149,7 @@ def build_module_overview(plugin, diagnostics, cards, speed, upload):
     sync_ready = bool(getattr(plugin, "_sync_delete_source_paths", "")
                       or getattr(plugin, "_sync_delete_local_paths", "") or getattr(plugin, "_sync_delete_cloud_paths", ""))
     append("sync_delete", "同步删除", sync_enabled, sync_ready, bool(activity.get("sync_delete")),
-           "接收 Emby/源文件删除事件，按历史关联精确处理",
+           "接收神医助手深度删除通知或源文件删除事件，按历史关联处理",
            {"队列中或处理未完": sync_queued, "待复核": sync_pending,
             "已完成": sum(row.get("state") == "completed" for row in summaries.values())},
            error=sync_error, pending=sync_pending)

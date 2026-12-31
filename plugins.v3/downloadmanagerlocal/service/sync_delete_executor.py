@@ -8,12 +8,15 @@ from ..model.sync_delete import (
     MEDIA_EXTENSIONS,
     PLAN_VERSION,
     DeleteRejected,
+    DeleteRetryable,
     DeleteSkipped,
     fingerprint,
     mapped_scope,
     text,
 )
-from ..model.sync_delete_review import side_effect_rejection
+from ..model.sync_delete_review import native_delete_rejection, side_effect_rejection
+from .coordination import operation_lock
+from .muvyo_sync import confirm_deep_delete
 from .sync_delete_planner import (
     check_history_plan,
     check_sidecar_references,
@@ -76,6 +79,9 @@ class DeleteExecutor:
     def _prepare(self):
         """开始处理，复验或生成计划，并在执行实体前保存关联清单。"""
         self._check()
+        reason = native_delete_rejection(self.job)
+        if reason:
+            raise DeleteRejected(reason)
         self.job.update(state="running", updated_at=time())
         self.log.info(f"同步删除开始处理 {_log_target(self.job)}")
         if not self.job.get("plan"):
@@ -109,7 +115,7 @@ class DeleteExecutor:
             if current is not None and current.get("identity") != target.get("identity"):
                 raise DeleteSkipped("文件身份已变化，停止旧删除任务")
         self.record_ids = {record["id"] for record in self.plan["records"]}
-        check_history_plan(self.plan, self.adapter, self.job.get("records_done", ()))
+        check_history_plan(self.plan, self.adapter, self.job.get("records_done", ()), config=self.config)
         for target in self.plan["source_files"]:
             if any(row["id"] not in self.record_ids for row in self.adapter.histories(source=target["path"])):
                 raise DeleteSkipped("源文件已有其它整理记录引用，停止旧任务重试")
@@ -185,7 +191,8 @@ class DeleteExecutor:
                             check_source_download_references({**self.plan, "source_files": [target]}, self.adapter)
                         check_sidecar_references(self.plan, self.adapter, target=target)
                     check_history_plan(self.plan, self.adapter, self.job.get("records_done", ()),
-                                       source_target=target if key == "source_files" else None)
+                                       source_target=target if key == "source_files" else None,
+                                       config=self.config)
                     self._source_check(target=target)
                     self._begin_write()
                     outcome = self.adapter.delete_file(target)
@@ -207,7 +214,7 @@ class DeleteExecutor:
             if task["status"] == "removed":
                 continue
             if task["action"] == "remove":
-                check_history_plan(self.plan, self.adapter, self.job.get("records_done", ()))
+                check_history_plan(self.plan, self.adapter, self.job.get("records_done", ()), config=self.config)
                 current = self.adapter.torrent(task["downloader"], task["id"])
                 if current is None or current["identity"] != task["identity"]:
                     raise DeleteSkipped("删除前关联任务身份消失或变化，停止删除")
@@ -267,7 +274,7 @@ class DeleteExecutor:
             for record in self.plan["records"]:
                 self._check()
                 if record["id"] not in self.job["records_done"]:
-                    check_history_plan(self.plan, self.adapter, self.job.get("records_done", ()))
+                    check_history_plan(self.plan, self.adapter, self.job.get("records_done", ()), config=self.config)
                     self._begin_write()
                     self.adapter.delete_record(record)
                     self.job["records_done"].append(record["id"])
@@ -291,7 +298,24 @@ class DeleteExecutor:
     def run(self):
         """按原顺序推进阶段，任何失败交还运行队列结算。"""
         self._prepare()
+        if self.config.get("sync_delete_mv_enabled"):
+            confirm_deep_delete(self.runtime, self.job, self.config, self.adapter)
+        if not self.job.get("mv_deadline"):
+            return self._run_local()
+        guard = operation_lock(self.plugin)
+        if not guard.acquire(blocking=False):
+            raise DeleteRetryable("等待下载器操作完成后重新确认")
+        try:
+            self._run_local()
+        finally:
+            guard.release()
+
+    def _run_local(self):
+        """取得实例互斥后，重查所有本地对象和任务身份再执行。"""
+        self._check()
         self._verify_resume()
+        if self.job.get("mv_deadline") and time() >= self.job["mv_deadline"]:
+            raise DeleteRejected("MV 确认超过 120 秒，保留本地源与任务")
         if self.plan.get("skip_reason"):
             blocks = self.plugin.get_data(BLOCKS_KEY)
             rejection = side_effect_rejection(self.job, {} if blocks is None else blocks)
