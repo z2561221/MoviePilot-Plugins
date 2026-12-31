@@ -28,12 +28,17 @@ const selection = useSingleLineSelection(() => props.config.form.observe_rank_ke
 
   <div v-show="config.activeSub === 'list'" class="dc-pane">
     <div class="dc-rank-list-heading">
-      <div>
-        <div class="dc-section-title mb-1">榜单列表</div>
-        <div class="dc-rank-list-summary text-caption text-medium-emphasis">已启用 {{ config.enabledRankCount }} 个 · 自定义 {{ config.customRankCount }} 个</div>
+      <div class="dc-section-title dc-rank-list-title mb-1">榜单列表</div>
+      <div class="dc-rank-list-summary text-caption text-medium-emphasis">已启用 {{ config.enabledRankCount }} 个 · 自定义 {{ config.customRankCount }} 个</div>
+      <div class="dc-rank-list-warning text-caption text-warning">
+        <span class="dc-rank-warning-icon" aria-hidden="true"><VIcon icon="mdi-alert-outline" size="16" /></span>
+        <span>部分豆瓣榜单仅有 10 条数据，榜单列表默认展示前 5 条。数量为自动订阅数量，0 表示不自动订阅，请谨慎填写，避免大批量自动订阅。</span>
       </div>
       <div class="dc-rank-list-actions">
-        <VMenu :close-on-content-click="false"><template #activator="{ props: helpProps }"><VBtn v-bind="helpProps" variant="text" size="small" title="榜单筛选说明" aria-label="榜单筛选说明">?</VBtn></template><VCard class="pa-3" max-width="360">各榜单独立控制。即将上映按提前天数筛选，其余按最近天数筛选；自定义榜单可选日期方向。空或 0 表示不限，地区支持自行填写。</VCard></VMenu>
+        <VMenu :close-on-content-click="false">
+          <template #activator="{ props: helpProps }"><VBtn v-bind="helpProps" variant="text" size="small" title="榜单筛选说明" aria-label="榜单筛选说明">?</VBtn></template>
+          <VCard class="pa-3" max-width="360">各榜单独立设置。数量填 2，只从榜单前 2 条中筛选。填 0 或留空时只刷新榜单。其他筛选项留空或填 0 表示不限。即将上映按提前天数筛选，其余按最近天数筛选。自定义榜单可选日期方向，地区支持自行填写。</VCard>
+        </VMenu>
         <VBtn icon size="small" variant="tonal" color="primary" aria-label="新增自定义榜单" @click="config.addCustomRank">
           <VIcon icon="mdi-plus" size="20" /><VTooltip activator="parent" location="top">新增自定义榜单</VTooltip>
         </VBtn>
@@ -50,7 +55,7 @@ const selection = useSingleLineSelection(() => props.config.form.observe_rank_ke
           <div class="dc-rank-summary-main" @click="config.toggleRank(rank.key)">
             <div class="dc-rank-summary-title"><span>{{ rank.name }}</span><VChip v-if="rank.custom" size="x-small" color="primary" variant="tonal">自定义</VChip></div>
             <div class="dc-rank-summary-meta">
-              <span>数量 {{ config.form.rank_configs[rank.key]?.count || '不限' }}</span>
+              <span>自动订阅数量 {{ config.form.rank_configs[rank.key]?.count || 0 }}</span>
               <span v-if="rank.filters.includes('vote')">评分 {{ config.form.rank_configs[rank.key]?.vote || '不限' }}</span>
               <span>地区 {{ (config.form.rank_configs[rank.key]?.regions || []).join('、') || '不限' }}</span>
               <span v-if="rank.filters.includes('year')">年份 {{ config.form.rank_configs[rank.key]?.year || '不限' }}</span>
@@ -76,7 +81,7 @@ const selection = useSingleLineSelection(() => props.config.form.observe_rank_ke
               <VSelect v-model="rank.model.date_mode" :items="config.dateModeOptions" label="日期方向" density="compact" variant="outlined" hide-details class="dc-custom-rank-date-mode" />
             </div>
             <div class="dc-rank-card-body">
-              <div class="dc-rank-field dc-rank-field--count"><VTextField v-model.number="config.form.rank_configs[rank.key].count" label="数量" placeholder="0 不限" type="number" min="0" density="compact" variant="outlined" hide-details class="dc-rank-input" /></div>
+              <div class="dc-rank-field dc-rank-field--count"><VTextField v-model.number="config.form.rank_configs[rank.key].count" label="数量" placeholder="0" type="number" min="0" step="1" density="compact" variant="outlined" hide-details class="dc-rank-input" /></div>
               <div v-if="rank.filters.includes('vote')" class="dc-rank-field dc-rank-field--vote"><VTextField v-model.number="config.form.rank_configs[rank.key].vote" label="评分" placeholder="0 不限" type="number" min="0" max="10" step="0.1" density="compact" variant="outlined" hide-details class="dc-rank-input" /></div>
               <VCombobox v-model="config.form.rank_configs[rank.key].regions" :items="[]" label="地区" placeholder="自定义填写" multiple chips closable-chips clearable hide-details density="compact" variant="outlined" class="dc-rank-regions" />
               <div v-if="rank.filters.includes('year')" class="dc-rank-field dc-rank-field--threshold"><VTextField v-model.number="config.form.rank_configs[rank.key].year" label="年份" placeholder="0 不限" type="number" min="0" density="compact" variant="outlined" hide-details class="dc-rank-input" /></div>
@@ -120,9 +125,21 @@ const selection = useSingleLineSelection(() => props.config.form.observe_rank_ke
 <style scoped>
 .dc-pane { min-height: 100%; padding: 18px 20px; }
 .dc-section-title { font-size: 14px; font-weight: 600; margin-bottom: 8px; color: rgba(var(--v-theme-on-surface), .88); }
-.dc-rank-list-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
-.dc-rank-list-actions { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
-.dc-rank-list-summary { line-height: 1.35; }
+.dc-rank-list-heading {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "title   title   actions"
+    "summary warning actions";
+  align-items: start;
+  column-gap: 12px;
+  margin-bottom: 10px;
+}
+.dc-rank-list-title { grid-area: title; }
+.dc-rank-list-summary { grid-area: summary; }
+.dc-rank-list-warning { grid-area: warning; display: flex; align-items: flex-start; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.dc-rank-warning-icon { display: flex; align-items: center; flex: none; height: 1lh; }
+.dc-rank-list-actions { grid-area: actions; align-self: center; display: flex; align-items: center; gap: 4px; }
 .dc-rank-list-1col { display: flex; flex-direction: column; gap: 4px; }
 .dc-rank-card { display: block; min-width: 0; padding: 0; overflow: hidden; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 8px; background: rgba(var(--v-theme-on-surface), .02); transition: border-color .2s, background .2s; }
 .dc-rank-card--on { border-color: rgba(var(--v-theme-on-surface), .88); background: rgba(var(--v-theme-primary), .04); }
@@ -151,6 +168,11 @@ const selection = useSingleLineSelection(() => props.config.form.observe_rank_ke
 .dc-rank-details-enter-active, .dc-rank-details-leave-active { transition: opacity .15s ease, transform .15s ease; will-change: opacity, transform; }
 .dc-rank-details-enter-from, .dc-rank-details-leave-to { opacity: 0; transform: translateY(-4px); }
 @media (max-width: 760px) {
+  .dc-rank-list-heading {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "title actions" "summary actions" "warning warning";
+  }
+  .dc-rank-list-warning { margin-top: 6px; }
   .dc-pane { padding: 12px; }
   .dc-section-title { margin-bottom: 6px; }
   .dc-rank-card-summary { grid-template-columns: 34px 34px minmax(0, 1fr) 40px; padding: 6px 4px; }
@@ -163,6 +185,11 @@ const selection = useSingleLineSelection(() => props.config.form.observe_rank_ke
   .dc-pane .dc-custom-rank-route-row.dc-custom-rank-route-row { grid-template-columns: 1fr; }
 }
 @container dc-ui (max-width: 760px) {
+  .dc-rank-list-heading {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "title actions" "summary actions" "warning warning";
+  }
+  .dc-rank-list-warning { margin-top: 6px; }
   .dc-pane { padding: 12px; }
   .dc-section-title { margin-bottom: 6px; }
   .dc-rank-card-summary { grid-template-columns: 34px 34px minmax(0, 1fr) 40px; padding: 6px 4px; }

@@ -215,6 +215,12 @@ def _fetch_rss(self, addr: str) -> list[dict]:
 def _process_snapshots(self, snapshots, rd, *, coming, result_lines=None):
     """两种榜单只保留各自筛选策略，共用查重、观察、订阅及保存流程。"""
     cfg = _rc(self, rd["key"])
+    # 旧 RSS 入口可能收到超过请求数量的条目，按本榜配置兜底。
+    if "count" in cfg:
+        count = rank_model.normalize_rank_count(cfg["count"])
+        if not count:
+            return
+        snapshots = (snapshots or [])[:count]
     min_vote = float(cfg.get("vote", 0) or 0)
     min_year = int(cfg.get("year", 0) or 0) if not coming else 0
     min_wish = int(cfg.get("wish_count", 0) or 0) if coming else 0

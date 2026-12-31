@@ -294,6 +294,41 @@ test('配置总览旧实例响应不得覆盖新实例或清除新 loading', asy
   } finally { scope.stop() }
 })
 
+test('榜单数量填零、留空和旧配置反复保存后仍为零，缺省保持默认值', async () => {
+  const { useConfigForm } = await load('config/useConfigForm.js')
+  const client = {}
+  let saved = { enabled: true, rank_configs: {
+    coming: { enabled: true, count: '0' },
+    movie_weekly: { enabled: true, count: '' },
+    tv_real_time: { enabled: true, count: null },
+    tv_global: { enabled: true, count: 10 },
+  } }
+  for (let round = 0; round < 3; round++) {
+    const scope = vue.effectScope()
+    const initial = saved
+    const config = scope.run(() => useConfigForm({
+      api: () => client, pluginId: () => 'DoubanCenter', initialConfig: () => initial,
+      emit: (event, value) => { if (event === 'save') saved = value },
+    }))
+    try {
+      const ranks = config.form.rank_configs
+      assert.equal(ranks.coming.count, 0)
+      assert.equal(ranks.movie_weekly.count, 0)
+      assert.equal(ranks.tv_real_time.count, 0)
+      assert.equal(ranks.bangumi.count, round === 0 ? 1 : 0)
+      assert.equal(ranks.tv_chinese.count, round === 0 ? 1 : 0)
+      if (round === 0) {
+        ranks.bangumi.count = ''
+        ranks.tv_chinese.count = 0
+      }
+      config.saveConfig()
+      assert.equal(saved.rank_configs.bangumi.count, 0)
+      assert.equal(saved.rank_configs.tv_chinese.count, 0)
+      assert.equal(saved.rank_configs.tv_global.count, 10)
+    } finally { scope.stop() }
+  }
+})
+
 test('榜单通知默认关闭，分类按需加载且保留用户草稿', async () => {
   const { useConfigForm } = await load('config/useConfigForm.js')
   const scope = vue.effectScope(), pending = [], emitted = []

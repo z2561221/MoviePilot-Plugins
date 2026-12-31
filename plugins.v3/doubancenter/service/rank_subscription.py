@@ -43,7 +43,7 @@ def rank_enabled(rank_configs: Dict[str, dict], key: str) -> bool:
 
 def rank_count(rank_configs: Dict[str, dict], key: str) -> int:
     """读取指定榜单的自动订阅候选数量。"""
-    return int(rank_config(rank_configs, key).get("count", 0) or 0)
+    return rank_model.normalize_rank_count(rank_config(rank_configs, key).get("count"))
 
 
 def _positive_value_text(value: Any) -> str:
@@ -112,7 +112,7 @@ def has_global_filter(blacklist_keywords: str = "", observe_enabled: bool = Fals
 def has_rank_filter(config: dict, rank: dict) -> bool:
     """判断单个榜单是否配置了自动订阅安全条件。"""
     config = config if isinstance(config, dict) else {}
-    if int(config.get("count", 0) or 0) > 0:
+    if rank_model.normalize_rank_count(config.get("count")) > 0:
         return True
     if _normalize_regions_for_filter(config.get("regions")):
         return True
@@ -171,15 +171,17 @@ def has_safety_filter(
     )
 
 
-def subscription_limits(rank_configs: Dict[str, dict], ranks: List[dict], unlimited_limit: int) -> Dict[str, int]:
-    """生成运行周期每个启用榜单需要拉取的候选数量。"""
+def subscription_limits(
+    rank_configs: Dict[str, dict], ranks: List[dict], unlimited_limit: int | None = None,
+) -> Dict[str, int]:
+    """展示至少请求五条，数量为零时也刷新。unlimited_limit 仅兼容旧调用。"""
     limits: Dict[str, int] = {}
     for rank in ranks:
         key = rank["key"]
         if not rank_enabled(rank_configs, key):
             continue
         count = rank_count(rank_configs, key)
-        limits[key] = max(5, count) if count > 0 else unlimited_limit
+        limits[key] = max(5, count)
     return limits
 
 
@@ -193,10 +195,10 @@ def subscribe_ranks(
     process_coming: Callable[[Any, str, dict], None],
     process_general: Callable[[Any, str, dict], None],
     refresh_rank_data: Callable[[Any], Any],
-    unlimited_limit: int,
+    unlimited_limit: int | None = None,
     refresh_when_unsafe: bool = True,
 ) -> None:
-    """按当前配置处理传统 RSS 订阅入口。"""
+    """按当前配置处理传统 RSS 订阅入口。unlimited_limit 仅兼容旧调用。"""
     if not safety_filter(plugin):
         logger.warning("豆瓣中心：未配置有效订阅筛选条件，跳过自动订阅，仅刷新榜单历史以避免误触发大量订阅")
         if refresh_when_unsafe:
@@ -208,8 +210,9 @@ def subscribe_ranks(
         if not rank_enabled_callback(plugin, key):
             continue
         count = rank_count_callback(plugin, key)
-        fetch_count = count if count > 0 else unlimited_limit
-        url = rss_adapter.build_rsshub_url(rsshub, rank["route"], fetch_count)
+        if count <= 0:
+            continue
+        url = rss_adapter.build_rsshub_url(rsshub, rank["route"], count)
         logger.info(f"豆瓣中心：开始处理 [{rank['name']}] {url}")
         processor = process_coming if rank["coming"] else process_general
         lifecycle.checkpoint(plugin)
@@ -242,8 +245,10 @@ def subscribe_rank_snapshots(
         if not rank_enabled_callback(plugin, key):
             continue
         count = rank_count_callback(plugin, key)
+        if count <= 0:
+            continue
         snapshots = ((rank_snapshots or {}).get(key) or {}).get("items") or []
-        subscribe_items = snapshots if count <= 0 else snapshots[:count]
+        subscribe_items = snapshots[:count]
         description = describe_rank_filter(
             rank_config_callback(plugin, key),
             rank,
