@@ -297,13 +297,15 @@ def _history_targets(scopes, records, config):
 
 
 def _confirmed(rows, target, event, *, folder=False, child=False):
-    """仅忽略同目标的冗余失败。不同文件 ID、账号或条目不能被正回执掩盖。"""
+    """目录以深删成功为准，冗余回执仍须逐条核对范围、文件 ID、账号和条目。"""
     positives = [row for row in rows if row["status"] == "deleted"]
     if not positives:
         raise DeleteRetryable("等待 MV 确认 deep.delete 或 media_del 删除结果")
     if len({row["event_type"] for row in positives}) != len(positives):
         raise DeleteRejected("MV 删除回执不唯一")
     receipt = next((row for row in positives if row["event_type"] == "deep.delete"), positives[0])
+    if folder and receipt["event_type"] != "deep.delete":
+        raise DeleteRetryable("等待 MV 确认目录 deep.delete 删除结果")
     file_id = receipt["file_id"]
     if (not receipt["storage"] or not file_id.isdecimal() or not int(file_id)
             or (target.get("file_id") and file_id != target["file_id"])):
@@ -314,7 +316,12 @@ def _confirmed(rows, target, event, *, folder=False, child=False):
         if row["status"] not in {"deleted", "failed", "skipped", "not_found"}:
             raise DeleteRetryable("等待 MV 完成同路径删除")
         deleted = row["status"] == "deleted"
-        if row["folder"] != folder or (folder and deleted and row["event_type"] != "deep.delete"):
+        if row["folder"] != folder:
+            raise DeleteRejected("MV 删除回执范围冲突")
+        # 同目录的 media_del 也可能成功，但不能替代深删或扩大其范围。
+        paired = folder and deleted and row["event_type"] == "media_del"
+        if paired and (not receipt["item_id"] or row["kind"] != receipt["kind"]
+                       or row["kind"] != event.get("kind") or row["path"] != receipt["path"]):
             raise DeleteRejected("MV 删除回执范围冲突")
         if any((deleted or row[key]) and row[key] != value for key, value in expected.items()):
             raise DeleteRejected("MV 删除回执与原资源身份不一致")

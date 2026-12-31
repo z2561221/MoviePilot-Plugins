@@ -473,6 +473,36 @@ def test_directory_confirms_every_file_before_local_cleanup(case, kind, individu
         assert ("file", "local", f"/downloads/E{number:02d}.mkv") in adapter.calls
 
 
+@pytest.mark.parametrize("fault", [None, "only_media_del", "duplicate", "kind", "item", "storage_slug",
+                                   "cloud_file_id", "cloud_file", "item_path", "type"])
+def test_directory_double_success_requires_identical_deep_delete(case, fault):
+    """同目录可收到两种成功回执，必须有唯一深删回执且全部身份一致。"""
+    _, adapter, server = case
+    runtime, job = directory_case(case, "series")
+    media, deep = server.receipts
+    deep.update(item_type="Series", item_id="84408")
+    media.update(item_type="Series", item_id="", delete_status="deleted", delete_target=deep["delete_target"])
+    if fault == "only_media_del":
+        server.receipts.remove(deep)
+    elif fault == "duplicate":
+        server.receipts.append(dict(media, id=3))
+    elif fault == "kind":
+        media["item_type"] = "Season"
+    elif fault == "item":
+        media["item_id"] = "84409"
+    elif fault:
+        target = json.loads(media["delete_target"])
+        target[fault] = "9999"
+        media["delete_target"] = json.dumps(target)
+    if fault:
+        with pytest.raises(DeleteRejected):
+            runtime.execute(job, adapter)
+        assert not adapter.calls and not server.writes and len(adapter.records) == 2
+    else:
+        runtime.execute(job, adapter)
+        assert job["state"] == "completed" and not adapter.records and not adapter.tasks and not server.writes
+
+
 @pytest.mark.parametrize("fault", ["directory", "cloud", "local", "strm", "orphan", "alias", "missing", "extra", "id"])
 def test_directory_partial_deletion_keeps_the_entire_plan(case, fault):
     _, adapter, server = case
